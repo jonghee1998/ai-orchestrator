@@ -4,6 +4,7 @@
 // plans.test.ts checks both against the .mjs originals; change them together.
 import { createHash } from "node:crypto";
 import { phaseOf, stateForIssue, type PendingPlan } from "./model";
+import { workName } from "./workName";
 
 export const MAX_STEPS = 10;
 export const DEFAULT_MAX_RETRIES = 3;
@@ -96,12 +97,12 @@ export function parsePlan(body: string | null | undefined): PlanResult {
   return validatePlan(raw);
 }
 
-/** Top-level "phase" of the raw (un-normalized) plan JSON; the engine ignores it, so it stays out of Plan and the hash. */
-function rawPhase(body: string | null | undefined): unknown {
+/** The raw (un-normalized) plan JSON, for top-level "phase" and "plain"; the engine ignores them, so they stay out of Plan and the hash. */
+function rawPlan(body: string | null | undefined): { phase?: unknown; plain?: unknown } {
   try {
     const raw = JSON.parse(PLAN_RE.exec(body ?? "")?.[1] ?? "");
-    return raw && typeof raw === "object" ? (raw as { phase?: unknown }).phase : undefined;
-  } catch { return undefined; }
+    return raw && typeof raw === "object" ? raw : {};
+  } catch { return {}; }
 }
 
 /** Same as plan-review.mjs planHash. */
@@ -166,15 +167,17 @@ export function parsePendingPlan(repo: string, issue: PlanIssue, comments: PlanC
   const parsed = parsePlan(issue.body);
   if (!parsed.ok) return null;
   const hash = planHash(parsed.plan);
+  const raw = rawPlan(issue.body);
   const r = latestReview(comments);
   return {
     repo,
     number: issue.number,
     url: issue.html_url ?? `https://github.com/${repo}/issues/${issue.number}`,
     goal: parsed.plan.goal,
+    name: workName({ plain: raw.plain, title: issue.title, goal: parsed.plan.goal }),
     steps: parsed.plan.steps.length,
     hash,
-    phase: phaseOf(rawPhase(issue.body)),
+    phase: phaseOf(raw.phase),
     review: r ? { ...r, stale: r.hash !== hash } : null,
   };
 }

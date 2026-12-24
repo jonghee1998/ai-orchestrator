@@ -12,9 +12,10 @@ export const REPO4 = "example/orch-fourth"; // 구조 탭 전용 가짜 저장�
 const OWNER = { login: "example" }; // REPO owner — the engine and the dashboard only accept owner-authored plans
 const ACTIONS_BOT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
 
-// tag: 스텝 제목·할 일 문구를 화면의 다른 문구와 겹치지 않게 만드는 고유 접두어.
-const plan = (goal, steps = 2, tag = "베타", phase = undefined) => "```json\n" + JSON.stringify({
+// tag: 스텝 제목·할 일 문구를 화면의 다른 문구와 겹치지 않게 만드는 고유 접두어. plain: 계획의 쉬운 설명(화면의 작업 이름). 없으면 Issue 제목이 이름이 된다.
+const plan = (goal, steps = 2, tag = "베타", phase = undefined, plain = undefined) => "```json\n" + JSON.stringify({
   goal,
+  ...(plain ? { plain } : {}),
   ...(phase ? { phase } : {}),
   steps: Array.from({ length: steps }, (_, i) => ({ id: i + 1, title: `${tag}공정 ${i + 1}단계 제목`, task: "x", done_when: [`${tag}공정 ${i + 1}단계 확인항목`] })),
 }, null, 2) + "\n```";
@@ -147,9 +148,9 @@ export function githubFixtures(now) {
 function secondRepoFixtures(iso, usage) {
   const mk = (number, title, body) => ({ number, title, body, html_url: `https://github.com/${REPO2}/issues/${number}`, state: "open", user: OWNER });
   const runs = [
-    mk(31, "[plan] 둘째저장소 구현 작업", `${plan("둘째저장소 구현 작업", 2, "시그마")}\n${state({ status: "implementing", step: 1, passed: {}, lanes: { 1: { status: "implementing", retries: 0 }, 2: { status: "reviewing", retries: 0 } }, updatedAt: iso(2) })}`),
+    mk(31, "[plan] 둘째저장소 구현 작업", `${plan("둘째저장소 구현 작업", 2, "시그마", undefined, "둘째저장소 구현 작업 이름이 두 줄이 넘게 길어도 폰에서 잘리지 않고 끝까지 보이게 고쳐서 무슨 일인지 바로 알 수 있어요")}\n${state({ status: "implementing", step: 1, passed: {}, lanes: { 1: { status: "implementing", retries: 0 }, 2: { status: "reviewing", retries: 0 } }, updatedAt: iso(2) })}`),
     mk(32, "[plan] 둘째저장소 검수 작업", `${plan("둘째저장소 검수 작업", 2, "오메가", "P4")}\n${state({ status: "reviewing", step: 2, passed: { 1: true }, updatedAt: iso(4) })}`),
-    mk(33, "[plan] 둘째저장소 승인 작업", `${plan("둘째저장소 승인 작업", 1, "람다")}\n${state({ status: "awaiting_merge", step: 1, passed: { 1: true }, finalPr: 77, updatedAt: iso(8) })}`),
+    mk(33, "[plan] 둘째저장소 승인 작업", `${plan("둘째저장소 승인 작업", 1, "람다", undefined, "둘째저장소 승인 작업은 확인만 하면 바로 반영돼요. 설명이 길어도 끝까지 보여요")}\n${state({ status: "awaiting_merge", step: 1, passed: { 1: true }, finalPr: 77, updatedAt: iso(8) })}`),
   ];
   // 끝난 run #30: orch:done(state=closed) 응답에만 있음. 진행 단계 P2(ref 30)가 이것으로 자동 완료된다.
   const runsDone = [

@@ -1,4 +1,5 @@
 import type { AiJob, OrchRun, RunLimits, Switches, WorkMark } from "./model";
+import { issueName, jobName } from "./workName";
 
 // Which AI is working on what right now. Pure: no I/O.
 // The engine does not store "the model in use", so it is recomputed here with a copy of
@@ -32,7 +33,8 @@ import type { AiJob, OrchRun, RunLimits, Switches, WorkMark } from "./model";
 //    (no Claude/Codex step in progress) the run is on no row.
 
 export type AgentId = "sonnet" | "opus" | "fable" | "codex" | "user";
-export interface AgentItem { repo: string; number: number; url: string; goal: string; step: number | null; total: number; activity: string; label?: string }
+/** name: 화면에 보여 주는 작업 이름(workName.ts). goal: 계획 목표, 계획 밖 AI 작업은 실행 이름. */
+export interface AgentItem { repo: string; number: number; url: string; goal: string; name: string; step: number | null; total: number; activity: string; label?: string }
 /** off: this AI is OFF in every repo whose switches were read (user: always false). */
 export interface AgentRow { agent: AgentId; off: boolean; items: AgentItem[] }
 
@@ -115,7 +117,7 @@ export function activeAgents(runs: OrchRun[], switchesByRepo: Record<string, Swi
   const byId = (id: AgentId) => rows.find((r) => r.agent === id)!;
 
   for (const r of runs) {
-    const base = { repo: r.repo, number: r.number, url: r.url, goal: r.goal, step: r.step, total: r.total };
+    const base = { repo: r.repo, number: r.number, url: r.url, goal: r.goal, name: r.name, step: r.step, total: r.total };
     // 사진 확인 대기는 사용자 차례다. held가 PASS 뒤 최종 단계 저장에서 안 지워져 남아 있어도 먼저 본다.
     if (r.status === "finalizing" && r.screenWait) { byId("user").items.push({ ...base, activity: "사진 확인 대기" }); continue; }
     if (r.held) continue;
@@ -157,11 +159,17 @@ export function activeAgents(runs: OrchRun[], switchesByRepo: Record<string, Swi
         who = /opus/i.test(m) ? "opus" : "sonnet";
       }
     } else who = j.agent === "fable" && sw.fable ? "fable" : "opus";
-    byId(who).items.push({ repo: j.repo, number: 0, url: j.url, goal: j.title, step: null, total: 0, activity: j.activity, label: "Actions" });
+    byId(who).items.push({ repo: j.repo, number: 0, url: j.url, goal: j.title, name: jobName(j.title, j.activity), step: null, total: 0, activity: j.activity, label: "Actions" });
   }
 
   // off: OFF in every repo whose switches were read; none read → not off.
   const known = Object.values(switchesByRepo).filter((s): s is Switches => !!s);
   for (const k of ["sonnet", "opus", "fable", "codex"] as const) byId(k).off = known.length > 0 && known.every((s) => !s[k]);
   return rows;
+}
+
+/** 작업 이름 아래 작은 줄: '프로젝트 · #번호 · Step 2/3 · 검수 중'. 계획 밖 작업은 이름으로 쓰이지 않은 실행 이름을 끝에 붙인다. */
+export function agentMeta(it: AgentItem): string {
+  const unusedTitle = it.label && issueName(it.goal) !== it.name ? it.goal.trim() : "";
+  return [it.repo.split("/")[1] ?? it.repo, it.label ?? `#${it.number}`, it.step ? `Step ${it.step}/${it.total}` : "", it.activity, unusedTitle].filter(Boolean).join(" · ");
 }

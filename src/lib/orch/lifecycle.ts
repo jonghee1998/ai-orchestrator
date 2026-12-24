@@ -132,9 +132,9 @@ export function flowEntries(v: { runs: OrchRun[]; plans: PendingPlan[]; ideas: I
   for (const run of v.runs ?? []) {
     if (run.status === "done" || run.status === "cancelled") continue;
     const p = runPosition(run);
-    if (p) out.push({ kind: "run", key: `run-${run.number}`, number: run.number, url: run.url, goal: run.goal, pos: p, run });
+    if (p) out.push({ kind: "run", key: `run-${run.number}`, number: run.number, url: run.url, goal: run.name, pos: p, run });
   }
-  for (const p of v.plans ?? []) out.push({ kind: "plan", key: `plan-${p.number}`, number: p.number, url: p.url, goal: p.goal, pos: planPosition(p) });
+  for (const p of v.plans ?? []) out.push({ kind: "plan", key: `plan-${p.number}`, number: p.number, url: p.url, goal: p.name, pos: planPosition(p) });
   for (const i of v.ideas ?? []) {
     if (i.closed || i.status === "done") continue;
     out.push({ kind: "idea", key: `idea-${i.number}`, number: i.number, url: i.url, goal: i.title, pos: ideaPosition(i) });
@@ -195,14 +195,14 @@ export function stageBoard(v: { runs: OrchRun[]; plans: PendingPlan[]; ideas: Id
   for (const pl of v.plans ?? []) {
     if (!pl) continue;
     const p = planPosition(pl);
-    put(p.stage, { kind: "plan", key: `plan-${pl.number}`, title: pl.goal, url: pl.url, sub: p.sub, label: p.label, at: pl.review?.at ?? null, number: pl.number, phase: pl.phase ?? null });
+    put(p.stage, { kind: "plan", key: `plan-${pl.number}`, title: pl.name, url: pl.url, sub: p.sub, label: p.label, at: pl.review?.at ?? null, number: pl.number, phase: pl.phase ?? null });
   }
   for (const run of v.runs ?? []) {
     if (!run || run.status === "cancelled" || run.status === "done") continue;
     const p = runPosition(run);
     if (!p) continue;
     put(p.stage, {
-      kind: "run", key: `run-${run.number}`, title: run.goal, url: run.url, at: run.updatedAt ?? null, run,
+      kind: "run", key: `run-${run.number}`, title: run.name, url: run.url, at: run.updatedAt ?? null, run,
       sub: p.sub, label: p.label, number: run.number, phase: run.phase ?? null, ...(run.status === "blocked" ? { blocked: true } : {}),
     });
   }
