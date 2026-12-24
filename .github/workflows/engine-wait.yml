@@ -1,0 +1,26 @@
+# 2.21.0부터 잠자지 않는다: 한도가 풀리는 시각은 순찰(orchestrator, reconcile.mjs R5)이 보고 이어 간다.
+# 예전 엔진에 고정된 run이 아직 wait.yml을 부를 수 있어 호출 파일과 이 본문은 남기고, 받으면 순찰을 바로 깨우고 끝난다.
+# 엔진 본문(재사용 워크플로, 2.16.0). 저장소마다 있는 얇은 호출 파일 wait.yml이 부른다 — 트리거·동시 실행 그룹은 호출 파일에.
+name: engine-wait
+
+on:
+  workflow_call:
+    inputs:
+      until: { required: false, type: string, default: '' }
+      issue: { required: false, type: string, default: '' }
+      engine_ref: { required: false, type: string, default: '' }   # 허브 브랜치·SHA (프로젝트: engine-stable, 카나리: engine-canary, 허브: main)
+      engine: { required: false, type: string, default: '' }       # run에 고정된 엔진 SHA (있으면 engine_ref보다 우선)
+
+permissions: {}
+
+jobs:
+  wait:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write        # dispatch orchestrator.yml
+    steps:
+      - name: Wake the patrol now (no sleeping since 2.21.0)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/orchestrator.yml/dispatches" -f ref=main

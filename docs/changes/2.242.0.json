@@ -1,0 +1,12 @@
+{
+  "version": "2.242.0",
+  "date": "2026-12-24",
+  "engine": true,
+  "title": "같은 값을 한 곳에만 적기 (엔진 2.242.0)",
+  "items": [
+    "엔진이 같은 값(실패로 보는 결과 목록, 한도 상한 8일, PM 표시, 저장소 이름 등)을 이름만 달리해 여러 파일에 적어 둔 곳이 30가지쯤 있었어요. 한쪽만 고치면 판단이 갈릴 수 있어 한 곳으로 모았어요.",
+    "앞으로 같은 글자·정규식·목록을 두 파일에 적으면 검사가 잡아요(숫자·라벨 글자·짧은 값은 안 봐요). 동작은 그대로예요."
+  ],
+  "dev": "health.FAILS·github.API·test-switches.HUB_REPO/mapModelArgs·limit.LIMIT_MAX_MS·png-pixels.PNG_MAGIC·data-files.escRe/globsOf·ci-shape.QUOTED_RE/HEREDOC_RE·iso-time.WD_KO·tool-usage.STEP_PR_RE·ci-reuse.SHA_RE·reconcile.PM_REVISE_MARK·outside-work.PM_LABEL·setup-check.SETUP_LABEL·screen-routes.SCREENS_DIR·changes.FIRST_CHANGE_VERSION 한 곳에서 내보냄. one-place.test sameValues가 엔진 파일 전체에서 같은 글자·정규식·목록을 찾음. 2차로 health.PATROL_EVENTS/isPatrol·reconcile.WORK/MERGING/ENDED·github.REPO_RE/RUN_ACTIVE·ci-reuse.SHA_PART_RE/HEX64_RE·engine-callers.OLD_ENGINE_RE·diff-shape.HUNK_RE·core.MODEL_RE/LEVELS/URL_RE/DEP_FIELDS.",
+  "docs": "none - 동작은 그대로이고 값을 적는 자리만 한 곳으로 모음"
+}

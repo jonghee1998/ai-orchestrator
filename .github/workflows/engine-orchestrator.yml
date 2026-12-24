@@ -1,0 +1,181 @@
+# State machine: decides the next step from GitHub state and writes it back to the run Issue.
+# Runs only default-branch code (issues / issue_comment / workflow_run / pull_request_target / push to main / schedule / workflow_dispatch).
+# 엔진 본문(재사용 워크플로, 2.16.0). 저장소마다 있는 얇은 호출 파일 orchestrator.yml이 부른다 — 트리거·동시 실행 그룹은 호출 파일에.
+name: engine-orchestrator
+
+on:
+  workflow_call:
+    inputs:
+      pr: { required: false, type: string, default: '' }
+      review_run: { required: false, type: string, default: '' }
+      engine_ref: { required: false, type: string, default: '' }   # 허브 브랜치·SHA (프로젝트: engine-stable, 카나리: engine-canary, 허브: main)
+      engine: { required: false, type: string, default: '' }       # run에 고정된 엔진 SHA (있으면 engine_ref보다 우선)
+      check_secrets: { required: false, type: boolean, default: false }   # 2.23.7: 호출 파일이 아래 두 Secret을 넘김 — 순찰 G5가 있음/없음만 봄
+    secrets:
+      BOT_PAT: { required: false }
+      CLAUDE_CODE_OAUTH_TOKEN: { required: false }   # 값은 쓰지 않는다 — 있음/없음(yes/no)만 env로
+      CODEX_AUTH_KEY: { required: false }
+
+permissions: {}
+
+jobs:
+  advance:
+    # Job-level (not workflow-level) so that skipped runs never enter the queue and displace a pending writer.
+    # One queue per PR / run Issue, so events for different runs never displace each other.
+    # Every patrol (schedule / push / dispatch without pr) shares one queue 'patrol' — two patrols never run at once (2.22.0);
+    # workflow_run events without a PR keep their own queue so a patrol never displaces a pending review/work wake.
+    # (GitHub keeps only one pending run per group; within a group the newest event wins, which is
+    # safe because every run re-reads live GitHub state.)
+    concurrency:
+      group: orch-${{ github.event.workflow_run.pull_requests[0].number || github.event.pull_request.number || github.event.issue.number || inputs.pr || (github.event_name == 'workflow_run' && 'workflow_run') || 'patrol' }}
+      cancel-in-progress: false
+    # 2.141.0: orch:screen-ok(화면 시안 확인) 라벨도 받아 최종 PR을 바로 다시 판정한다. (if 블록 안에는 # 주석을 쓰지 않는다 — 글자로 남아 워크플로가 무효가 됨)
+    if: >-
+      (github.event_name == 'issues' && (
+        github.event.label.name == 'orch:go' ||
+        github.event.label.name == 'orch:cancel' ||
+        github.event.label.name == 'orch:screen-ok' ||
+        (github.event.action == 'closed' && contains(github.event.issue.labels.*.name, 'orch:run')))) ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+        github.event.comment.user.login == 'chatgpt-codex-connector[bot]') ||
+      (github.event_name == 'workflow_run' && (
+        github.event.workflow.name == 'claude-work' ||
+        github.event.workflow.name == 'claude-review' ||
+        startsWith(github.event.workflow_run.head_branch, 'orch/run-'))) ||
+      (github.event_name == 'pull_request_target' &&
+        startsWith(github.event.pull_request.head.ref, 'orch/') &&
+        github.event.pull_request.head.repo.full_name == github.repository) ||
+      github.event_name == 'push' ||
+      github.event_name == 'schedule' ||
+      github.event_name == 'repository_dispatch' ||
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+      actions: write        # dispatch claude-work (GITHUB_TOKEN may trigger workflow_dispatch)
+      issues: read
+      pull-requests: read
+    steps:
+      - name: Engine scripts (hub, pinned ref)
+        timeout-minutes: 4   # 2.124.0: 엔진 내려받기가 GitHub 연결 문제로 멈춰도 잡 시간(60분)까지 서 있지 않게(시험장 #706: 7분+ 멈춤)
+        env:
+          ENGINE_REF: ${{ inputs.engine || inputs.engine_ref || 'main' }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/orch-engine"; rm -rf "$d" "$RUNNER_TEMP/orch"; git init -q "$d"
+          for i in 1 2 3 4 5; do git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 -C "$d" fetch -q --depth 1 https://github.com/jonghee1998/ai-orchestrator.git "$ENGINE_REF" && break; [ "$i" = 5 ] && exit 1; echo "::warning::엔진 내려받기 실패 ($i/5), 잠시 뒤 다시 시도"; sleep 15; done   # 2.74.0·2.139.0: 잠깐 생기는 403 대비(다섯 번, 약 1분)
+          git -C "$d" checkout -q FETCH_HEAD -- scripts/orch
+          mv "$d/scripts/orch" "$RUNNER_TEMP/orch"
+          echo "ORCH_ENGINE_SHA=$(git -C "$d" rev-parse FETCH_HEAD)" >> "$GITHUB_ENV"
+          rm -rf "$d"
+      - name: Sandbox test switches (orch-sandbox only, 2.100.0)
+        # 시험장 main의 .github/orch-test-switches.json 을 ORCH_TEST_SWITCHES 로 넘긴다(scripts/orch/test-switches.mjs). 다른 저장소는 건너뜀.
+        if: github.repository == 'jonghee1998/orch-sandbox'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORCH_CODEX: ${{ vars.ORCH_CODEX }}
+          ORCH_CODEX_DEV: ${{ vars.ORCH_CODEX_DEV }}
+        run: |
+          j=$(curl -fsSL --max-time 20 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/$GITHUB_REPOSITORY/contents/.github/orch-test-switches.json" || true)
+          if [ -n "$j" ]; then { echo "ORCH_TEST_SWITCHES<<ORCH_TS_EOF"; printf '%s\n' "$j" | head -c 4000; echo; echo "ORCH_TS_EOF"; } >> "$GITHUB_ENV"; echo "시험 스위치 파일 있음"; ORCH_TEST_SWITCHES="$j" node "$RUNNER_TEMP/orch/test-switches.mjs" gate || true; fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node "$RUNNER_TEMP/orch/main.mjs" event
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+          READ_TOKEN: ${{ github.token }}
+          INPUT_PR: ${{ inputs.pr }}
+          INPUT_REVIEW_RUN: ${{ inputs.review_run }}
+          # 설정 점검(G5, 2.23.7): Secret 값이 아니라 있음/없음만. 예전 호출 파일(check_secrets 없음)은 빈 값 = 모름.
+          ORCH_HAS_CLAUDE_TOKEN: ${{ inputs.check_secrets && (secrets.CLAUDE_CODE_OAUTH_TOKEN != '' && 'yes' || 'no') || '' }}
+          ORCH_HAS_CODEX_KEY: ${{ inputs.check_secrets && (secrets.CODEX_AUTH_KEY != '' && 'yes' || 'no') || '' }}
+          # ON/OFF switches (repository variables; unset = default)
+          ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
+          ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
+          ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
+          ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
+          ORCH_CODEX_DEV: ${{ (env.ORCH_GATE_CODEX_DEV || vars.ORCH_CODEX_DEV) }}   # 2.98.0: 빠져 있어 '개발 대체 OFF'가 무시됐다(기본 ON으로 읽힘)
+          ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
+          ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
+          ORCH_PARALLEL: ${{ (env.ORCH_GATE_PARALLEL || vars.ORCH_PARALLEL) }}   # 2.23.0: 경로가 안 겹치는 스텝 동시 진행(2.23.3부터 기본 2, 1이면 끔, 최대 4)
+
+  # 2.153.0: 화면 사진(폰 폭)을 이 저장소의 갈래 orch-screens에 올린다 — PM 작업 환경은 artifact(blob 주소)를 못 받지만 contents API는 읽는다.
+  # 'ci'가 끝나면 그 실행의 screens artifact(자료: PNG)만 받아 엔진 screens-publish.mjs가 고르고 올린다. PR 코드는 읽기만 하고(2.217.0: 사진에 나오는 파일 목록) 돌리지 않는다.
+  # 권한: GITHUB_TOKEN은 읽기만(artifact 받기 actions: read, PR 찾기 pull-requests: read). 갈래 쓰기는 엔진이 원래 쓰는 BOT_PAT을 올리는 단계 하나에만.
+  # 같은 저장소 PR만(포크 PR은 조건에서 뺌). 2.217.0: 기본 갈래(main) push CI의 사진도 main 묶음으로 올린다. 호출 파일(orchestrator.yml)이 이미 주는 권한 안이라 프로젝트마다 고칠 것 없음.
+  # 동시 실행 그룹을 두지 않는다(그룹은 기다리는 실행 하나만 남겨 다른 PR 사진을 버림) — 겹치면 스크립트가 다시 받아 다시 올림(force-with-lease).
+  screens-publish:
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow.name == 'ci' &&
+      (github.event.workflow_run.event == 'pull_request' ||
+       (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == github.event.repository.default_branch)) &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      # 이 잡은 AI 스위치·시험장 시험 스위치를 읽지 않아(사진만 옮김) 'Sandbox test switches' 단계가 없다 — 이름도 그 짝 검사(test-switches.test)와 구분.
+      - name: Hub engine scripts for screens (pinned ref)
+        timeout-minutes: 4
+        env:
+          ENGINE_REF: ${{ inputs.engine || inputs.engine_ref || 'main' }}
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/orch-engine"; rm -rf "$d" "$RUNNER_TEMP/orch"; git init -q "$d"
+          for i in 1 2 3 4 5; do git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 -C "$d" fetch -q --depth 1 https://github.com/jonghee1998/ai-orchestrator.git "$ENGINE_REF" && break; [ "$i" = 5 ] && exit 1; echo "::warning::엔진 내려받기 실패 ($i/5), 잠시 뒤 다시 시도"; sleep 15; done
+          git -C "$d" checkout -q FETCH_HEAD -- scripts/orch
+          mv "$d/scripts/orch" "$RUNNER_TEMP/orch"
+          rm -rf "$d"
+      - name: 화면 사진 받기 (ci 실행의 screens artifact)
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: screens*
+          merge-multiple: true
+          path: ${{ runner.temp }}/screens-in
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 폰 폭 사진을 갈래 orch-screens에 올리기
+        continue-on-error: true   # 올리기가 실패해도 검사·엔진 흐름에 영향 없음(사진은 artifact·잡 로그에 그대로)
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+          READ_TOKEN: ${{ github.token }}
+          SCREENS_PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+          SCREENS_SHA: ${{ github.event.workflow_run.head_sha }}
+          SCREENS_RUN: ${{ github.event.workflow_run.id }}
+          # 2.217.0: main에 반영된 커밋의 CI 사진은 main 묶음으로(최종 PR이 고치기 전 사진으로 비교 — 같으면 사진 확인 없이 넘어감)
+          SCREENS_EVENT: ${{ github.event.workflow_run.event }}
+          SCREENS_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SCREENS_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: node "$RUNNER_TEMP/orch/screens-publish.mjs" "$RUNNER_TEMP/screens-in"
+
+  # 2.217.0: 판정(advance)은 같은 ci 완료로 함께 시작해 사진보다 먼저 끝난다 — 사진을 올린 뒤 최종 PR을 한 번 더 판정해
+  # '고치기 전과 같으면 넘어감'이 순찰(최대 20분)을 기다리지 않게. 사진 파일을 만지는 잡에 쓰기 권한을 주지 않으려 따로 둔다.
+  screens-wake:
+    needs: screens-publish
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      startsWith(github.event.workflow_run.head_branch, 'orch/run-') &&
+      !contains(github.event.workflow_run.head_branch, '-step-') &&
+      github.event.workflow_run.pull_requests[0].number
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      - name: 최종 PR 다시 판정
+        run: gh workflow run orchestrator.yml --ref main -f pr="$PR" -R "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.workflow_run.pull_requests[0].number }}

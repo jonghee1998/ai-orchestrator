@@ -1,0 +1,16 @@
+{
+  "version": "2.215.0",
+  "date": "2026-12-23",
+  "engine": true,
+  "title": "세 번째 되돌아온 PR은 또 고치기 전에 범위부터 줄이게 안내 (엔진 2.215.0)",
+  "items": [
+    "계기: 12월 16일부터 23일까지 PM PR 102개 가운데 다섯 개가 네 번 이상 되돌아왔어요. 지난 지적은 거의 다 고쳤는데, 고치느라 새로 넣은 코드에서 새 문제가 나오는 일이 되풀이됐어요. #932는 다섯 번 되돌아온 뒤 기능을 단순하게 줄이자 바로 통과했어요.",
+    "이제 같은 PR이 세 번째 되돌아오면 검수 댓글이 지적이 몰린 부분을 빼거나 단순하게 바꾸라고 먼저 알려요.",
+    "검수 기준과 판정은 그대로예요."
+  ],
+  "dev": "scripts/orch/pm-merge.mjs failCount()(Actions의 Claude FAIL, 서로 다른 커밋, 이 PR 것만)·pmFailNext(FAIL_NARROW_AT 3) → reviewPublish FAIL 댓글 next. 앞 댓글을 못 읽으면 예전 안내. PM_HANDOFF 규칙 한 줄. 재기: PM PR의 네 번째 이후 검수 수.",
+  "docs": [
+    "docs/PM_HANDOFF.md",
+    "docs/ORCH_MANUAL.md"
+  ]
+}
