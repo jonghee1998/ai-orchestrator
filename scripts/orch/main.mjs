@@ -147,12 +147,13 @@ function joinedAgain(run, body, plan) {
   return j ? { body: j.body, plan: j.plan } : { body, plan };
 }
 
-/** labels를 주면 본문과 한 요청으로 라벨도 쓴다(그 목록으로 바뀜) — 상태와 라벨 사이에 끊길 틈이 없어야 하는 곳에만. */
-async function save(run, patch, logLine, { labels = null } = {}) {
+/** save의 mark: 이 라벨을 본문과 같은 요청에서 더한다 — 상태와 라벨 사이에 끊길 틈이 없어야 하는 곳에만. 그 요청은 라벨 목록을 통째로 바꾸므로 방금 읽은 Issue에서 만든다. */
+const markLabels = (issue, mark) => (mark && !C.hasLabel(issue, mark) ? { labels: [...(issue.labels ?? []).map((l) => l.name ?? l), mark] } : {});
+async function save(run, patch, logLine, { mark = null } = {}) {
   let state;
   // 2.212.0: 새로 맡긴 요청(requestedAt)이면 '한 번 더 맡김'(R7) 표시도 새로 센다 — 부르는 곳마다 비우다 빠지면 그 요청은 R7이 다시 맡기지 않아 75분 뒤 멈췄다
   if (patch && "requestedAt" in patch && !("redispatchedAt" in patch)) patch = { ...patch, redispatchedAt: null };
-  if (run.lane != null || isLaneRun(run.state)) state = await saveShared(run, patch);
+  if (run.lane != null || isLaneRun(run.state)) state = await saveShared(run, patch, mark);
   else {
     // 2.100.5: 취소는 다른 이벤트 줄에서 올 수 있다 — 취소 전에 읽은 상태로 덮어쓰지 않고, 그새 연 PR도 닫는다.
     // 2.184.0: 취소만이 아니다 — 다시 읽은 상태가 더 새것이면 그 위에 patch를 얹고(다른 이벤트가 바꾼 값을 살림), 그사이 멈춤·끝
@@ -174,7 +175,7 @@ async function save(run, patch, logLine, { labels = null } = {}) {
     state = { ...(base ?? { v: 1 }), ...patch, v: 1, issue: run.n, updatedAt: now() };   // 2.131.0: 이 상태가 어느 Issue 것인지
     const { body: text } = joinedAgain(run, issueBody, run.plan);
     const body = C.composeBody(text, run.plan, state);
-    await gh().patch(`/issues/${run.n}`, { body, ...(labels ? { labels } : {}) });
+    await gh().patch(`/issues/${run.n}`, { body, ...markLabels(mark ? await gh().get(`/issues/${run.n}`) : run.issue, mark) });
     run.state = state;
     run.persisted = state;
     run.issue.body = body;
@@ -272,7 +273,7 @@ async function loadShared(n) {
 }
 
 /** 동시 실행 run 저장: 잠금 안에서 다시 읽고, 레인 보기면 레인 값은 그 레인에만, 나머지는 run에. */
-async function saveShared(run, patch) {
+async function saveShared(run, patch, mark = null) {
   return withRunLock(run.n, async () => {
     const fresh = await loadShared(run.n);
     if (C.cancelledUnderneath(run.state, fresh?.state, patch)) { await closeRunPrs(run.n); throw new CancelledRace(run.n); }   // 2.238.0: 레인 run도 save와 같이 — 취소를 덮어쓰지 않는다
@@ -292,7 +293,7 @@ async function saveShared(run, patch) {
     const issue = fresh?.issue ?? run.issue;
     const text = joinedAgain(run, issue.body, fresh?.plan ?? run.plan);
     const body = C.composeBody(text.body, text.plan, next);
-    await gh().patch(`/issues/${run.n}`, { body });
+    await gh().patch(`/issues/${run.n}`, { body, ...markLabels(issue, mark) });
     const ctx = lockScope.getStore()?.get(run.n);
     if (ctx) ctx.rev = rev;
     run.issue.body = body;
@@ -1233,7 +1234,7 @@ async function cancel(run, sender, why, byLabel = false) {
   // 끝났던 계획을 다시 시작한 것이면 옛 orch:done도 뗀다 — 남으면 닫힌 뒤 순찰(G9)이 '완료'로 바꾼다. 다시 읽었을 때 이미 있던 것만(저장하는 사이 완료되며 붙은 것은 그대로).
   // 2.258.2: Issue를 닫아 취소하는 계획에 orch:run이 없으면(기다림, 첫 단계 전에 멈춤) 저장한 뒤 끊겼을 때 남는 라벨이 없다 → '취소됨'을 저장하는 그 요청에서 orch:run을 표시로 붙이고 finishCancel이 맨 끝에 뗀다(그 사이 끊기면 순찰 G12가 마저).
   // 따로 붙이면 안 된다: 저장 전에 끊기면 시작도 안 한 계획이 '도는 중'으로 보여 다른 계획을 막는다. orch:cancel도 안 된다: 그 라벨은 엔진을 또 깨워, 바로 다시 열고 붙인 orch:go를 밀어낸다
-  const mark = byLabel || C.hasLabel(run.issue, C.LABELS.run) ? {} : { labels: [...run.issue.labels.map((l) => l.name), C.LABELS.run] };
+  const mark = byLabel || C.hasLabel(run.issue, C.LABELS.run) ? {} : { mark: C.LABELS.run };
   const drop = [...C.cancelDropLabels(), ...(C.hasLabel(run.issue, C.LABELS.done) ? [C.LABELS.done] : [])];
   if ((waiting || unstarted) && !liveState(st)) {
     await save(run, { status: "cancelled", reason: why }, waiting ? `🚫 취소: ${why} (선행 계획을 기다리던 중이라 시작하지 않았어요)` : `🚫 취소: ${why} (시작 전이라 되돌릴 것은 없어요. 다시 하려면 ${C.closeOnCancel(run.issue.body, AUTO_PLAN_MARK) ? "Issue를 다시 열고 " : ""}\`orch:go\`를 붙여 주세요)`, mark);
