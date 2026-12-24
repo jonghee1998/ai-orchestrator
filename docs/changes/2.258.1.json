@@ -1,0 +1,16 @@
+{
+  "version": "2.258.1",
+  "date": "2026-12-25",
+  "engine": true,
+  "title": "작업 중에는 관련 테스트만 돌려요",
+  "items": [
+    "계기: 허브는 단계를 만들 때마다 전체 테스트를 평균 2.2번(2분 23초) 돌렸어요.",
+    "이제 만들고 고치고 미리 검수할 때는 바꾼 파일과 관련된 테스트만 돌리고, 실패한 것만 보여 줘요. 전체 테스트는 합치기 전 자동 검사가 해요.",
+    "저장소 변수로 끌 수 있어요.",
+    "재발 방지: 자동 검사가 전체를 돌지 않는 저장소에서 작업 중 전체 테스트가 빠지면 테스트가 실패해요. 테스트가 하나도 안 돌았는데 통과라고 하는 일도 막았어요."
+  ],
+  "dev": "related-tests.mjs(고르기·돌리기), ci-shape.mjs fullTestsInCi·runsFullTestsOnPr·RELATED_CMD, core.mjs 지시 글. 끄기: ORCH_RELATED_TESTS=off, 시험장 시험 스위치 related. 시험: related-tests.test, ci-shape.test.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}

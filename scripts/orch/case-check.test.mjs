@@ -969,6 +969,6 @@ test("2.206.0 [빈 값·겹침] laterPaths: 이 스텝과 통과한 스텝은 �
   assert.deepEqual(ask({ commits: [{ msg: "x\n\nArch-Impact: none - 문구", files: ["lab/a"] }] }).map((v) => [v.must, v.arch]), [[["docs/HANDOFF.md", "docs/architecture.json"], undefined]]);
   // 다른 규칙이라도 같은 문서가 필요하면 그 스텝과 충돌할 수 있음
   assert.equal(docsLeft({ changed: ["lab/a"], mine: ["lab/a"], rules: [...arch, { id: "t", when: ["ml/**"], must: ["docs/architecture.json"], why: "w" }], later: ["ml/x.py"] }).length, 0);
-  const cc = fs.readFileSync(path.join(here, "case-check.mjs"), "utf8"); assert.equal(cc.match(/\{ fullInCi \}\), split, PYTEST_TEXTS\) \+ also\)/g).length, 2);
+  const cc = fs.readFileSync(path.join(here, "case-check.mjs"), "utf8"); assert.equal(cc.match(/\{ fullInCi, related \}\), split, PYTEST_TEXTS\) \+ also\)/g).length, 2);
   assert.match(fs.readFileSync(path.join(here, "main.mjs"), "utf8"), /C\.LATER_PATHS_FILE\), JSON\.stringify\(C\.laterPaths\(run\.plan, step, /, "준비 단계가 실제로 남김");
 });

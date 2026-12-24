@@ -4,9 +4,18 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { writeOutput } from "./gh-output.mjs";   // 2.152.0: GitHub 출력 쓰기 한 곳
-import { QUOTED_RE, HEREDOC_RE } from "./ci-shape.mjs";
+import { QUOTED_RE, HEREDOC_RE, shellSegments } from "./ci-shape.mjs";
 import { KNOWN_CMDS, GIT_VERBS } from "./tool-time.mjs";   // 2.197.0 로그에 남겨도 되는 명령 이름 한 곳
 import { escRe } from "./data-files.mjs";
+
+/** 2.258.1: 관련 테스트 도구를 실제로 돌렸는가. 읽기(cat·grep)·문법 검사(--check)·글 속 이름은 아니다. */
+const ranRelated = (cmd) => shellSegments(cmd).some(({ words }) => {
+  const a = words.map((x) => x.text); let i = 0;
+  while (/^(?:\w+=.*|if|then|do|else|!|\{|env|time|command|exec|nohup|timeout|\d+[smh]?)$/.test(a[i] ?? "")) i++;
+  if (a[i++] !== "node") return false;
+  while (/^--(?!check$|eval|print)[\w-]+(?:=.*)?$/.test(a[i] ?? "")) i++;
+  return /(?:^|\/)related-tests\.mjs$/.test(a[i] ?? "");
+});
 
 /** 파일을 쓰는 도구 이름(경우 표 순서 확인 case-check, 글 쓴 곳 기록 tokens). */
 export const WRITE_TOOLS = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
@@ -28,6 +37,7 @@ export const VERIFY_PATTERNS = [
   // (시험장 #648: TypeScript 테스트를 이렇게 돌렸는데 검증 0번으로 잡혀 '도구 규칙 위반' FAIL).
   ["node --test", /\b(?:node|tsx)\s+(?:--?[\w-]+(?:=\S+|\s+(?!--)[^\s-]\S*)?\s+)*--test\b/],
   ["pytest", py("pytest")],
+  ["관련 테스트", { test: ranRelated }],   // 2.258.1
   ["ruff", py("ruff\\s+(?:check|format\\s+--check)")],
   ["mypy", py("mypy")],
   ["unittest", /\bpython3?\s+-m\s+unittest\b/],

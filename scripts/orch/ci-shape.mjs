@@ -1,9 +1,13 @@
 // 2.169.0 CI 모양 읽기: 저장소 CI가 전체 테스트를 여러 갈래(matrix의 shard)로 나눠 돌리는지.
 // 그런 저장소는 전체 테스트가 길어서(퀀트: 한 러너에서 10분 넘음) 구현 AI가 끝내기 전에 전체를 다시 돌리면 Bash 제한(10분)에
 // 걸려 끝까지 못 가고 시간만 쓴다. 엔진은 이 신호가 있을 때 구현 지시의 테스트 규칙을 'CI에 전체를 맡김'으로 바꾼다(core.testsRule).
+// 2.258.1: PR마다 CI가 `npm test`를 도는 저장소도 같은 판단(fullTestsInCi). 허브는 만들 때마다 전체를 2.2번, 2분 23초 돌렸다(12-22~24 구현 24번).
 // 계기: 퀀트 #658 2단계(12-22 16:10, 엔진 2.167.0 도구 시간): Claude 단계 15분 30초 중 `npm test` 한 번이 10분 00초(제한에서 끊김).
 import fs from "node:fs";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { globRe } from "./data-files.mjs";
 
 /** 명령 글에서 따옴표로 묶인 글자 · heredoc 본문(끝까지). 명령을 읽는 곳(ci-shape·tool-time·tools)이 함께 쓴다(2.242.0). */
 export const QUOTED_RE = /'[^']*'|"(?:\\.|[^"\\])*"/g, HEREDOC_RE = /<<-?\s*['"]?\w+['"]?[\s\S]*$/;
@@ -61,6 +65,154 @@ export function shardedFullTests(dir = ".") {
   }
   return null;
 }
+
+/**
+ * 워크플로 글이 PR마다 전체 테스트(`npm test`)를 조건 없이 도는가. **아는 모양일 때만 참** — 거르기·조건·다른 커밋을 받는 길을 하나씩 막는 대신, 모르는 열쇠가 하나라도 있으면
+ * 아님으로 본다(그러면 예전처럼 작업 중에 전체를 돌린다). 잘못 참이라고 하면 전체 테스트가 어디에서도 안 돈다(2.258.1 올리기 전 검수 두 번).
+ */
+/** actions/checkout에 주어도 저장소 전체를 그대로 받는 열쇠. 나머지(sparse-checkout·filter·path 등)는 일부만 받거나 다른 곳에 둔다. */
+const CHECKOUT_KEEP = /^(?:fetch-depth|fetch-tags|token|persist-credentials|submodules|lfs|clean|show-progress|set-safe-directory|ssh-key|ssh-known-hosts|ssh-strict|ssh-user)$/;
+export function runsFullTestsOnPr(text) {
+  const lines = yamlStructure(text).split("\n"), ind = (l) => l.length - l.trimStart().length;
+  const on = lines.findIndex((l) => /^(on|S)\s*:/.test(l)), jobs = lines.findIndex((l) => /^jobs\s*:\s*$/.test(l));
+  if (on < 0 || jobs < 0 || lines.some((l, i) => i !== on && ind(l) === 0 && !l.startsWith("-") && !/^(?:name|run-name|on|permissions|env|concurrency|jobs)\s*:/.test(l))) return false;   // 맨 위 열쇠도 아는 것만
+  const end = lines.findIndex((l, i) => i > on && ind(l) === 0 && !l.startsWith("-")), trigger = lines.slice(on, end < 0 ? undefined : end), top = Math.min(...trigger.slice(1).map(ind));
+  // `on: pull_request`, `on: [push, pull_request]`, 목록, 또는 아래에 아무것도 없는 `pull_request:`만
+  const bare = /^(?:on|S)\s*:\s*(?:pull_request|\[(?:\s*\w+\s*,)*\s*pull_request\s*(?:,\s*\w+\s*)*,?\s*\])\s*$/.test(trigger[0])
+    || (/:\s*$/.test(trigger[0]) && trigger.some((l, i) => i > 0 && ind(l) === top && /^\s*(?:-\s+pull_request|pull_request\s*:)\s*$/.test(l) && !(i + 1 < trigger.length && ind(trigger[i + 1]) > top)));
+  if (!bare) return false;
+  const key = (l) => /^\s*(?:-\s+)?([\w-]+)\s*:/.exec(l)?.[1];
+  /** 잡 안의 checkout 단계들이 with로 준 열쇠. 무엇을 부르는지 못 읽는 단계(따옴표로 감싼 uses 등)의 with는 모르는 열쇠로 본다. */
+  const checkouts = (job) => job.flatMap((l, i) => {
+    const m = /^(\s*)-(\s+)/.exec(l); if (!m) return [];
+    let b = i + 1; while (b < job.length && ind(job[b]) > m[1].length) b++;
+    const step = job.slice(i, b), w = step.findIndex((x, k) => key(x) === "with" && (k === 0 || ind(x) === m[0].length));
+    const uses = step.map((x) => /^\s*(?:-\s+)?uses\s*:\s*(\S*)/.exec(x)?.[1]).find((x) => x !== undefined) ?? "";
+    if (w < 0 || /^(?!actions\/checkout@)[\w.-]+\/[\w./-]+@[\w./-]+$/i.test(uses)) return [];   // 이름을 읽은 다른 액션
+    if (!/^actions\/checkout@/i.test(uses)) return [""];
+    let e = w + 1; while (e < step.length && ind(step[e]) > m[0].length) e++;
+    const inside = step.slice(w + 1, e), top = Math.min(...inside.map(ind));
+    return inside.filter((x) => ind(x) === top).map((x) => key(x) ?? "");
+  });
+  return lines.some((l, i) => {
+    if (i < jobs || !/^\s*(?:-\s+)?run\s*:\s*npm (?:run )?(?:test|t)\s*$/.test(l)) return false;
+    if (i + 1 < lines.length && ind(lines[i + 1]) > /^\s*(?:-\s+)?/.exec(l)[0].length) return false;   // 명령이 다음 줄로 이어짐(`-- 이름`·`|| true`)
+    let a = i; while (a > jobs && !(/^\s*-\s/.test(lines[a]) && (a === i || ind(lines[a]) < ind(l)))) a--;   // 이 단계의 시작(run보다 덜 들여쓴 '-')
+    let b = i + 1; while (b < lines.length && ind(lines[b]) > ind(lines[a])) b++;
+    let j = a; while (j > jobs && ind(lines[j]) > ind(lines[jobs + 1])) j--;
+    let e = j + 1; while (e < lines.length && ind(lines[e]) > ind(lines[j])) e++;
+    const at = ind(lines[j + 1]), inStep = ind(lines[a]) + /^\s*-\s+/.exec(lines[a])[0].length - ind(lines[a]);
+    const job = lines.slice(j + 1, e), step = lines.slice(a, b);
+    return !job.some((x) => /<<\s*:|(?:[:\-,[]\s*)[*&]\w/.test(x))   // 별칭(*이름·<<)이 가리키는 곳은 안 읽는다
+      && !job.some((x) => /[:\-,[]\s*\{(?!\{)/.test(x.replace(/\$\{\{.*?\}\}/g, "")) || /^(?:ref|repository|S)$/.test(key(x) ?? ""))   // 한 줄 묶음·따옴표 열쇠는 속을 모름, ref·repository는 다른 커밋을 받음(다른 액션도)
+      && !job.some((x) => /^\s*-\s*$/.test(x))   // '-'만 있는 줄로 시작하는 단계는 안 읽는다
+      && checkouts(job).every((k) => CHECKOUT_KEEP.test(k))
+      && job.filter((x) => ind(x) === at && !/^\s*-/.test(x)).every((x) => /^(?:name|runs-on|timeout-minutes|permissions|env|outputs|services|concurrency|steps)$/.test(key(x) ?? ""))
+      && step.filter((x, k) => k === 0 || ind(x) === inStep).every((x) => /^(?:name|id|run|env|timeout-minutes)$/.test(key(x) ?? ""));
+  });
+}
+
+const clean = (p) => path.posix.normalize(p).replace(/\/$/, "");
+const under = (f, dir) => clean(dir) === "." || f === clean(dir) || f.startsWith(`${clean(dir)}/`);
+
+/**
+ * 관련 테스트 도구가 따라 하는 `npm test` 모양 — **통째로 이 글자 모양일 때만**. 셸 명령을 읽어 흉내 내던 것을 버렸다: 여섯 번의 검수에서 읽을 수 있다고 본 명령마다(동시 개수, 이름 없는 실행,
+ * `;`, 앞에 붙은 echo·rm, 증분 빌드, 두 번 나눠 돌리기…) `npm test`와 다른 답이 나왔고, 틀리면 전체 테스트가 막힌 채 실패를 지나친다. 여기 없는 모양은 예전처럼 작업 중에 전체를 돌린다.
+ *   node: `node [--experimental-strip-types] --test [--test-timeout=수] [--import ./파일.mjs] 이름…` 뒤에 저장소 스크립트(`&& node 파일.mjs 값…`)는 있어도 됨(관련 테스트와 상관없음)
+ *         이름은 `*.test.mjs`·`*.test.js`로 끝나는 무늬(`**`는 따옴표 안에서만 — 따옴표가 없으면 셸이 `*`로 읽음)나 `$(find 폴더 -name "*.test.mjs" [! -name 이름] [| sort])`
+ *   pytest: `python3 -m pytest -q [-n auto] 폴더`, 앞에 node 하나(`npm run 이름 &&`로 불러도 됨)
+ *   빌드: `rm -rf D && tsc -p tsconfig.test.json && node … $(find D -name "*.test.js") …; result=$?; rm -rf D; exit $result`
+ */
+const DIR = String.raw`[\w.-]+(?:\/[\w.-]+)*`, TEST_NAME = String.raw`\*\.test\.m?js`;
+const FIND = String.raw`\$\(find ${DIR} -name "${TEST_NAME}"(?: ! -name "?[\w.*-]+"?)*(?: \| sort)?\)`, GLOB = String.raw`(?:\.\/)?(?:[\w.-]+\/)*${TEST_NAME}`, QGLOB = String.raw`"(?:\.\/)?(?:(?:[\w.-]+|\*\*)\/)*${TEST_NAME}"|'(?:\.\/)?(?:(?:[\w.-]+|\*\*)\/)*${TEST_NAME}'`;
+const NODE_CMD = String.raw`node((?: --experimental-strip-types)?) --test((?: --test-timeout=\d+)?(?: --import \.\/${DIR}\.mjs)?)((?: (?:${FIND}|${QGLOB}|${GLOB}))+)`;
+const PY_CMD = String.raw`python3 -m pytest -q(?: -n auto)? (${DIR})`;
+const NODE_ONLY = new RegExp(`^${NODE_CMD}(?: && node ${DIR}\\.mjs(?: [\\w.-]+)*)?$`), NODE_RUN = new RegExp(`^${NODE_CMD}$`), PY_ONLY = new RegExp(`^${PY_CMD}$`), NODE_PY = new RegExp(`^(?:npm run ([\\w:-]+)|(node .+)) && (${PY_CMD})$`);
+const BUILT = new RegExp(`^rm -rf (${DIR}) && tsc -p tsconfig\\.test\\.json && (node .+); result=\\$\\?; rm -rf \\1; exit \\$result$`);
+
+const words = (s) => s.trim().split(/\s+/).filter(Boolean);
+/** NODE_CMD의 이름들 → 그 이름이 고르는 파일인지 보는 함수. */
+function nodeNames(text) {
+  const has = [...text.matchAll(new RegExp(`${FIND}|${QGLOB}|${GLOB}`, "g"))].map(([x]) => {
+    if (!x.startsWith("$(")) { const re = globRe(clean(x.replace(/["']/g, ""))); return (f) => re.test(f); }
+    const [, dir, yes, no] = /^\$\(find (\S+) -name (\S+?)((?: ! -name \S+?)*)(?: \| sort)?\)$/.exec(x), re = (g) => globRe(g.replace(/"/g, "")), not = [...no.matchAll(/! -name (\S+)/g)].map((m) => re(m[1])), name = (f) => f.split("/").at(-1);
+    return (f) => under(f, dir) && re(yes).test(name(f)) && !not.some((r) => r.test(name(f)));
+  });
+  return (f) => has.some((h) => h(f));
+}
+const nodeCmd = (m) => ({ kind: "node", flags: [...words(m[1]), ...words(m[2])], has: nodeNames(m[3]) });
+
+/**
+ * 저장소의 `npm test`가 위의 아는 모양이면 무엇을 돌리는지, 아니면 null.
+ * @returns {{kind: "node"|"pytest"|"build", flags?: string[], has?: (f: string) => boolean, out?: string}[]|null} 차례대로 하나씩 돈다
+ */
+export function testCommands(scripts) {
+  const of = (name) => (typeof scripts?.[name] === "string" && scripts[`pre${name}`] === undefined ? scripts[name].trim() : null);   // npm은 `pre이름`을 먼저 돌린다
+  const text = of("test"); if (text === null) return null;
+  const pytest = (dir) => ({ kind: "pytest", has: (f) => under(f, dir) });
+  let m = NODE_ONLY.exec(text); if (m) return [nodeCmd(m)];
+  m = PY_ONLY.exec(text); if (m) return [pytest(m[1])];
+  m = NODE_PY.exec(text); if (m) { const n = NODE_RUN.exec(m[1] ? of(m[1]) ?? "" : m[2]); return n && [nodeCmd(n), pytest(m[4])]; }
+  m = BUILT.exec(text); if (!m || /^(?:node_modules|\.git|\.orch|\.\.?)(?:\/|$)|(?:^|\/)\.\.?(?:\/|$)/.test(m[1])) return null;
+  const n = NODE_RUN.exec(m[2]);
+  return n && !n[1] && n[3].trim().startsWith(`$(find ${m[1]} -name "*.test.js"`) ? [{ kind: "build", out: m[1] }, nodeCmd(n)] : null;
+}
+
+/**
+ * 저장소가 pytest 설정을 따로 두었는가. 설정은 테스트 파일 이름·고르기(`-m 'not slow'`)·기준 폴더를 바꾸는데, 그것을 하나씩 읽어 흉내 내지 않고 있으면 도구를 쓰지 않는다.
+ * 의존성 목록의 pytest는 괜찮다. 못 읽으면 있는 것으로 본다.
+ */
+const PY_CONFIG = /(?:^|\/)(?:\.?pytest\.(?:ini|toml)|pyproject\.toml|tox\.ini|setup\.cfg)$/;
+export const setsPytest = (files, read) => files.filter((f) => PY_CONFIG.test(f)).some((f) => /pytest\.(?:ini|toml)$/.test(f) || /ini_options|pytest\s*["']?\s*[\].:=]/.test(read(f) ?? "ini_options"));
+
+/** 빌드 설정(tsconfig.test.json)도 아는 모양인가: 명령이 지우는 폴더에 내놓고, 증분 빌드를 끄고(켜져 있으면 바뀐 것만 내놓는다), .ts·.tsx만 읽는다. 그 폴더에 커밋한 파일이 없어야 한다. */
+function knownBuild(text, out, files) {
+  let c; try { c = JSON.parse(text); } catch { return false; }
+  const o = c?.compilerOptions ?? {};
+  return clean(String(o.outDir ?? "")) === clean(out) && o.incremental === false && o.noEmit === false && !["composite", "tsBuildInfoFile", "emitDeclarationOnly", "outFile", "declarationDir"].some((k) => k in o) && !("files" in c) && !("references" in c)
+    && Array.isArray(c.include) && c.include.length > 0 && c.include.every((x) => /\.tsx?$/.test(String(x))) && !files.some((f) => under(f, out));
+}
+
+/** 준비 단계가 적어 둔 이번 작업의 시작 커밋. 엔진 작업이 아니면 빈 글. */
+export const startSha = () => { try { return fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), "..", START_FILE), "utf8").trim(); } catch { return ""; } };
+
+/**
+ * dir 저장소의 `npm test`를 관련 테스트 도구가 그대로 흉내 낼 수 있는가. 도구도 이것을 보고, 아니면 돌리지 않는다.
+ * 작업 중에는 시작 커밋의 저장소로 정한다(start) — 구현이 파일을 더해도 구현 전에 만든 훅과 뒤에 만드는 지시가 같은 답을 쓰게. 작업 중에 생긴 이름은 도구가 스스로 찾아 돌린다.
+ */
+export function canFollow(dir = ".", start = startSha()) {
+  const git = (...a) => execFileSync("git", ["-c", "core.quotePath=false", ...a], { cwd: dir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+  let at = null; if (start) try { git("cat-file", "-e", `${start}^{tree}`); at = start; } catch { /* 이 저장소의 커밋이 아님 → 지금 파일로 */ }
+  const read = (f) => { try { return at ? git("show", `${at}:./${f}`) : fs.readFileSync(path.join(dir, f), "utf8"); } catch { return null; } };
+  try {
+    const cmds = testCommands(JSON.parse(read("package.json"))?.scripts);
+    if (!cmds) return false;
+    const files = (at ? git("ls-tree", "-r", "--name-only", at) : git("ls-files", "--cached", "--others", "--exclude-standard")).split("\n"), config = read("tsconfig.test.json"), build = cmds.find((c) => c.kind === "build");
+    return (build ? knownBuild(config, build.out, files) : true) && !(cmds.some((c) => c.kind === "pytest") && setsPytest(files, read));
+  } catch { return false; }
+}
+/** 이 저장소에서 관련 테스트 도구를 쓰는가: 스위치가 켜져 있고 흉내 낼 수 있을 때. 지시·막는 글이 새 도구를 말하는 것도 이때만. */
+export const usesRelated = (dir = ".", e = process.env, start = startSha()) => relatedOn(e) && canFollow(dir, start);
+
+/** 2.258.1: 작업 중에는 관련 테스트만(ORCH_RELATED_TESTS, 기본 켬). off면 CI가 전체를 나눠 도는 저장소만 예전처럼. */
+export const relatedOn = (e = {}) => { const v = String(e.ORCH_RELATED_TESTS ?? "").trim().toLowerCase(); return v === "" || v === "on" || v === "true" || v === "1"; };
+/**
+ * 전체 테스트를 CI에 맡겨도 되는 저장소면 그 워크플로 파일 이름, 아니면 null. 나눠 도는 저장소(shard)이거나, 2.258.1부터는 PR마다 `npm test`를 도는 저장소도.
+ * 구현·고치기·미리 검수의 지시와 막기 훅이 모두 이것 하나로 정한다.
+ */
+export function fullTestsInCi(dir = ".", e = process.env, start = startSha()) {
+  const shard = shardedFullTests(dir);
+  if (shard || !usesRelated(dir, e, start)) return shard;
+  const wf = path.join(dir, ".github", "workflows");
+  let files = [];
+  try { files = fs.readdirSync(wf).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { return null; }
+  return files.find((f) => { try { return runsFullTestsOnPr(fs.readFileSync(path.join(wf, f), "utf8")); } catch { return false; } }) ?? null;
+}
+
+/** 준비 단계가 이번 작업의 시작 커밋을 적어 두는 파일 이름(RUNNER_TEMP 안, 엔진 폴더 옆). 관련 테스트 도구가 읽는다. */
+export const START_FILE = "orch-start-sha";
+/** 관련 테스트 도구 명령. 이 파일과 같은 엔진 폴더의 실제 경로라 지시·막는 글을 읽은 AI가 그대로 돌릴 수 있다. */
+export const RELATED_CMD = `node "${fileURLToPath(new URL("./related-tests.mjs", import.meta.url))}"`;
 
 const ROOT_DIRS = new Set(["tests", "test", ".", "./", "tests/", "test/", "./tests", "./tests/", "./test", "./test/"]);
 /**
@@ -243,4 +395,6 @@ export function fullSuiteCommand(cmd) {
 }
 
 /** 2.192.0: 막을 때 구현 AI에게 보이는 글(훅 stderr). split(2.227.0): 저장소가 pytest를 나눠 돌리면 예도 그 모양. */
-export const FULL_SUITE_BLOCK = (shardFile, split = false) => `엔진 2.192.0: 이 저장소는 CI(${shardFile || "워크플로"})가 전체 테스트를 여러 갈래로 나눠 같은 커밋에서 돌리므로, 이 작업(구현·고치기·검수)에서는 전체 테스트를 돌리지 않습니다(저장소 안내·계획이 npm test로 확인하라고 해도 이 규칙이 우선, 전체 확인은 CI가 함). 바꾼 코드와 관련된 테스트 파일을 이름으로 돌리세요 — 예: ${pytestEx(split)}, \`node --test tests/x.test.mjs\`(\`npm test -- 파일\`은 저장소 test 스크립트 전체를 돌리므로 막힘). 타입 검사(\`npm run typecheck\`)는 그대로 돌려도 됩니다.`;
+export const FULL_SUITE_BLOCK = (shardFile, split = false, related = relatedOn(process.env)) => related
+  ? `엔진 2.192.0: 이 저장소는 CI(${shardFile || "워크플로"})가 전체 테스트를 같은 커밋에서 돌리므로, 이 작업(구현·고치기·검수)에서는 전체 테스트를 돌리지 않습니다(저장소 안내·계획이 npm test로 확인하라고 해도 이 규칙이 우선, 전체 확인은 CI가 함). \`${RELATED_CMD}\`이 이번에 바꾼 파일의 관련 테스트와 타입 검사를 골라 돌리고 실패만 보여 줍니다(기본). 하나만 볼 때는 파일 이름으로 — 예: ${pytestEx(split)}, \`node --test tests/x.test.mjs\`(\`npm test -- 파일\`은 저장소 test 스크립트 전체를 돌리므로 막힘). 타입 검사(\`npm run typecheck\`)는 그대로 돌려도 됩니다.`
+  : `엔진 2.192.0: 이 저장소는 CI(${shardFile || "워크플로"})가 전체 테스트를 여러 갈래로 나눠 같은 커밋에서 돌리므로, 이 작업(구현·고치기·검수)에서는 전체 테스트를 돌리지 않습니다(저장소 안내·계획이 npm test로 확인하라고 해도 이 규칙이 우선, 전체 확인은 CI가 함). 바꾼 코드와 관련된 테스트 파일을 이름으로 돌리세요 — 예: ${pytestEx(split)}, \`node --test tests/x.test.mjs\`(\`npm test -- 파일\`은 저장소 test 스크립트 전체를 돌리므로 막힘). 타입 검사(\`npm run typecheck\`)는 그대로 돌려도 됩니다.`;
