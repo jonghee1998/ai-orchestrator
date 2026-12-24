@@ -30,7 +30,7 @@ web
 ## Operating Context
 
 - 하단 5탭: 프로젝트 · AI 팀 · PM 브리핑 · 패치노트 · 구조.
-- 흐름: PM(Claude)이 계획 Issue 작성 → 사용자 승인(orch:go) → 엔진이 스텝마다 구현·검수·CI → 최종 PR. (추론: `src/components/workspace/ArchitectureScreen.tsx`)
+- 흐름: PM(Claude)이 계획 Issue 작성 → 사용자 승인(orch:go) → 엔진이 스텝마다 구현 → 모은 스텝을 한 번에 독립 검수 + CI → 반영(모으지 못한 계획은 스텝마다 검수하고 최종 PR로). (추론: `src/components/workspace/ArchitectureScreen.tsx`)
 - 기록과 설정은 GitHub(Issue·PR·저장소 변수)에 남고, 상황판은 이를 읽고 바꿉니다. (추론: `src/components/orch/OrchPanels.tsx`)
 - 설정은 가급적 폰에서 합니다.
 

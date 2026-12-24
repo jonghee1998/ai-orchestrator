@@ -1,0 +1,17 @@
+{
+  "version": "2.259.0",
+  "date": "2026-12-25",
+  "engine": true,
+  "title": "여러 단계 계획은 검수를 모아서 한 번에 받아요",
+  "items": [
+    "계기: 단계마다 검수와 자동 검사를 따로 기다리고 끝에 또 기다렸어요(두 단계 계획 39분 중 14분).",
+    "이제 단계는 이어서 쓰고, 마지막 단계의 PR에서 모두 한 번에 검수하고 검사해요. 검수를 빼는 것이 아니라 모으는 거예요.",
+    "모은 양이 1,500줄을 넘으면 그 자리에서 검수해요.",
+    "저장소 변수로 끌 수 있어요.",
+    "재발 방지: 모은 단계가 검수 없이 main에 들어가는 길이 없는지, 어디서 끊겨도 이어지는지 테스트가 확인해요."
+  ],
+  "dev": "gather.mjs(gatherPlan·groupView·coversPlan), main.mjs gatherFor·testedWithMain·reopenOnRunBranch. 끄기: ORCH_GATHER=off, 시험장 시험 스위치 gather. 시험: gather.test, flow.test 2.259.0.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}

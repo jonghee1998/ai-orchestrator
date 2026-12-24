@@ -365,3 +365,13 @@ test("2.258.0 [경로] 🎉와 🏁가 한 댓글에 있어도 통과한 때와 
     comments: [c(1, "🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다"), c(8, "📝 Step 1 PR #9"), c(18, "🎉 전체 1개 스텝 통과 (#9, Codex 지적 없음 + CI 통과).\n\n🏁 PR #9을 main에 바로 반영했습니다. 완료!")] });
   assert.equal(r.total, 18); assert.equal(r.steps[0].afterPr, 10);
 });
+
+test("2.259.0 [경로·순서] 모아 검수한 계획의 시간: 모은 스텝은 모은 때에 끝나고, '✅ Step 1·2 통과'도 읽으며, 최종 재검수로 넘어간 것을 Codex 한도로 세지 않는다", () => {
+  const at = (m) => new Date(Date.parse("2026-12-25T00:00:00Z") + m * 60_000).toISOString(), c = (m, text) => ({ user: OWNER, created_at: at(m), body: `<!-- orch:log -->\n${text}` });
+  const look = (stepInfo) => planTimeline({
+    issue: { repo: "o/r", number: 1, title: "[plan] x", created_at: at(0), closed_at: at(100), state: "closed", body: stateMarker({ v: 1, issue: 1, status: "done", passed: { 1: 9, 2: 10, 3: 11 }, stepInfo }) },
+    comments: [c(1, "🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다"), c(5, "📝 Step 1 PR #9"), c(6, "📦 Step 1 모음 (#9, 검수와 CI는 뒤 스텝과 모아서 한 번에) → Step 2 구현 시작"), c(10, "📝 Step 2 PR #10"), c(18, "✅ Step 1·2 통과 (#10, Codex 지적 없음 + CI 통과) → Step 3 구현 시작"), c(30, "📝 Step 3 PR #11"), c(40, "🎉 모든 스텝 통과"), c(42, "🏁 반영")],
+  });
+  const p = look({ 1: { reviewer: "codex" }, 2: { reviewer: "codex" } }); assert.deepEqual(p.steps.map((s) => s.afterPr), [1, 8, 10]);
+  assert.ok(!look({ 1: { reviewer: "claude", recheckedFrom: "gathered" } }).situations.includes("codexOff")); assert.ok(look({ 1: { reviewer: "claude" } }).situations.includes("codexOff"));
+});
