@@ -8986,6 +8986,30 @@ test("2.256.0 [실패·순서] 자동 계획(도는 중·기다림·시작 전)�
   db.workRuns = []; closeAll();
 });
 
+test("2.256.0 [겹침·실패] 순찰이 덜 끝난 취소를 마저 하는 어느 순간에 소유자가 다시 시작해도 새 계획이 살아 있고 새 AI를 멈추지 않는다. 다시 시작하다 끊긴 계획은 순찰이 이어 시작한다", async () => {
+  const back = (min) => new Date(Date.now() - min * 60_000).toISOString(), set = (i, patch) => { i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { ...state(i.number), ...patch }); };
+  for (let at = 1, hit = true; hit; at++) {
+    closeAll(); const i = outagePlan(), n = i.number; let seen = 0; hit = false; await goOn(i); i.body += `\n${AUTO_PLAN}`; set(i, { status: "cancelled", updatedAt: back(20) }); i.updated_at = back(15); db.cancelledRuns = []; db.workRuns = [];
+    db.outage = { left: Infinity, hit: async (m, p) => {
+      if (hit || ++seen < at) return false;
+      hit = `${m} ${p}`; i.labels.push({ name: "orch:go" }); i.state = "open"; await goOn(i); db.workRuns = [{ id: 77, status: "in_progress", display_title: `claude-work #${n} implement step 1`, created_at: new Date().toISOString() }]; return false;
+    } };
+    await fire("schedule", {}); db.outage = null; if (!hit) { assert.ok(at > 8, String(at)); break; }
+    const why = `${at} ${hit}`; assert.equal(state(n).status, "implementing", why); assert.deepEqual(db.cancelledRuns, [], why); if (!/^PATCH \/issues\/\d+$/.test(hit)) assert.equal(i.state, "open", why);
+    i.updated_at = back(15); await fire("schedule", {}); if (i.state === "open") assert.deepEqual(labels(n), ["orch:run"], why);
+  }
+  closeAll(); const i = outagePlan(1, { labels: [{ name: "orch:run" }, { name: "orch:starting" }] }), n = i.number; set(i, { v: 1, issue: n, status: "cancelled", updatedAt: back(20) }); i.updated_at = back(15);
+  (db.events ??= {})[n] = ["orch:go", "orch:starting"].map((name) => ({ event: "labeled", label: { name }, actor: { login: "o" }, created_at: back(15) }));
+  await fire("schedule", {}); if (labels(n).includes("orch:go")) await goOn(i); assert.equal(state(n).status, "implementing"); db.workRuns = []; closeAll();
+});
+
+test("2.256.0 [순서] 최종 PR 재검수에서 멈췄다 스텝을 다시 만든 계획도, 옛 최종 PR 번호 때문에 합친 스텝을 또 만들지 않는다", async () => {
+  closeAll(); const i = outagePlan(), n = i.number; await goOn(i); const fin = db.newIssue("최종", OWNER, { pull_request: {}, state: "closed", head: { ref: C.runBranch(n), sha: sha("f") }, base: { ref: "main" } });
+  i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { ...state(n), finalPr: fin.number }); db.refs[C.stepBranch(n, 1)] = sha("b"); await publish(n, "implement", 1); ciPass(sha("b"));
+  db.outage = { left: Infinity, hit: (m, p) => p.startsWith("/compare/main...") }; await codexSays(state(n).pr, sha("b"), "completed", false).catch(() => {}); db.outage = null;
+  assert.ok(R.finalLeft(state(n), C.parsePlan(i.body).plan), JSON.stringify(state(n))); closeAll();
+});
+
 test("2.221.0 미리 쓴 계획: 앞 계획이 취소되거나 멈춰 있으면 닫고 새로 쓴다, 사람이 쓴 계획은 예전대로", async (t) => {
   db.roadmap = [{ id: "1", title: "t", status: "doing" }]; t.after(() => { db.roadmap = null; });   // 2.246.0: 로드맵을 진행하는 프로젝트(on)
   closeOthers();
