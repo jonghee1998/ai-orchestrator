@@ -29,7 +29,7 @@ import { PLAN_MARK, nearlyDone, lookAt, baseNote, baseLost, withAfter } from "./
 import { FOUND_MAX, readAuto, readPhases, mayStart, readFound, openFound, openNext, isNextStep, readNextStep, nextStepRule, fileFound, readFinds, planIdea, phaseSection, foundSection, foundRule, letters } from "./work-source.mjs";
 import { PM_LABEL } from "./outside-work.mjs";
 import { nextAsk, beginAsk, askPrompt, fileAsk, askOn, holdAsk, planOf, ASK_ONE_STEP } from "./ask.mjs";   // 2.250.0 시킨 일의 계획 쓰기
-import { findFor, findOn } from "./find-files.mjs";   // 2.254.0 볼 만한 파일을 프로그램이 먼저
+import { findFor, findOn } from "./find-files.mjs";   // 2.255.0 볼 만한 파일을 프로그램이 먼저
 import { SCREEN_ONLY_MARK } from "./screen-gate.mjs";
 
 export const HUMAN_LABEL = "orch:human";

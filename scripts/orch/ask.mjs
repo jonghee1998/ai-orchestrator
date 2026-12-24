@@ -111,7 +111,7 @@ export function askPrompt({ repo, ask, rules, codex = false, find = "" }) {
       "- 먼저 Grep으로 자리를 찾고, 긴 파일은 필요한 줄만 읽는다. 서로 기다릴 필요 없는 읽기는 한 번에 같이 부른다. 이미 읽은 파일을 다시 읽지 않는다.",
       "- 바꿀 함수를 부르는 곳, 그 값을 쓰는 화면·문서·테스트까지 찾아본다. 감사가 가장 자주 되돌려 보내는 이유가 여기서 빠뜨린 자리다.",
     ].join("\n"),
-    ...(find ? [find] : []),   // 2.254.0 find-files.findSection
+    ...(find ? [find] : []),   // 2.255.0 find-files.findSection
     "## 계획 규칙",
     ...rules,
     ...(codex ? [] : [bashRule(PLAN_BASH)]),
