@@ -138,7 +138,7 @@ export function parsePlan(body) {
 }
 
 /**
- * 2.244.0: 상황판만 읽는 맨 위 칸(phase = 로드맵 단계, plain = 짧은 이름(20자 안)). parsePlan은 엔진이 쓰는 칸만 남기고 계획 해시(감사 통과 표시)에도
+ * 2.244.0: 상황판이 읽는 맨 위 칸(phase = 로드맵 단계 — 2.245.0부터 자동 계획을 시작해도 되는지도 이 값으로 봄, work-source.mjs; plain = 짧은 이름(20자 안)). parsePlan은 엔진이 쓰는 칸만 남기고 계획 해시(감사 통과 표시)에도
  * 넣지 않으므로 원문에서 따로 읽는다. 계획을 고쳐 쓰는 곳(plan-revise.replacePlan — PM 자동 재개도 씀)이 이 값을 이어받는다.
  */
 export const BOARD_FIELDS = Object.freeze(["phase", "plain"]);

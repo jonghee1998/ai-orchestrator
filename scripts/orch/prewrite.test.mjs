@@ -29,7 +29,7 @@ test("2.221.0 nearlyDone: 남은 스텝이 PR 하나뿐이거나 없을 때만",
 
 test("2.221.0 gate: 막는 것이 끝나는 중인 계획 하나뿐일 때만 미리 쓴다", () => {
   const a = one({ status: "reviewing", step: 2, pr: 20, passed: { 1: 10 } });
-  const g = (issues) => gate({ auto: true, issues, human: null, mainSha: "m", nowMs: Date.parse("2026-12-23T01:00:00Z") });
+  const g = (issues) => gate({ auto: true, issues, human: null, mainSha: "m", nowMs: Date.parse("2026-12-23T01:00:00Z"), phases: [{ id: "1" }] });
   assert.deepEqual(g([a]).base, { number: 7, branch: "orch/run-7-step-2" });
   assert.equal(g([]).base, null);
   const mid = { ...one({ status: "implementing", step: 1, passed: {} }), number: 8, body: withSt(plan(2), { v: 1, issue: 8, status: "implementing", step: 1, passed: {} }) };

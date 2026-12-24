@@ -18,6 +18,7 @@ import { authFailed, limitUntil } from "./limit.mjs";
 import { codexOpen } from "./codex-memo.mjs";
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { planBase, baseNote, prewritten } from "./prewrite.mjs";
+import { startPlan } from "./work-source.mjs";
 import { PM_REVISE_MARK as NOTE_MARK } from "./reconcile.mjs"; export { NOTE_MARK };
 
 
@@ -368,7 +369,7 @@ async function publish() {
   const start = d.final || (r.ok && !changed);
   const extra = r.ok ? "" : `\n\n⚠️ 고친 계획을 쓰지 못했습니다: ${r.error}`;
   await gh.post(`/issues/${n}/comments`, { body: noteComment({ round: d.review.round, final: d.final, notes: notes + extra, changed, start, plainOnly, hash: ((p) => (p.ok ? planHash(p.plan) : null))(C.parsePlan(saved)) }) });
-  if (start) await gh.post(`/issues/${n}/labels`, { labels: [C.LABELS.go] });   // owner label → the engine starts
+  if (start) console.log(`[plan-revise] #${n}: ${await startPlan(gh, { ...issue, body: saved }, d.review)}`);   // 2.245.0: 로드맵 일이 아니면 시작하지 않고 아이디어함으로
   console.log(`[plan-revise] #${n} round ${d.review.round} changed=${changed} final=${d.final}`);
 }
 

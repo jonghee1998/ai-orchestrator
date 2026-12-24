@@ -204,6 +204,7 @@ function fakeGitHub() {
       return json(200, c);
     }
     if (p === "/contents/scripts/screens/run.mjs") return db.screensRun ? json(200, { sha: "screens-run", content: "" }) : json(404, {});   // 2.141.0 화면 시안
+    if (p === "/contents/docs/roadmap.json") return db.roadmap === "fail" ? json(500, {}) : db.roadmap ? json(200, { content: Buffer.from(JSON.stringify({ phases: db.roadmap })).toString("base64") }) : json(404, {});   // 2.245.0
     if (p === "/contents/docs/impact-map.json" && db.impactFail) return json(500, {});
     if (p === "/contents/docs/impact-map.json") return db.impactMap ? json(200, { content: Buffer.from(JSON.stringify(db.impactMap)).toString("base64") }) : json(404, {});   // 2.120.0
     if (p === "/contents/package.json") {
@@ -6223,7 +6224,7 @@ test("2.237.0 [경로] 사람이 쓴 계획의 수정 실행이 두 시간도 �
     db.comments[n] = db.comments[n].slice(0, 1); db.addComment(n, `${R.PM_REVISE_MARK} round:1\n\n_마지막 라운드라 다시 감사하지 않고 바로 시작합니다(\`orch:go\`)._\n${R.startHashMark(planHash(C.parsePlan(body).plan))}`, OWNER); db.addComment(n, "왜 안 시작하지?", OWNER); issue.updated_at = t;
     await fire("schedule", {}); assert.ok(labels(n).includes("orch:go") || labels(n).includes("orch:run"), labels(n).join());
     // 한 번이라도 orch:go가 붙었던 사람 계획(소유자가 떼어 세움·엔진이 거절)·진행 상태가 있는 계획·이벤트를 못 읽은 때: 시작·수정·감사·알림 어느 것도 안 함
-    const audit = (verdict, hash) => ({ user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, created_at: at, body: `<!-- orch-plan-review:v1 ${JSON.stringify({ round: 1, hash, verdict, reviewer: "claude", findings: [] })} -->` }), h = planHash(C.parsePlan(body).plan), failed = (wf) => ({ display_title: `${wf} #${n}`, status: "completed", conclusion: "failure", created_at: at });
+    const audit = (verdict, hash) => ({ user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, created_at: at, body: `<!-- orch-plan-review:v1 ${JSON.stringify({ round: 1, hash, verdict, reviewer: "claude", findings: [], inRoadmap: true })} -->` }), h = planHash(C.parsePlan(body).plan), failed = (wf) => ({ display_title: `${wf} #${n}`, status: "completed", conclusion: "failure", created_at: at });
     const note = db.comments[n][1], paths = { start: [[audit("REVISE", h), note], "plan-revise"], lastRound: [[audit("REVISE", "old"), audit("REVISE", "old"), { ...audit("REVISE", "old"), body: audit("REVISE", "old").body.replace('"round":1', '"round":3') }, { ...note, body: note.body.replace("round:1", "round:3") }], "plan-revise"], ok: [[audit("OK", h)], "plan-review"], revise: [[audit("REVISE", h)], "plan-revise"], edited: [[audit("OK", "old")], "plan-review"] };
     const look = async (cs, wf, set = () => {}, b = body) => {
       issue.state = "open"; issue.labels = []; issue.body = b; db.events = {}; db.comments[n] = [...cs]; db.planRuns = [failed(wf)]; issue.updated_at = t; set();
@@ -6244,8 +6245,16 @@ test("2.237.0 [경로] 사람이 쓴 계획의 수정 실행이 두 시간도 �
       assert.deepEqual(await look(...paths[k], () => { const old = new Date(Date.parse(at) - 60000).toISOString(); db.planRuns = [idleRun("success", { display_title: `plan-revise #${n}`, created_at: old, updated_at: old }), idleRun("success", { created_at: old })]; }), nothing, `${k}: 실패 없음`);
     }
     // 엔진이 쓴 계획: 시작 대기로 보이는데 이벤트를 못 읽으면 닫지 않음, 읽으면 시작
-    const auto = `${AUTO_PLAN}\n${body}`; for (const m of [30, 200]) for (const k of ["start", "lastRound"]) { const back = () => { issue.updated_at = new Date(Date.now() - m * 60000).toISOString(); }; assert.deepEqual(await look(...paths[k], () => { back(); noEvents(); }, auto), nothing, `${k} ${m}`); assert.equal((await look(...paths[k], back, auto))[0], "orch:go", `${k} ${m}`); }
-    issue.state = "closed"; db.planRuns = [];
+    db.roadmap = [{ id: "1", title: "t", status: "doing" }];
+    const auto = `${AUTO_PLAN}\n${plan(3, { phase: "1" })}`; for (const m of [30, 200]) for (const k of ["start", "lastRound"]) { const back = () => { issue.updated_at = new Date(Date.now() - m * 60000).toISOString(); }; assert.deepEqual(await look(...paths[k], () => { back(); noEvents(); }, auto), nothing, `${k} ${m}`); assert.equal((await look(...paths[k], back, auto))[0], "orch:go", `${k} ${m}`); }
+    // 2.245.0: 엔진이 쓴 계획은 순찰도 로드맵 일일 때만 시작한다. 아니면 아이디어함에 옮기고 닫고, 로드맵을 못 읽으면 그대로 두고 다음 순찰에
+    const back = () => { issue.updated_at = new Date(Date.now() - 200 * 60000).toISOString(); }, ideas = () => Object.values(db.issues).filter((i) => String(i.title).startsWith("[idea]")).length;
+    db.roadmap = "fail"; assert.deepEqual(await look(...paths.ok, back, auto), nothing, "로드맵 못 읽음");
+    const had = ideas();
+    db.roadmap = [{ id: "1", title: "t", status: "done" }]; const off = await look(...paths.ok, back, auto);
+    assert.deepEqual([off[0], off[4], ideas()], ["", "closed", had + 1], "남은 단계 없음 → 시작 안 하고 목록에만");
+    assert.equal((await look(...paths.ok))[0], "orch:go", "시킨 계획은 로드맵이 끝나도 시작");
+    db.roadmap = null; issue.state = "closed"; db.planRuns = [];
   });
 });
 

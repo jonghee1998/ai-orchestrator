@@ -263,7 +263,7 @@ test("2.103.0 Claude를 돌리고 토큰을 세는 워크플로는 모두 주간
 });
 
 test("2.103.0 결과 올리기 단계(사용량 메모 뒤)는 잠금 관문으로 결과를 버리지 않는다 — gateReason은 finishGate로만", () => {
-  const FIN = { publish: "publish", commit: "commitAndPush", "review-publish": "reviewPublish" };
+  const FIN = { publish: "publish", commit: "commitAndPush", "review-publish": "reviewPublish", start: "start" };
   const dir = path.join(ROOT, ".github/workflows");
   const fns = new Set();
   for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".yml"))) {
