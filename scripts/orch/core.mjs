@@ -69,7 +69,7 @@ export const isRunBranch = (ref, n) => ref === runBranch(n) || String(ref ?? "")
  */
 export function cancelledUnderneath(loaded, fresh, patch) {
   if (patch?.status === "cancelled") return false;
-  if (loaded?.status === "cancelled") return false;
+  if (loaded?.status === "cancelled" && loaded.updatedAt === fresh?.updatedAt) return false;   // 취소했던 계획을 다시 시작 — 그새 새로 취소됐으면(시각이 다름) 막는다(2.238.0)
   return fresh?.status === "cancelled";
 }
 
