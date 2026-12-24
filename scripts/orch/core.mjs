@@ -391,12 +391,12 @@ export const modelId = (m) => MODEL_IDS[m] ?? m;
 export const modelIdArgs = (args) => (args ? mapModelArgs(args, modelId) : args);
 /**
  * 2.252.0 [시간]: 처음 만들 때만 덜 오래 생각하게 하는 claude_args 조각(ORCH_LOW_EFFORT, 기본 끔 — 시험장에서 앞뒤를 잰 뒤 정한다). on: 가벼운 모델만, all: 무거운 모델도(위험 작업은 빼고).
- * 12-22~24: 가벼운 모델이 만드는 데 쓴 497분 중 294분이 글을 쓰고 생각하는 시간이었다. 고치기·검수·위험 작업(DB·로그인·결제 등)에는 붙이지 않는다.
+ * 12-22~24: 가벼운 모델이 만드는 데 쓴 497분 중 294분이 글을 쓰고 생각하는 시간이었다. 고치기·다시 만들기(attempt 2부터)·검수·위험 작업(DB·로그인·결제 등)에는 붙이지 않는다.
  */
-export function effortArgs({ model, mode, risky = false, env = {} }) {
+export function effortArgs({ model, mode, attempt = 1, risky = false, env = {} }) {
   const v = String(env.ORCH_LOW_EFFORT ?? "").trim().toLowerCase();
   const models = v === "all" ? [MODEL_LIGHT, MODEL_HEAVY] : ["on", "true", "1"].includes(v) ? [MODEL_LIGHT] : [];
-  return mode === "implement" && !risky && models.includes(model) ? "--effort low" : "";
+  return mode === "implement" && !(attempt > 1) && !risky && models.includes(model) ? "--effort low" : "";
 }
 
 /** After this many failed reviews on one step, a light model is escalated to the heavy one. */

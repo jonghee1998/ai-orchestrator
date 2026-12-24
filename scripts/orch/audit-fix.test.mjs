@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import * as C from "./core.mjs";
 import { planHash, reviewPrompt } from "./plan-review.mjs";
 import { auditFixOn, auditFixText, revisePrompt } from "./plan-revise.mjs";
+import { stalePlan } from "./reconcile.mjs";
 
 const STEP = { id: 1, title: "제목", task: "버튼을 고친다", done_when: ["npm test 통과"], paths: ["src/a.ts"], needs: [] };
 const PLAN = { goal: "목표", steps: [STEP] };
@@ -28,6 +29,7 @@ async function world(fn) {
       if (/dispatches$/.test(url)) { db.dispatched.push(JSON.parse(b).inputs); return send(null, 204); }
       if (/\/issues\/7\/comments$/.test(url)) {
         if (q.method === "GET") return send(/page=1\b/.test(q.url) || !/page=/.test(q.url) ? db.comments : []);
+        if (db.failNote && !bot) return send({ message: "down" }, 503);
         db.comments.push({ id: db.comments.length + 1, created_at: new Date().toISOString(), body: JSON.parse(b).body, user: bot ? { id: 41898282, type: "Bot", login: "github-actions[bot]" } : { id: 1, type: "User", login: "o" } }); return send({});
       }
       if (/\/issues\/7\/labels/.test(url) && q.method === "POST") { db.labels.push(...JSON.parse(b).labels); return send([]); }
@@ -41,7 +43,7 @@ async function world(fn) {
   fs.mkdirSync(path.join(dir, ".orch"));
   const put = (f, t) => fs.writeFileSync(path.join(dir, ".orch", f), t);
   const run = (file, env) => new Promise((ok) => { fs.writeFileSync(out, ""); execFile(process.execPath, ["--import", hook, fileURLToPath(new URL(`./${file}`, import.meta.url)), "publish"], { cwd: dir, encoding: "utf8",
-    env: { ...process.env, RUNNER_TEMP: dir, GITHUB_TOKEN: "ghs", BOT_PAT: "owner", GITHUB_REPOSITORY: "o/r", GITHUB_OUTPUT: out, ISSUE: "7", ORCH_AUTO: "on", ORCH_REDISPATCH_WAIT_MS: "0", ...env } }, (e, so, se) => ok({ code: e?.code ?? 0, log: so + se, next: /^next(?:=|<<.*\n)(\w+)/m.exec(fs.readFileSync(out, "utf8"))?.[1] })); });
+    env: { ...process.env, RUNNER_TEMP: dir, GITHUB_TOKEN: "ghs", BOT_PAT: "owner", GITHUB_REPOSITORY: "o/r", GITHUB_OUTPUT: out, ISSUE: "7", ORCH_AUTO: "on", ORCH_REDISPATCH_WAIT_MS: "0", ...env } }, (e, so, se) => ok({ code: e?.code ?? 0, log: so + se, next: /^next(?:=|<<.*\n)(\w+)/m.exec(fs.readFileSync(out, "utf8"))?.[1], applied: /^applied(?:=|<<.*\n)(\w+)/m.exec(fs.readFileSync(out, "utf8"))?.[1] })); });
   const audit = (verdict = "REVISE", env = {}, severity = "medium") => {
     put("PLAN_REVIEW.json", JSON.stringify({ verdict, summary: "s", findings: verdict === "OK" ? [] : [{ step: 1, severity, body: "시험이 없음" }] }));
     return run("plan-review.mjs", { ROUND: "1", HASH: planHash(parsed(body(PLAN))), CLAUDE_RAN: "true", REVIEWER: "claude", ...env });
@@ -127,6 +129,30 @@ test("2.252.0 [겹침]·[빈 값] 그사이 사람이 고쳤거나 바뀐 것이
     const r = await fix();
     assert.notEqual(r.code, 0, none); assert.deepEqual(db.labels, [], none); assert.equal(db.issue.body, body(PLAN)); assert.equal(db.comments.length, 1);
   });
+});
+
+test("2.252.0 [잘림] 고친 계획은 넣었는데 댓글을 못 달면 실행을 실패로 남기고, 순찰이 그 실패를 보고 사람에게 한 번 알린다", async () => {
+  await world(async ({ db, put, audit, fix }) => {
+    put("PLAN_REVISED.json", FIX); put("PLAN_REVISE_NOTES.md", "1. 반영");
+    assert.equal((await audit()).next, "fix");
+    db.failNote = true; const r = await fix(); db.failNote = false;
+    assert.deepEqual([r.code, r.applied, db.labels, db.comments.length], [1, "true", [], 1]);
+    assert.match(parsed(db.issue.body).steps[0].task, /시험을 더한다/, "계획은 이미 바뀜");
+    // 워크플로: 따로 다시 고치지 않고 실행을 실패로
+    const wf = fs.readFileSync(new URL("../../.github/workflows/engine-plan-review.yml", import.meta.url), "utf8");
+    assert.match(wf, /if: always\(\) && steps\.fix\.outcome == 'failure' && steps\.fix\.outputs\.applied == 'true'\n\s+run: [^\n]*exit 1/);
+    // 순찰: 감사를 단 그 실행의 실패만 센다. 고친 본문이 연 감사 실행(건너뜀)이 더 늦게 있어도
+    const at = Date.parse(db.comments[0].created_at), t = (min) => new Date(at + min * 60_000).toISOString(), now = at + 40 * 60_000;
+    const go = (runs, o = {}) => stalePlan({ auto: true, issue: { ...db.issue, updated_at: t(1) }, owner: "o", autoMark: "<!-- 자동 -->", reviews: [{ round: 1, hash: planHash(PLAN), verdict: "REVISE" }], hash: planHash(parsed(db.issue.body)), roundsLeft: false, reviewAt: t(0), runs, nowMs: now, ...o });
+    const cut = { display_title: "plan-review #7", status: "completed", conclusion: "failure", created_at: t(-6), updated_at: t(1) }, skipped = { ...cut, conclusion: "success", created_at: t(1), updated_at: t(2) };
+    assert.equal(go([cut, skipped])?.act, "quickCap"); assert.match(go([cut, skipped]).reason, /orch:go/); assert.equal(go([cut, skipped], { quickCapNoted: true }), null, "한 번만");
+    for (const runs of [[{ ...cut, conclusion: "success" }, skipped], [{ ...skipped, conclusion: "failure" }], [{ ...cut, updated_at: t(-1) }], [{ ...cut, display_title: "plan-review #77" }], []]) assert.equal(go(runs), null, JSON.stringify(runs));
+  });
+});
+
+test("2.252.0 [경로] 지시: 계획 JSON에 안 보이는 지금 짧은 이름과 단계를 값까지 보여 준다", () => {
+  const p = parsed(body(PLAN)), t = auditFixText({ ...p, plain: "버튼 고치기", phase: "3" });
+  assert.match(t, /`plain`: "버튼 고치기", `phase`: "3"/); assert.match(auditFixText(p), /`plain`: "", `phase`: ""/);
 });
 
 test("2.252.0 [경로] 지시: Claude 감사에만 붙고, 따로 고칠 때와 규칙이 같다", () => {

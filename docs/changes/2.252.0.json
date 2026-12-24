@@ -11,6 +11,7 @@
   ],
   "dev": "plan-review publish next=fix → plan-revise publish(auditFixText·auditFixReady, ORCH_AUDIT_FIX). core.effortArgs(ORCH_LOW_EFFORT, 기본 끔). 끄기: ORCH_AUDIT_FIX=off, 시험장 시험 스위치 lowEffort·auditFix. 시험: audit-fix.test, model-id.test.",
   "docs": [
-    "docs/ORCH_MANUAL.md"
+    "docs/ORCH_MANUAL.md",
+    "docs/BOT_PAT.md"
   ]
 }

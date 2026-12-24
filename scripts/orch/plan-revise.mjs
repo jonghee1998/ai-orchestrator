@@ -89,6 +89,7 @@ export const auditFixText = (plan, asked = false) => [
   "- 감사 결과의 `body`에는 무엇이 왜 문제인지만 짧게 적는다. 어떻게 고쳤는지는 아래 노트에만 적는다.",
   "- 목표(goal) 문장은 한 글자도 바꾸지 않고 범위도 넓히지 않는다. 목표를 바꿔야만 반영되는 지적이 있으면 아래 파일을 하나도 쓰지 않는다(다른 AI가 고친다).",
   ...reviseRules(plan, asked),
+  `지금 계획의 \`plain\`: ${JSON.stringify(plan.plain ?? "")}, \`phase\`: ${JSON.stringify(plan.phase ?? "")} (위 계획 JSON에는 빠져 있다. 계획 전체를 쓸 때도 고칠 까닭이 없으면 이 값을 그대로 옮긴다).`,
   "### 쓸 파일 (둘 다 — 이미 된 일이면 PLAN_ALREADY_DONE.md 하나만)",
   CHANGES_RULE,
   NOTES_RULE,

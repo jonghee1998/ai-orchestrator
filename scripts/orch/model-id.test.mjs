@@ -12,12 +12,12 @@ import { SANDBOX_REPO } from "./test-switches.mjs";
 test("2.252.0 [설정] 생각 줄이기는 켰을 때 만들기에만 붙고, 무거운 모델은 all일 때만·위험 작업과 검수·고치기에는 안 붙는다", () => {
   const on = { ORCH_LOW_EFFORT: "on" };
   assert.equal(C.effortArgs({ model: C.MODEL_LIGHT, mode: "implement", env: on }), "--effort low");
-  for (const x of [{ env: {} }, { env: { ORCH_LOW_EFFORT: "off" } }, { env: { ORCH_LOW_EFFORT: "x" } }, { model: C.MODEL_HEAVY }, { model: C.MODEL_FABLE }, { mode: "fix" }]) assert.equal(C.effortArgs({ model: C.MODEL_LIGHT, mode: "implement", env: on, ...x }), "", JSON.stringify(x));
+  for (const x of [{ env: {} }, { env: { ORCH_LOW_EFFORT: "off" } }, { env: { ORCH_LOW_EFFORT: "x" } }, { model: C.MODEL_HEAVY }, { model: C.MODEL_FABLE }, { mode: "fix" }, { attempt: 2 }]) assert.equal(C.effortArgs({ model: C.MODEL_LIGHT, mode: "implement", env: on, ...x }), "", JSON.stringify(x));
   const all = { ORCH_LOW_EFFORT: "all" };
   for (const model of [C.MODEL_LIGHT, C.MODEL_HEAVY]) assert.equal(C.effortArgs({ model, mode: "implement", env: all }), "--effort low", model);
   for (const x of [{ risky: true }, { mode: "fix" }, { model: C.MODEL_FABLE }]) assert.equal(C.effortArgs({ model: C.MODEL_HEAVY, mode: "implement", env: all, ...x }), "", JSON.stringify(x));
   assert.equal(C.effortArgs({ model: C.MODEL_LIGHT, mode: "implement", risky: true, env: on }), "", "위험 작업");
-  assert.match(fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8"), /effortArgs\(\{[^\n]*risky: !!C\.riskOf\(/);
+  assert.match(fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8"), /effortArgs\(\{[^\n]*attempt: st\.attempt \?\? 1, risky: !!C\.riskOf\(/);
   const wf = fs.readFileSync(new URL("../../.github/workflows/engine-claude-work.yml", import.meta.url), "utf8");
   assert.equal(wf.split("outputs.effort_args").length, 2, "만들기 단계 한 곳에만");
 });

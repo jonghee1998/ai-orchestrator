@@ -3269,7 +3269,7 @@ async function prepare() {
   const modelArgs = C.modelIdArgs(swapModelArgs(pick.model === C.MODEL_FABLE ? `--model ${pick.model} --fallback-model ${C.MODEL_HEAVY}` : `--model ${pick.model}`, env));
   const shown = C.modelId(swapped);
   setOutput("model_args", modelArgs);
-  setOutput("effort_args", C.effortArgs({ model: pick.model, mode, risky: !!C.riskOf(run.plan.steps.find((s) => s.id === step) ?? {}), env: withTestSwitches(env) }));   // 2.252.0: 만들기 단계 하나에만 붙는다
+  setOutput("effort_args", C.effortArgs({ model: pick.model, mode, attempt: st.attempt ?? 1, risky: !!C.riskOf(run.plan.steps.find((s) => s.id === step) ?? {}), env: withTestSwitches(env) }));   // 2.252.0: 만들기 단계 하나에만 붙는다
   setOutput("model", `${shown} (${pick.why})`);
   setOutput("prompt", prompt);
 }
