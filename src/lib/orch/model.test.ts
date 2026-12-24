@@ -800,3 +800,120 @@ test("parseRun held: 대기를 거는 상태에서만 읽는다", () => {
   }
   assert.equal(parseRun("o/r", issue(7, { status: "rechecking", step: 1, held }), WNOW)!.statusLabel, "대기 · Claude 재검수 중");
 });
+
+// ---- 계획 형식이 깨진 진행 중 작업 (Step 1)
+import { PLAN_ERROR, stepRef, runStepText } from "./model";
+
+const BROKEN_PLANS: [string, string][] = [
+  ["json 블록 없음", "계획 글만 있고 코드 블록이 없음"],
+  ["깨진 JSON", "```json\n{ goal: \n```"],
+  ["steps가 배열 아님", "```json\n" + JSON.stringify({ goal: "g", steps: "no" }) + "\n```"],
+  ["goal이 빈 글자", "```json\n" + JSON.stringify({ goal: "   ", steps: [{ id: 1, title: "a" }] }) + "\n```"],
+];
+const KEPT = ["implementing", "reviewing", "fixing", "blocked", "rechecking", "finalizing", "awaiting_merge"] as const;
+const brokenIssue = (n: number, plan: string, state: object | null, over: Record<string, unknown> = {}) => ({
+  number: n, html_url: `https://gh/i/${n}`, title: "[plan] 이름", state: "open",
+  body: `${plan}${state ? `\n<!-- orch-state:v1 ${JSON.stringify({ v: 1, ...state })} -->` : ""}`, ...over,
+});
+
+test("parseRun: 깨진 계획 4가지 × 진행 중 상태 7개는 작업으로 남는다", () => {
+  assert.equal(PLAN_ERROR, "계획 형식을 읽지 못함");
+  let n = 0;
+  for (const [label, plan] of BROKEN_PLANS) {
+    for (const status of KEPT) {
+      const r = parseRun("o/r", brokenIssue(5, plan, { status, step: 2 }), WNOW);
+      assert.ok(r, `${label} ${status}`);
+      n++;
+      assert.equal(r!.status, status);
+      assert.equal(r!.planError, "계획 형식을 읽지 못함");
+      assert.equal(r!.needsUser, true);
+      assert.deepEqual(r!.steps, []);
+      assert.equal(r!.total, 0);
+      assert.equal(r!.passed, 0);
+      assert.deepEqual(r!.nowSteps, []);
+      assert.equal(r!.maxRetries, 3);
+      assert.equal(r!.planModel, null);
+      assert.equal(r!.phase, null);
+      assert.equal(r!.step, 2);
+    }
+  }
+  assert.equal(n, 28);
+});
+
+test("parseRun: 깨진 계획이라도 조건이 하나라도 틀리면 null", () => {
+  const plan = BROKEN_PLANS[1][1];
+  const nul = (i: object, why: string) => assert.equal(parseRun("o/r", i as ReturnType<typeof brokenIssue>, WNOW), null, why);
+  nul(brokenIssue(5, plan, null), "상태 없음");
+  nul({ ...brokenIssue(5, plan, null), body: `${plan}\n<!-- orch-state:v1 {oops} -->` }, "깨진 상태 표식뿐");
+  for (const status of ["waiting", "cancelled", "done", "hacked"]) nul(brokenIssue(5, plan, { status, step: 1 }), status);
+  nul(brokenIssue(5, plan, { status: "implementing", issue: 6 }), "다른 Issue 번호");
+  nul(brokenIssue(5, plan, { status: "implementing" }, { state: "closed" }), "닫힘");
+  const { state: _omit, ...noState } = brokenIssue(5, plan, { status: "implementing" });
+  nul(noState, "state 칸 없음");
+  nul(brokenIssue(5, plan, { status: "implementing" }, { pull_request: {} }), "PR");
+  // 같은 번호의 표식은 읽는다
+  assert.ok(parseRun("o/r", brokenIssue(5, plan, { status: "implementing", issue: 5 }), WNOW));
+});
+
+test("parseRun: steps가 빈 배열인 계획은 읽은 계획으로 둔다", () => {
+  const plan = "```json\n" + JSON.stringify({ goal: "목표", steps: [] }) + "\n```";
+  const r = parseRun("o/r", brokenIssue(5, plan, { status: "implementing", step: 1 }), WNOW)!;
+  assert.ok(r);
+  assert.equal("planError" in r, false);
+  assert.equal(r.total, 0);
+  assert.equal(r.goal, "목표");
+});
+
+test("parseRun: 깨진 계획 blocked는 orch:wait·pmWaitUntil이 있어도 저절로 이어지지 않는다", () => {
+  const plan = BROKEN_PLANS[0][1];
+  const labels = [{ name: "orch:wait" }];
+  const a = parseRun("o/r", brokenIssue(5, plan, { status: "blocked", step: 1, reason: "원인", blockedAt: wat(-3600_000) }, { labels }), WNOW)!;
+  const b = parseRun("o/r", brokenIssue(5, plan, { status: "blocked", step: 1, reason: "원인", pmWaitUntil: wat(2 * 3600_000) }), WNOW)!;
+  for (const r of [a, b]) {
+    assert.equal("blockedWait" in r, false);
+    assert.equal(r.next, "계획 Issue 본문의 계획 형식을 고친 뒤 orch:go(재개) 또는 orch:cancel");
+    assert.equal(r.reason, "원인");
+    assert.equal(r.needsUser, true);
+    assert.equal("mockup" in r, false);
+  }
+  const imp = parseRun("o/r", brokenIssue(5, plan, { status: "implementing", step: 1 }), WNOW)!;
+  assert.equal(imp.next, "계획 Issue 본문의 계획 형식을 고쳐야 함 · 그대로면 엔진이 곧 멈춤");
+  assert.equal(imp.reason, null);
+  const held = parseRun("o/r", brokenIssue(5, plan, { status: "implementing", step: 1, held: { mode: "implement", reason: "Claude 사용량 한도" } }), WNOW)!;
+  assert.equal(held.statusLabel, "대기 · 구현 중");
+  assert.equal(held.held, "Claude 사용량 한도");
+  assert.equal(held.next, "계획 Issue 본문의 계획 형식을 고쳐야 함 · 그대로면 엔진이 곧 멈춤");
+  const heldBlocked = parseRun("o/r", brokenIssue(5, plan, { status: "blocked", step: 1, held: { reason: "남은 대기" } }), WNOW)!;
+  assert.equal(heldBlocked.held, null);
+});
+
+test("parseRun: 깨진 계획의 이름과 목표", () => {
+  const plan = BROKEN_PLANS[1][1];
+  const st = { status: "implementing", step: 1 };
+  const name = (title: string) => parseRun("o/r", brokenIssue(9, plan, st, { title }), WNOW)!;
+  assert.equal(name("[plan] 이름").name, "이름");
+  assert.equal(name("").name, "계획 #9");
+  assert.equal(name("[plan] 줄어든 제목…").name, "계획 #9");
+  assert.equal(name("[plan] 이름").goal, "이름");
+  assert.equal(name("").goal, "계획 #9");
+  const plain = parseRun("o/r", brokenIssue(9, "```json\n" + JSON.stringify({ plain: "쉬운 설명", steps: "no" }) + "\n```", st), WNOW)!;
+  assert.equal(plain.name, "쉬운 설명");
+  const lane = { 2: { status: "implementing", retries: 0, held: null } };
+  const l = parseRun("o/r", brokenIssue(9, plan, { ...st, lanes: lane }), WNOW)!;
+  assert.equal(l.lanes, null);
+  assert.equal(l.lanesError, null);
+  const sw = parseRun("o/r", brokenIssue(9, plan, { status: "finalizing", screenAskFp: "fp" }), WNOW)!;
+  assert.equal(sw.screenWait, null);
+});
+
+test("stepRef·runStepText: 글자 그대로", () => {
+  assert.equal(stepRef(2, 3), "Step 2/3");
+  assert.equal(stepRef(2, 0), "Step 2");
+  const ok = parseRun("o/r", issue(3, { status: "reviewing", step: 2, passed: { 1: 10 } }), WNOW)!;
+  assert.equal("planError" in ok, false);
+  assert.equal(runStepText({ status: "waiting", nowSteps: [], total: 4, passed: 0 }), "4개 스텝");
+  assert.equal(runStepText(ok), "스텝 1/2 통과 · 지금 2번");
+  assert.equal(runStepText({ status: "done", nowSteps: [], total: 2, passed: 2 }), "스텝 2/2 통과");
+  const bad = parseRun("o/r", brokenIssue(5, BROKEN_PLANS[0][1], { status: "implementing", step: 1 }), WNOW)!;
+  assert.equal(runStepText(bad), "스텝 수를 읽지 못함");
+});

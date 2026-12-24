@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeAgents, pickModel, resolveModel } from "./agents";
+import { activeAgents, agentMeta, pickModel, resolveModel } from "./agents";
 import { parseRun, type OrchRun, type OrchStatus, type RunStep, type Switches } from "./model";
 
 const sw = (o: Partial<Switches> = {}): Switches => ({ sonnet: true, opus: true, fable: true, codex: true, paused: false, auto: false, codexDev: true, ...o });
@@ -12,6 +12,26 @@ function run(o: Partial<OrchRun> = {}): OrchRun {
   };
 }
 const row = (rows: ReturnType<typeof activeAgents>, a: string) => rows.find((r) => r.agent === a)!;
+
+test("activeAgents: 계획 형식이 깨진 작업은 사용자 줄에만 있다", () => {
+  const broken = (status: OrchStatus, o: Partial<OrchRun> = {}) =>
+    run({ status, steps: [], total: 0, nowSteps: [], passed: 0, step: 2, planError: "계획 형식을 읽지 못함", needsUser: true, ...o });
+  for (const status of ["implementing", "fixing", "reviewing", "rechecking", "finalizing"] as const) {
+    for (const held of [null, "Claude 사용량 한도"]) {
+      const rows = activeAgents([broken(status, { held, screenWait: status === "finalizing" ? "ask" : null })], { "o/a": sw() });
+      assert.deepEqual(row(rows, "user").items.map((i) => i.activity), ["계획 형식 확인 필요"], `${status} ${held}`);
+      for (const a of ["sonnet", "opus", "fable", "codex"]) assert.equal(row(rows, a).items.length, 0, `${status} ${a}`);
+    }
+  }
+  const blocked = activeAgents([broken("blocked")], { "o/a": sw() });
+  assert.deepEqual(row(blocked, "user").items.map((i) => i.activity), ["멈춤 확인 필요"]);
+  const merge = activeAgents([broken("awaiting_merge")], { "o/a": sw() });
+  assert.deepEqual(row(merge, "user").items.map((i) => i.activity), ["반영 승인 대기"]);
+  const item = row(blocked, "user").items[0];
+  assert.ok(!agentMeta(item, "나").includes("/0"));
+  assert.ok(!agentMeta({ ...item, activity: "검수 중", step: 2, total: 0 }, "Opus").includes("/0"));
+  assert.equal(agentMeta({ ...item, activity: "검수 중", step: 2, total: 3, number: 758 }, "Opus"), "Opus · 검수 중 2/3 · #758");
+});
 
 // ---- engine parity: compare the copy against scripts/orch/core.mjs
 type Core = {

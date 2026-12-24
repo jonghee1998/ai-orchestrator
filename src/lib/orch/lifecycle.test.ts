@@ -93,6 +93,16 @@ test("stageBoard·boardNeedsUser: pm run은 확인 필요에 들어가지 않는
   assert.equal(boardNeedsUser(stageBoard({ runs: [pm], plans: [], ideas: [] })[2]), 0);
 });
 
+test("runPosition: 계획 형식이 깨진 작업은 total 0이라 '/0'을 붙이지 않는다", () => {
+  const broken = (over: Partial<OrchRun>) => run({ steps: [], total: 0, nowSteps: [], passed: 0, planError: "계획 형식을 읽지 못함", ...over });
+  assert.equal(runPosition(broken({ status: "blocked", step: 2 }))!.label, "멈춤(Step 2)");
+  assert.equal(runPosition(broken({ status: "blocked", step: null }))!.label, "멈춤");
+  assert.equal(runPosition(broken({ status: "reviewing", step: 2 }))!.label, "검수 중 · Step 2");
+  for (const status of ["implementing", "reviewing", "fixing", "blocked", "rechecking", "finalizing", "awaiting_merge"] as const) {
+    assert.ok(!runPosition(broken({ status, step: 2 }))!.label.includes("/0"), status);
+  }
+});
+
 test("runPosition: unknown status does not throw", () => {
   assert.deepEqual(runPosition(run({ status: "weird" as OrchRun["status"] })), { stage: 2, sub: "2.9", label: "시작 대기" });
 });

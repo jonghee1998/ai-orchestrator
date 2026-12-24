@@ -1,6 +1,6 @@
 // Work lifecycle (stages 1~5) and where a run / plan / idea currently sits in it.
 // Pure: imports only model.ts (pure), safe for client components.
-import { PLAN_REVIEW_ROUNDS, type Idea, type OrchRun, type PendingPlan, type RoadmapItem, type RoadmapTask } from "./model";
+import { PLAN_REVIEW_ROUNDS, stepRef, type Idea, type OrchRun, type PendingPlan, type RoadmapItem, type RoadmapTask } from "./model";
 
 export type LifecycleStage = 1 | 2 | 3 | 4 | 5;
 
@@ -47,7 +47,7 @@ const pos = (sub: string, label: string): LifecyclePosition => ({ stage: Number(
 
 /** 'Step k/N', or null when the run has no current step. */
 function stepOf(run: OrchRun): string | null {
-  return typeof run.step === "number" && run.step > 0 ? `Step ${run.step}/${run.total}` : null;
+  return typeof run.step === "number" && run.step > 0 ? stepRef(run.step, run.total) : null;
 }
 
 const join = (...parts: (string | null)[]) => parts.filter((p): p is string => !!p).join(" · ");
@@ -83,7 +83,7 @@ export function runPosition(run: OrchRun): LifecyclePosition | null {
       const stop = run.blockedWait === "pm" ? "PM 진단 대기" : run.blockedWait === "resume" ? "재개 대기" : "멈춤";
       if (steps.length > 0 && steps.every((s) => s.state === "passed")) return pos("4.4", `${stop}(통합)`);
       const k = typeof run.step === "number" && run.step > 0 ? run.step : steps.find((s) => s.state !== "passed")?.id ?? null;
-      return pos("3.12", k !== null ? `${stop}(Step ${k}) · Step ${k}/${run.total}` : stop);
+      return pos("3.12", k !== null ? (run.total > 0 ? `${stop}(Step ${k}) · ${stepRef(k, run.total)}` : `${stop}(Step ${k})`) : stop);
     }
     case "waiting":
     default:
