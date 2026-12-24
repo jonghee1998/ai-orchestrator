@@ -13,10 +13,10 @@ test("2.258.0 [빈 값] 스위치: 비었으면 켬, 읽을 수 없는 값은 �
 });
 
 test("2.258.0 [없음] 뒤진 수를 모르면 main으로 열지도, 바로 반영하지도 않는다", () => {
-  const open = { on: true, steps: 1, behind: 0 }, land = { steps: 1, on: true, provisional: false, autoMerge: true, screenGate: false, behind: 0, leftBehind: 0, cancelling: false };
-  assert.equal(opensToMain(open), true); assert.equal(notToMain(land), null);
-  for (const x of [{ on: false }, { steps: 2 }, { steps: 0 }, { lane: 1 }, { mockup: true }, { behind: 1 }, { behind: null }, { behind: undefined }]) assert.equal(opensToMain({ ...open, ...x }), false, JSON.stringify(x));
-  for (const x of [{ on: false }, { steps: 2 }, { steps: undefined }, { provisional: true }, { autoMerge: false }, { autoMerge: undefined }, { screenGate: true }, { screenGate: null }, { behind: 2 }, { behind: undefined }, { leftBehind: 1 }, { leftBehind: undefined }, { cancelling: true }]) assert.equal(typeof notToMain({ ...land, ...x }), "string", JSON.stringify(x));
+  const open = { on: true, whole: true, behind: 0 }, land = { whole: true, on: true, provisional: false, autoMerge: true, screenGate: false, behind: 0, leftBehind: 0, foreign: 0, cancelling: false };
+  for (const behind of [0, 3]) assert.equal(opensToMain({ ...open, behind }), true); assert.equal(notToMain(land), null);
+  for (const x of [{ on: false }, { whole: false }, { whole: undefined }, { lane: 1 }, { mockup: true }, { behind: null }, { behind: undefined }]) assert.equal(opensToMain({ ...open, ...x }), false, JSON.stringify(x));
+  for (const x of [{ on: false }, { whole: false }, { whole: undefined }, { provisional: true }, { autoMerge: false }, { autoMerge: undefined }, { screenGate: true }, { screenGate: null }, { behind: 2 }, { behind: undefined }, { leftBehind: 1 }, { leftBehind: undefined }, { foreign: 1 }, { foreign: undefined }, { cancelling: true }]) assert.equal(typeof notToMain({ ...land, ...x }), "string", JSON.stringify(x));
 });
 
 test("2.258.0 [겹침] 다음 계획을 미리 쓸 때: 앞 계획이 막 main에 바로 들어가 스텝 갈래가 지워졌으면 옛 통합 갈래가 아니라 main을 본다", async () => {

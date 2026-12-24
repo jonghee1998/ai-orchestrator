@@ -109,6 +109,7 @@ jobs:
           ORCH_PARALLEL: ${{ (env.ORCH_GATE_PARALLEL || vars.ORCH_PARALLEL) }}   # 2.23.0: 경로가 안 겹치는 스텝 동시 진행(2.23.3부터 기본 2, 1이면 끔, 최대 4)
           ORCH_JOIN_STEPS: ${{ (env.ORCH_GATE_JOIN_STEPS || vars.ORCH_JOIN_STEPS) }}   # 2.249.0: 한 줄로 이어지는 작은 스텝을 한 번에(기본 켬, off면 끔)
           ORCH_ONE_PR: ${{ (env.ORCH_GATE_ONE_PR || vars.ORCH_ONE_PR) }}   # 2.258.0: 한 단계 계획은 처음부터 main으로(기본 켬, off면 끔)
+          ORCH_GATHER: ${{ (env.ORCH_GATE_GATHER || vars.ORCH_GATHER) }}   # 2.259.0: 단계는 나눠 쓰고 검수·CI는 모아서 한 번(기본 켬, off면 끔)
           ORCH_ASK: ${{ (env.ORCH_GATE_ASK || vars.ORCH_ASK) }}   # 2.250.0: 부탁(orch:ask)으로 계획 쓰기(기본 켬, off면 끔)
           ORCH_ONE_QUEUE: ${{ vars.ORCH_ONE_QUEUE || inputs.one_queue }}   # 2.260.0: 위 concurrency와 같은 값이어야 한다(다르면 한 줄이 아닌데 전부 보거나 그 반대)
 
