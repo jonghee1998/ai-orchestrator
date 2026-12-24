@@ -1187,11 +1187,7 @@ test("2.98.0 작업 폴더 안 파일 쓰기만 허용: 구현 잡은 acceptEdit
   for (const d of ["rm", "mv", "cp"]) assert.ok(C.IMPL_BASH_DENIED.includes(d), d);
   // 작업 폴더 밖을 열어 주는 설정이 없어야 함(밖 경로는 계속 거부)
   assert.ok(!/--add-dir|additionalDirectories|bypassPermissions|dangerously/i.test(wf), "작업 폴더 밖 허용 설정 금지");
-  // 다른 Claude 잡(계획 쓰기·검수·합치기·PM)은 모드를 바꾸지 않음 — 넓힌 건 구현 잡 하나
-  const dir = new URL("../../.github/workflows/", import.meta.url);
-  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".yml") && x !== "engine-claude-work.yml")) {
-    assert.ok(!/--permission-mode/.test(fs.readFileSync(new URL(f, dir), "utf8")), `${f}: 권한 모드는 구현 잡만`);
-  }
+  // 다른 Claude 잡(계획 쓰기·검수·합치기·PM)은 쓰기를 넓히지 않고 목록 밖을 막는다 → bash-rule.test 2.247.0
   for (const w of ["/tmp", "../", "rm", "cp"]) assert.ok(C.IMPL_SHELL_ONE.includes(w), w);
 });
 

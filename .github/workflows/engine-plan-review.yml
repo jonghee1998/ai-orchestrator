@@ -258,6 +258,7 @@ jobs:
           claude_args: >-
             --max-turns 40
             ${{ steps.model.outputs.args }}
+            ${{ vars.ORCH_CMD_LOCK != 'off' && '--permission-mode dontAsk' || '' }}
             --tools "Read,Write,Glob,Grep,Bash,Agent"
             --allowedTools "Read,Glob,Grep,Write,Task,Agent,Bash(ls:*),Bash(git log:*),Bash(mkdir:*)"
       - name: Token use (plan-audit, 실행 요약)

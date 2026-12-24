@@ -2,7 +2,7 @@ import "./test-env.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { bashRule, PLAN_BASH, PM_REVIEW_BASH, STEP_REVIEW_BASH, PREREVIEW_BASH, READ_BASH } from "./bash-rule.mjs";
+import { bashRule, PLAN_BASH, PM_REVIEW_BASH, STEP_REVIEW_BASH, PREREVIEW_BASH, READ_BASH, LOCK_ARG } from "./bash-rule.mjs";
 import { reviewPrompt as stepPrompt, recheckPrompt } from "./core.mjs";
 import { prereviewPrompt } from "./prereview.mjs";
 import { claudePrompt, codexPrompt, recentDone, doneSection, DONE_MAX, failureIssueInfo } from "./plan-next.mjs";
@@ -97,4 +97,40 @@ test("2.210.0 [경로] 계획을 쓰는 AI와 Codex 분석에게 볼 수 없는 
     assert.doesNotMatch(make({ repo: "o/r", facts: "" }), /## 최근 끝난 계획/, "없으면 칸도 없음");
   }
   assert.doesNotMatch(pmReviewPrompt({ number: 1, title: "t", body: "" }, [{ path: "a", body: "CI 실패" }]), /실제 체크 결과/);
+});
+
+/** claude-code-action 단계마다 claude_args 줄들(워크플로 전부). */
+function claudeSteps(dir = new URL("../../.github/workflows/", import.meta.url)) {
+  return fs.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).flatMap((f) => fs.readFileSync(new URL(f, dir), "utf8").split(/\n      - /)
+    .filter((s) => s.includes("uses: anthropics/claude-code-action"))
+    .map((s) => ({ f, args: (/\n {10}claude_args: >-\n((?: {12}.*(?:\n|$))+)/.exec(s)?.[1] ?? "").split("\n").map((l) => l.trim()).filter(Boolean) })));
+}
+
+test("2.247.0 [경로] 파일을 고치지 않는 AI(계획·검수·PM·회고·아이디어 검수)는 모두 목록 밖 명령을 막는다 — 새 단계가 빠뜨려도, 더 넓은 모드로 바꿔도 잡음", () => {
+  const steps = claudeSteps();
+  const lock = steps.filter((s) => s.args.includes(LOCK_ARG)).map((s) => s.f).sort();
+  assert.deepEqual(lock, ["engine-claude-review.yml", "engine-plan-next.yml", "engine-plan-review.yml", "engine-plan-revise.yml", "engine-pm-merge.yml", "engine-pm-unblock.yml", "idea-review.yml", "retro.yml"]);
+  for (const { f, args } of steps) {
+    const modes = args.filter((l) => /permission-mode|dangerously|add-dir/.test(l));
+    assert.deepEqual(modes, [f === "engine-claude-work.yml" ? "--permission-mode acceptEdits" : LOCK_ARG], `${f}: 권한 모드가 없거나 다름`);
+  }
+});
+
+test("2.247.0 [경계] 막은 단계의 목록에는 GitHub·인터넷·지우기·옮기기나 통째로 허용(Bash, Bash(*))이 없다", () => {
+  const steps = claudeSteps().filter((s) => s.args.includes(LOCK_ARG));
+  assert.ok(steps.length >= 8);
+  for (const { f, args } of steps) {
+    const tools = args.join(" ").match(/--allowedTools "([^"]*)"/)[1];
+    assert.doesNotMatch(tools, /(?:^|,)Bash(?:,|$)|Bash\(\*|Bash\((?:gh|curl|wget|rm|mv|cp|bash|sh|env|git|npx|find|xargs|sed|awk)(?::|\))|Edit|WebFetch|WebSearch/, f);
+  }
+});
+
+test("2.247.0 [값] 끄는 스위치: ORCH_CMD_LOCK이 off일 때만 모드를 빼고, 없거나 다른 값이면 막는다", () => {
+  const m = /^\$\{\{ vars\.(\w+) != '(\w+)' && '([^']+)' \|\| '' \}\}$/.exec(LOCK_ARG);
+  assert.ok(m, "GitHub 식 모양");
+  const arg = (v) => (String(v ?? "").toLowerCase() !== m[2] ? m[3] : "");   // GitHub의 글자 비교는 대소문자를 가리지 않고, 없는 변수는 빈 글자
+  assert.equal(m[1], "ORCH_CMD_LOCK");
+  for (const v of [undefined, "", "on", "0"]) assert.equal(arg(v), "--permission-mode dontAsk", String(v));
+  for (const v of ["off", "OFF"]) assert.equal(arg(v), "");
+  assert.match(fs.readFileSync(new URL("../../docs/ORCH_MANUAL.md", import.meta.url), "utf8"), /\| `ORCH_CMD_LOCK` \|/, "끄는 법이 문서에 있어야 함");
 });
