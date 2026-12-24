@@ -24,6 +24,17 @@ const WIDTHS = [360, 390, 430];
 // 주간 잠금 선택 칸 높이 허용 범위(2.106.2): 얇으면(2.104.14 전 약 36px·아이폰 24px) 보기 안 좋고, 48px·44px도 높다는 사용자 12-18 → 40px.
 const CAP_MIN_H = 40;
 const CAP_MAX_H = 42;
+/**
+ * 재발 방지(사용자 12-24 "글자잘려서 무슨작업말하는건지 안보여", "설명3줄은 너무하잖니"): '지금 일하는 AI'의 작업은 이름 한 줄 + 작은 글 한 줄이다.
+ * 어느 글이든 칸보다 길어 '…'로 잘리거나 두 줄로 늘어나면 그 글을 돌려준다.
+ */
+async function badWorkLines(page) {
+  return page.evaluate(() => [...document.querySelectorAll('[data-testid="orch-agent-work"] summary > span')].flatMap((el) => {
+    const lh = parseFloat(getComputedStyle(el).lineHeight) || 20, pad = parseFloat(getComputedStyle(el).paddingTop) || 0;
+    const why = el.scrollWidth > el.clientWidth ? "잘림" : el.getBoundingClientRect().height - pad > lh * 1.5 ? "두 줄" : "";
+    return why ? [`${(el.textContent ?? "").trim().slice(0, 60)} (${why})`] : [];
+  }));
+}
 // 화면 글자 중 글자·숫자 덩어리(2~15글자, 문장부호에서 끊음)가 두 줄에 걸친 것을 찾는다. 긴 주소·파일 목록(break-all)은 제외.
 async function brokenWords(page) {
   return page.evaluate(() => {
@@ -291,25 +302,32 @@ try {
       if (!(await page.locator('a[href$="/issues/21"]').count())) problems.push("[briefing] 아이디어(#21) '원문 보기' 링크가 없음");
     }
     if (t.name === "agents") {
-      // AI 팀 탭 맨 위 '지금 일하는 AI' 카드: 제목, 네 줄 이름, 두 저장소에 걸친 예시 작업 (구현 중 · 검수 중 · 승인 대기 · 쉬는 중)
-      const agentsCard = page.getByTestId("orch-agents");
+      // AI 팀 탭 맨 위 '지금 일하는 AI' 카드(사용자가 고른 시안, 12-24): 프로젝트마다 저장소 이름·개수, 작업마다 이름 한 줄 + 작은 글 한 줄, 쉬는 AI는 한 줄로 모음.
       const text1 = async (loc) => ((await loc.textContent()) ?? "").replace(/\s+/g, " ").trim();
-      const agentsText = await text1(agentsCard);
       if (!(await page.getByRole("heading", { name: "지금 일하는 AI" }).count())) problems.push("[agents] '지금 일하는 AI' 제목이 없음");
-      for (const [id, name, wants] of [
-        ["sonnet", "Sonnet", ["orch-screens", "#11", "상황판 시험 작업", "Step 2/3", "구현 중", "orch-second", "#31", "둘째저장소 구현 작업", "Step 1/2"]],
-        ["opus", "Opus", ["쉬는 중"]],
-        ["fable", "Fable", ["실험실 설계·판정 · 깊은 분석(계획이 지정할 때)", "OFF"]],
-        ["codex", "Codex", ["orch-second", "#31", "둘째저장소 구현 작업", "#32", "둘째저장소 검수 작업", "Step 2/2", "검수 중", "plan-next", "다음 계획 쓰는 중"]],
-        ["user", "사용자", ["#12", "승인 대기 시험 작업", "#33", "둘째저장소 승인 작업", "반영 승인 대기"]],
+      // 작업마다 [이름, 작은 글]. 프로젝트 이름은 줄이지 않은 저장소 이름.
+      for (const [name, works] of [
+        ["orch-screens", [["상황판 시험 작업", "Sonnet · 구현 중 2/3 · #11"], ["승인 대기 시험 작업", "나 · 반영 승인 대기 · #12"]]],
+        ["orch-second", [["의견 보내기 멈춤 고치기", "Sonnet · 구현 중 1/2 · #31"], ["의견 보내기 멈춤 고치기", "Codex · 검수 중 2/2 · #31"], ["둘째저장소 검수 작업", "Codex · 검수 중 2/2 · #32"], ["구조 탭 설명 글 고치기", "나 · 반영 승인 대기 · #33"], ["다음 계획 쓰는 중", "Codex · Actions"]]],
       ]) {
-        const t = await text1(page.getByTestId(`orch-agent-${id}`));
-        if (!t.startsWith(name)) problems.push(`[agents] '지금 일하는 AI' ${name} 줄이 없음 (${t.slice(0, 80)})`);
-        for (const want of wants) if (!t.includes(want)) problems.push(`[agents] '지금 일하는 AI' ${name} 줄에 '${want}' 이 없음 (${t.slice(0, 200)})`);
+        const row = page.getByTestId(`orch-agents-project-${name}`);
+        const head = await text1(row.locator(":scope > div").first());
+        if (head !== `${name} ${works.length}개`) problems.push(`[agents] '지금 일하는 AI' 줄 머리가 '${name} ${works.length}개' 가 아님 (${head})`);
+        const got = await row.getByTestId("orch-agent-work").evaluateAll((els) => els.map((e) => [...e.querySelectorAll("summary > span")].map((x) => (x.textContent ?? "").replace(/\s+/g, " ").trim())));
+        if (JSON.stringify(got) !== JSON.stringify(works)) problems.push(`[agents] '지금 일하는 AI' ${name} 작업이 ${JSON.stringify(works)} 가 아님 (${JSON.stringify(got)})`);
       }
-      if (!(await page.locator('[data-testid="orch-agent-opus"] + [data-testid="orch-agent-fable"]').count())) problems.push("[agents] orch-agent-fable 행이 orch-agent-opus 바로 다음이 아님");
-      if (!agentsText.includes("쉬는 중")) problems.push("[agents] '지금 일하는 AI' 에 '쉬는 중' 이 없음");
-      if (!(await agentsCard.locator('a[href$="/issues/31"][target="_blank"]').count())) problems.push("[agents] '지금 일하는 AI' #31 Issue 링크가 없음");
+      // 일이 없는 프로젝트도 일하는 프로젝트 아래에 '쉬는 중'으로(사용자 12-24 "보이게 하고 쉬는중 이렇게")
+      const heads = await page.locator('[data-testid^="orch-agents-project-"] > div').evaluateAll((els) => els.map((e) => (e.textContent ?? "").replace(/\s+/g, " ").trim()));
+      if (heads.join(" / ") !== "orch-screens 2개 / orch-second 5개 / orch-third 쉬는 중 / orch-fourth 쉬는 중") problems.push(`[agents] '지금 일하는 AI' 프로젝트 줄이 넷(일하는 둘, 쉬는 둘) 차례가 아님 (${heads.join(" / ")})`);
+      const idle = await page.getByTestId("orch-agents-idle").locator("p").evaluateAll((els) => els.map((e) => (e.textContent ?? "").replace(/\s+/g, " ").trim()));
+      if (idle.join(" / ") !== "쉬는 AI Opus / OFF Fable") problems.push(`[agents] 쉬는 AI 줄이 '쉬는 AI Opus / OFF Fable' 이 아님 (${idle.join(" / ")})`);
+      // 긴 설명과 원문 링크는 눌렀을 때만
+      const work = page.getByTestId("orch-agents-project-orch-second").getByTestId("orch-agent-work").nth(3);
+      const goalText = work.getByText("둘째저장소 승인 작업"), issueLink = work.locator('a[href$="/issues/33"][target="_blank"]');
+      if ((await goalText.isVisible()) || (await issueLink.isVisible())) problems.push("[agents] 작업 설명이 누르기 전에 보임");
+      await work.locator("summary").click();
+      if (!(await goalText.isVisible()) || !(await issueLink.isVisible())) problems.push("[agents] 작업을 눌러도 설명과 Issue 링크가 안 보임");
+      await work.locator("summary").click();
       // 맨 위: 'AI 사용량' 보다 위
       const nowTop = await page.getByRole("heading", { name: "지금 일하는 AI" }).evaluate((h) => h.getBoundingClientRect().top);
       const usageTop = await page.getByRole("heading", { name: "AI 사용량" }).evaluate((h) => h.getBoundingClientRect().top);
@@ -468,6 +486,7 @@ try {
       // 2.104.4 재발 방지: 단어 중간 줄바꿈("주/간/잠/금", "대신 구/현") 금지. 사진을 사람이 보기 전에 기계가 먼저 잡는다.
       for (const b of await brokenWords(page)) problems.push(`[${t.name}] ${w}px 에서 단어 중간 줄바꿈: '${b}'`);
       if (t.name === "agents") {
+        for (const b of await badWorkLines(page)) problems.push(`[agents] ${w}px 에서 작업 글이 한 줄이 아님: '${b}'`);
         const one = await page.getByTestId("weekly-lock-label").evaluate((el) => { const lh = parseFloat(getComputedStyle(el).lineHeight) || 20; return el.getBoundingClientRect().height <= lh * 1.5; }).catch(() => false);
         if (!one) problems.push(`[agents] ${w}px 에서 '주간 잠금' 이름이 한 줄이 아님`);
         // 2.104.14·2.106.2 재발 방지: 주간 잠금 선택 칸이 얇아 보임 → 48px·44px도 높음(사용자 12-18). 40~42px 밖이면 실패.
@@ -1074,11 +1093,13 @@ try {
     if (count !== "2") problems.push(`${P}: 결정 필요 제목 숫자가 '${count}' (2 이어야 함: #15와 둘째 저장소 #33) — ${head}`);
     if (await pg.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) problems.push(`${P}: 가로 넘침`);
     await pg.goto(`${base}/agents`);
-    try { await pg.getByTestId("orch-agent-user").waitFor({ state: "visible", timeout: 15000 }); }
-    catch { problems.push(`${P}: /agents 에 orch-agent-user 줄이 보이지 않음`); return; }
-    const user = ((await pg.getByTestId("orch-agent-user").textContent()) ?? "").replace(/\s+/g, " ");
-    if (!user.includes("#15")) problems.push(`${P}: /agents 사용자 줄에 #15 가 없음 (${user.slice(0, 120)})`);
-    if (user.includes("#14")) problems.push(`${P}: /agents 사용자 줄에 #14 가 있음 (저절로 이어질 멈춤은 빠져야 함)`);
+    // 사용자 차례인 작업은 작은 글이 '나 · '로 시작한다
+    const mine = pg.getByTestId("orch-agent-work").filter({ hasText: /나 · (멈춤 확인 필요|반영 승인 대기|사진 확인 대기)/ });
+    try { await mine.first().waitFor({ state: "visible", timeout: 15000 }); }
+    catch { problems.push(`${P}: /agents 에 사용자 차례('나 · …') 작업이 보이지 않음`); return; }
+    const user = (await mine.allTextContents()).join(" ").replace(/\s+/g, " ");
+    if (!user.includes("#15")) problems.push(`${P}: /agents 사용자 차례 작업에 #15 가 없음 (${user.slice(0, 120)})`);
+    if (user.includes("#14")) problems.push(`${P}: /agents 사용자 차례 작업에 #14 가 있음 (저절로 이어질 멈춤은 빠져야 함)`);
   };
   if (!SWITCH) {
     for (const kind of ["long", "short"]) {

@@ -22,7 +22,7 @@ test("plans: a valid owner plan is pending, with its latest bot review", () => {
   const p = parsePendingPlan(REPO, issue(), [comment(1, H, "OK")])!;
   assert.deepEqual(
     { ...p, review: p.review },
-    { repo: REPO, number: 7, url: `https://github.com/${REPO}/issues/7`, goal: "목표", steps: 2, hash: H, phase: null,
+    { repo: REPO, number: 7, url: `https://github.com/${REPO}/issues/7`, goal: "목표", name: "계획", steps: 2, hash: H, phase: null,
       review: { round: 1, verdict: "OK", reviewer: "codex", at: "2026-11-21T00:00:00Z", hash: H, stale: false } },
   );
   assert.match(p.hash, /^[0-9a-f]{16}$/);

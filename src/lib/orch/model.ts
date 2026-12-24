@@ -1,5 +1,6 @@
 import type { PatchNote } from "@/lib/patchnotes";
 import { formatKstShort } from "../time/kst";
+import { workName } from "./workName";
 // Orchestrator engine (scripts/orch) → dashboard view model. Pure: no I/O.
 // Source of truth is the run Issue body: plan (first ```json block) + <!-- orch-state:v1 {...} --> marker.
 // ON/OFF switches are GitHub repository variables (ORCH_*), the same values the Actions engine reads.
@@ -61,6 +62,8 @@ export interface OrchRun {
   number: number;
   url: string;
   goal: string;
+  /** 화면에 보여 주는 작업 이름(workName.ts): 계획 JSON "plain" → Issue 제목 → goal. */
+  name: string;
   status: OrchStatus;
   statusLabel: string;
   step: number | null;
@@ -203,6 +206,7 @@ export function parseRun(repo: string, issue: IssueLike, nowMs: number = Date.no
   const plan = parseJson(PLAN_RE.exec(body)?.[1]);
   const steps = Array.isArray(plan?.steps) ? (plan!.steps as unknown[]) : null;
   if (!plan || !steps || !str(plan.goal)) return null;
+  const goal = str(plan.goal)!;
   const written = stateForIssue(body, issue.number);
   const raw = written ? str(written.status) : null;
   const shown: OrchStatus = doneByLabel(issue) ? "done" : raw && STATUSES.has(raw) ? (raw as OrchStatus) : "waiting";
@@ -296,7 +300,8 @@ export function parseRun(repo: string, issue: IssueLike, nowMs: number = Date.no
     repo,
     number: issue.number,
     url: issue.html_url,
-    goal: str(plan.goal)!,
+    goal,
+    name: workName({ plain: plan.plain, title: issue.title, goal }),
     status,
     statusLabel: screenWait ? "사진 확인 대기"
       : blockedWait === "pm" ? "멈춤 · PM 진단 대기"
@@ -622,6 +627,8 @@ export interface PendingPlan {
   number: number;
   url: string;
   goal: string;
+  /** 화면에 보여 주는 작업 이름(OrchRun.name과 같은 규칙). plain은 hash에 들어가지 않는다. */
+  name: string;
   steps: number;
   /** Same as scripts/orch/plan-review.mjs planHash of the normalized plan. */
   hash: string;
@@ -731,7 +738,7 @@ export function plannerRuns(json: unknown): { id: number | null; workflow: strin
     const file = (r.path ?? "").split("/").pop() ?? "";
     if (!Object.prototype.hasOwnProperty.call(PLANNER_JOBS, file)) continue;
     const id = typeof r.id === "number" && Number.isSafeInteger(r.id) && r.id > 0 ? r.id : null;
-    out.push({ id, workflow: file, title: (r.display_title ?? r.name ?? file).slice(0, 80), url: r.html_url ?? "", startedAt: r.run_started_at ?? "" });
+    out.push({ id, workflow: file, title: (r.display_title ?? r.name ?? file).slice(0, 200), url: r.html_url ?? "", startedAt: r.run_started_at ?? "" });
   }
   return out;
 }
@@ -775,7 +782,7 @@ export function parseAiJobs(json: unknown): AiJob[] {
   for (const r of runs as { path?: string; display_title?: string; name?: string; html_url?: string; run_started_at?: string; status?: string }[]) {
     if (r.status !== "in_progress" && r.status !== "queued") continue;
     const file = (r.path ?? "").split("/").pop() ?? "";
-    const title = (r.display_title ?? r.name ?? file).slice(0, 80);
+    const title = (r.display_title ?? r.name ?? file).slice(0, 200);
     const base = { workflow: file, title, url: r.html_url ?? "", startedAt: r.run_started_at ?? "" };
     if (file === "lab-fable.yml") out.push({ ...base, agent: "fable", activity: /design/.test(title) ? "실험 설계 중" : "실험 판정 중" });
     else if (file === "lab-idea.yml") out.push({ ...base, agent: "fable", activity: "실험 아이디어 검토 중" });

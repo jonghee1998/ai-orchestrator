@@ -1,4 +1,4 @@
-import type { AgentId } from "./agents";
+import type { AgentId, AgentRow } from "./agents";
 import { heldLaneText, type OrchRun, type RepoView } from "./model";
 
 // '모름'(읽기 실패·형식 깨짐·잘린 목록)을 '쉬는 중'·'없음'으로 보여 주지 않기 위한 순수 문구 함수. I/O 없음.
@@ -28,6 +28,24 @@ export function idleText(agent: AgentId, repos: R[]): string {
   // planner 실행은 Sonnet·Codex도 하므로 user 줄 말고는 모두 모름.
   if (agent !== "user" && repos.some((v) => v.aiJobsError)) return UNKNOWN;
   return "쉬는 중";
+}
+
+/** 일이 없는 프로젝트의 글. 그 프로젝트의 작업을 읽지 못했으면 '쉬는 중'이라 단정하지 않는다. */
+export function idleProjectText(v: R | undefined): string {
+  return v?.runsError || v?.aiJobsError ? UNKNOWN : "쉬는 중";
+}
+
+/** 일하지 않는 AI를 글('쉬는 AI'·'확인 불가'·'OFF')마다 한 줄로 모은다. 사용자는 할 일이 없다고 확인되면 뺀다(쉬는 AI가 아님). */
+export function idleGroups(rows: AgentRow[], repos: R[]): { text: string; agents: AgentId[] }[] {
+  const out = new Map<string, AgentId[]>();
+  for (const r of rows) {
+    if (!r.off && r.items.length) continue;
+    const unknown = idleText(r.agent, repos) === UNKNOWN;
+    if (r.agent === "user" && !unknown) continue;
+    const text = r.off ? "OFF" : unknown ? UNKNOWN : "쉬는 AI";
+    out.set(text, [...(out.get(text) ?? []), r.agent]);
+  }
+  return ["쉬는 AI", UNKNOWN, "OFF"].flatMap((text) => (out.has(text) ? [{ text, agents: out.get(text)! }] : []));
 }
 
 type E = Partial<Pick<RepoView, "runsError" | "plansError" | "ideasError">>;

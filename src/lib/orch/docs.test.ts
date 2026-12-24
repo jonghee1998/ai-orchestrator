@@ -187,7 +187,7 @@ test("docs J: ORCH_MANUAL 7장 결과 화면 테스트 명령은 npm 스크립�
 
 test("docs K: ORCH_MANUAL 10장 AI 팀 행은 AGENT_ORDER·FLAG_KEYS 순서", () => {
   // 화면 코드의 AGENT_NAME·FLAG_TEXT 표시명과 같게 유지 (키가 늘면 typecheck 실패).
-  const AGENT_LABEL: Record<AgentId, string> = { sonnet: "Sonnet", opus: "Opus", fable: "Fable", codex: "Codex", user: "사용자" };
+  const AGENT_LABEL: Record<AgentId, string> = { sonnet: "Sonnet", opus: "Opus", fable: "Fable", codex: "Codex", user: "나" };
   const FLAG_LABEL: Record<FlagKey, string> = {
     sonnet: "Claude Sonnet", opus: "Claude Opus", fable: "Claude Fable", codex: "Codex 검수",
     codexDev: "Codex 대체 개발", paused: "전체 일시정지", auto: "자동 모드",
@@ -234,12 +234,14 @@ test("docs K: ORCH_MANUAL 10장 AI 팀 행은 AGENT_ORDER·FLAG_KEYS 순서", ()
   // 상태 문구 (AI 목록 구절 안).
   const agentPart = row.slice(a, c);
   for (const w of [
-    "실험실 설계·판정 · 깊은 분석(계획이 지정할 때)",
+    "작업마다 두 줄",
+    "이름 한 줄과 '누가 · 상태 단계 · #번호' 작은 글 한 줄",
+    "누르면 자세한 설명과 원문 링크",
     "스위치를 한 곳 이상 읽었고 읽은 모든 프로젝트에서 그 AI가 꺼져 있으면 'OFF'",
     "스위치를 하나도 읽지 못하면 OFF 로 표시하지 않음",
-    "사용자 행에는 OFF 가 없음",
-    "OFF 가 아니면서 맡은 일이 없으면 '쉬는 중'",
-    "OFF 인 행에는 '쉬는 중'과 맡은 일이 표시되지 않음",
+    "'나'에는 OFF 가 없음",
+    "맡은 일이 없는 AI는 맨 아래 '쉬는 AI' 한 줄에 모음",
+    "OFF 인 AI가 맡은 일은 표시되지 않음",
   ]) assert.ok(agentPart.includes(w), w);
   for (const w of ["모두 맞추기", "n개 프로젝트에 적용", "일부 실패", "읽지 못함", "관리자 로그인"]) assert.ok(row.includes(w), w);
   for (const w of ["Sonnet / Opus / Codex / 전체 일시정지", "Sonnet·Opus·Codex·사용자"]) assert.ok(!row.includes(w), `옛 목록: ${w}`);
