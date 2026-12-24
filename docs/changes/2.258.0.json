@@ -9,7 +9,7 @@
     "지금은 모두 꺼져 있고 시험장에서 먼저 켜 봐요. 켜기 전까지 다른 프로젝트는 그대로이고, 저장소 변수로 켜고 끌 수 있어요. 검수 기준과 AI 권한은 바꾸지 않았어요.",
     "재발 방지: 신호를 잃거나 두 번 보내도, 실행을 GitHub를 부르는 자리마다 중간에 죽여도 계획이 끝나고 AI를 부른 횟수가 같은지 테스트가 봐요. 계획이 어떤 상태든 취소·시작·닫기가 정해진 대로 끝나고 뒤에서 기다리던 계획도 제때 시작하는지까지 봐요."
   ],
-  "dev": "새 one-queue.mjs(labelAct·reviewFacts·failedWork·patrolLate), main.mjs conduct·settleSignals·endedReview·settleFailedWork, watchdog을 watchRuns·watchRepo로 나눔. engine-orchestrator.yml 입력 one_queue·줄 'orch-one'·시간 상한 20분. 시험: one-queue.test, one-queue-flow-1·2.test(흐름 시험 전체를 켠 채로), flow.test의 이름이 2.258.0인 것들(죽여 보는 것은 one-queue-kill.test, KILL_EVERY=1이면 모든 자리). 닫힌 계획은 settleClosed(합치는 중에 닫았으면 landing에 적고 이어 감), 기다리는 계획은 conduct가 깰 때마다 startWaiting. 취소는 finishCancel 한 길(2.256.0). 순찰 규칙·겹침 막는 코드는 프로젝트에 켠 뒤에 지운다.",
+  "dev": "새 one-queue.mjs(labelAct·reviewFacts·failedWork·patrolLate), main.mjs conduct·settleSignals·endedReview·settleFailedWork, watchdog을 watchRuns·watchRepo로 나눔. engine-orchestrator.yml 입력 one_queue·줄 'orch-one'·시간 상한 20분. 시험: one-queue.test, one-queue-flow-1·2.test(흐름 시험 전체를 켠 채로), flow.test의 이름이 2.258.0인 것들(죽여 보는 것은 one-queue-kill.test, 모든 자리는 KILL_EVERY=4와 KILL_FROM=0~3). 닫힌 계획은 settleClosed(합치는 중에 닫았으면 landing에 적고 이어 감), 기다리는 계획은 conduct가 깰 때마다 startWaiting. 취소는 finishCancel 한 길(2.256.0). 순찰 규칙·겹침 막는 코드는 프로젝트에 켠 뒤에 지운다.",
   "docs": [
     "docs/ORCH_MANUAL.md"
   ]

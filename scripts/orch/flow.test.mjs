@@ -9101,6 +9101,7 @@ const aged = (ns, min) => {
   }
   for (const k of ["workRuns", "reviewRuns"]) db[k] = back(db[k]);
 };
+const KILL_FROM = Number(process.env.KILL_FROM ?? 0);   // 죽여 볼 첫 자리를 옮긴다 — 모든 자리를 여러 실행에 나눠 볼 때
 const seeded = (n) => () => ((n = (n * 1103515245 + 12345) % 2147483648) / 2147483648);
 
 test("2.258.0 한 줄 [놓침·겹침]: 깨우는 신호를 잃거나 같은 신호가 두 번 와도 계획 둘이 끝까지 가고, AI는 신호가 온전할 때와 똑같은 횟수만 부른다", async () => {
@@ -9115,7 +9116,7 @@ test("2.258.0 한 줄 [놓침·겹침]: 깨우는 신호를 잃거나 같은 신
 });
 
 killTest("2.258.0 한 줄 [실패·되풀이]: 판단하는 실행이 중간에 죽어도(취소·시간 초과·GitHub 장애) 다음에 깬 실행이 이어서 끝까지 가고, AI를 더 부르지 않는다", async () => {
-  // 한 번에 한 자리씩 죽인다. 여기서는 고르게 뽑은 자리만(모든 자리 812곳은 KILL_EVERY=1로 — 12-25에 모두 통과).
+  // 한 번에 한 자리씩 죽인다. 여기서는 고르게 뽑은 자리만(모든 자리는 KILL_EVERY=4에 KILL_FROM=0~3 넷을 나란히 — 8분쯤, 12-25에 모두 통과).
   const bodies = [plan(2), lanePlan()], base = await oneQueueWorld(bodies), sorted = (o) => Object.entries(o).sort(), every = Number(process.env.KILL_EVERY ?? 41);
   let died = 0;
   const one = async (wake, call) => {
@@ -9123,7 +9124,7 @@ killTest("2.258.0 한 줄 [실패·되풀이]: 판단하는 실행이 중간에 
     if (got.seen.died) { died++; assert.deepEqual([got.status, sorted(got.calls)], [["done", "done"], sorted(base.calls)], `깨우기 ${wake}, 호출 ${call}`); }
     return got.seen.died;
   };
-  for (let wake = 1; wake <= base.seen.wakes; wake++) for (let call = (wake * 7) % every; await one(wake, call); call += every);
+  for (let wake = 1; wake <= base.seen.wakes; wake++) for (let call = (wake * 7 + KILL_FROM) % every; await one(wake, call); call += every);
   assert.ok(died > 12, `${died}`);
 });
 
@@ -9275,7 +9276,7 @@ async function sweepStates({ signals, want, states = SWEEP_STATES, one = true })
     const prs = Object.values(db.issues).filter((x) => x.pull_request).map((x) => (x.merged_at ? "합침" : x.state)).join();
     return { dead, works: mine() - works, after: state(b)?.status ?? labels(b).join("+"), end: [state(n)?.status ?? "-", i.state, labels(n).join("+"), prs, db.workRuns.some((w) => w.id === ai && w.status !== "completed") ? "AI가 계속 돎" : ""].join(" | ") };
   };
-  // 자리마다 다 하면 오래 걸려 아홉 중 하나씩(시작 자리는 경우마다 다르게), 라벨만으로 이어지는 기다림은 둘 중 하나씩. KILL_EVERY=1이면 모두
+  // 자리마다 다 하면 오래 걸려 아홉 중 하나씩(시작 자리는 경우마다 다르게), 라벨만으로 이어지는 기다림은 둘 중 하나씩. 모든 자리는 KILL_EVERY=4와 KILL_FROM=0~3
   const step = (s) => Number(process.env.KILL_EVERY ?? (s === "기다림" ? 2 : 9));
   let died = 0, turn = 0;
   try {
@@ -9284,7 +9285,7 @@ async function sweepStates({ signals, want, states = SWEEP_STATES, one = true })
       const at = `${s}${auto ? "(자동)" : ""} ${sign}`, ref = await go(make, signs, Infinity, "event"); assert.match(ref.end, want(s, sign, !!auto), at);
       assert.equal(ref.after, /^(cancelled|done|-) |^blocked \| closed/.test(ref.end) ? "implementing" : "orch:wait", `${at}: 뒤 계획`);
       if (signs.at(-1) === "orch:go") { if (/^implementing/.test(ref.end)) assert.ok(ref.works > 0, `${at}: 새로 만들기를 맡김`); } else if (one && !/^fixing/.test(ref.end)) assert.equal(ref.works, 0, `${at}: AI를 부르지 않음`);
-      for (let k = turn++ % step(s), t = 0; ; k += step(s), t++) {
+      for (let k = (turn++ + KILL_FROM) % step(s), t = KILL_FROM; ; k += step(s), t++) {
         const next = t % 2 ? "patrol" : "event", r = await go(make, signs, k, next); if (!r.dead) break; died++;
         assert.deepEqual([r.end, r.after], [ref.end, ref.after], `${at}: ${k}번째 자리에서 죽고 ${next}가 깨움`); assert.ok(r.works <= ref.works, `${at}: ${k}번째 자리에서 죽으면 AI를 더 부름`);
       }
