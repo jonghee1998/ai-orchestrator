@@ -52,7 +52,7 @@ export const CHANGES_RULE = [
 export const WHOLE_RULE = "1. `.orch/PLAN_REVISED.json`: 고친 계획 JSON 전체(코드 블록 없이 JSON만).";
 
 /** 2.244.0: 짧은 이름이 없거나 규칙과 다르면 이번에 채우게 하고, 있으면 지우지 않게 한다. */
-const plainNote = (plain) => { const why = C.plainProblem(plain); return why ? `- 지금 계획의 \`plain\`: ${why}. 지적에 없어도 이번에 쓰거나 고친다(맨 위 칸이라 \`"plain":"…"\`처럼 바로 적는다).` : "- 지금 계획의 `plain`은 되도록 그대로 둔다. 목표가 바뀌어 맞지 않게 됐거나 파일·함수 이름, 번호가 들어 있을 때만 고친다."; };
+const plainNote = (plain) => { const why = C.plainProblem(plain); return why ? `- 지금 계획의 \`plain\`: ${why}. 지적에 없어도 이번에 쓰거나 고친다(맨 위 칸이라 \`"plain":"…"\`처럼 바로 적는다).` : "- 지금 계획의 `plain`은 되도록 그대로 둔다(고친 곳만 적을 때는 적지 않는다). 목표가 바뀌어 맞지 않게 됐거나 파일·함수 이름, 번호가 들어 있을 때만 고친다."; };
 
 export function revisePrompt({ plan, review, final, whole = false, codex = false, base = null }) {
   return [
@@ -177,7 +177,7 @@ export function applyChanges(oldPlan, part) {
   }
   // 짧은 이름만 적었으면 그것이 바뀐 것(2.244.0). 다른 곳도 적었는데 그쪽이 하나도 안 바뀌면 전처럼 오류 — 짧은 이름에 묻어 '고칠 것 없음'으로 시작하지 않게
   const other = steps.length || edits.some((e) => e.step !== null || e.field !== "plain") || Object.keys(top).some((k) => k !== "plain");
-  if ((edits.length || steps.length || Object.keys(top).length) && samePlan(plan, oldPlan) && (other || !plainChanged(plan, oldPlan))) return err("적은 것이 있는데 바뀌는 것이 없음");
+  if ((edits.length || steps.length || Object.keys(top).length) && samePlan(plan, oldPlan) && (other || (!plainChanged(plan, oldPlan) && (edits.length || top.plain !== oldPlan.plain)))) return err("적은 것이 있는데 바뀌는 것이 없음");
   const v = C.validatePlan(normalizeModels(structuredClone(plan)));
   return v.ok ? { ok: true, plan } : err(v.error);
 }

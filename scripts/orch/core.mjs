@@ -138,7 +138,7 @@ export function parsePlan(body) {
 }
 
 /**
- * 2.244.0: 상황판만 읽는 맨 위 칸(phase = 로드맵 단계, plain = 짧은 이름 한 문장). parsePlan은 엔진이 쓰는 칸만 남기고 계획 해시(감사 통과 표시)에도
+ * 2.244.0: 상황판만 읽는 맨 위 칸(phase = 로드맵 단계, plain = 짧은 이름(20자 안)). parsePlan은 엔진이 쓰는 칸만 남기고 계획 해시(감사 통과 표시)에도
  * 넣지 않으므로 원문에서 따로 읽는다. 계획을 고쳐 쓰는 곳(plan-revise.replacePlan — PM 자동 재개도 씀)이 이 값을 이어받는다.
  */
 export const BOARD_FIELDS = Object.freeze(["phase", "plain"]);
@@ -158,10 +158,7 @@ export function plainProblem(v) {
   if (/[\r\n]/.test(t)) return "한 줄이 아님(줄바꿈)";
   if (n > PLAIN_MAX) return `너무 김(${n}자)`;
   if (!/[가-힣]/.test(t)) return "한국어가 아님";
-  // 확실한 것만 잡는다(잘못 걸리면 멀쩡한 이름을 고치라고 지시하게 됨): 코드 표시, 이슈 번호(#1·GH-12·'PR 986번을'·'986번을 고쳐'), 밑줄 이름, 파일(이름.확장자),
-  // 소문자로 시작하는 경로와 이어 쓴 이름(replacePlan), 호출 괄호. 서비스 이름(GitHub·iPhone·macOS)·횟수(100번)·개수(PR 3개)·단위(km/h)는 괜찮다
-  return [/`|#\d|\w_\w|[A-Za-z]\(\)/, /\b(?:PR|GH)[ -]?(?:\d+(?!\d| ?(?:개|건|번|분|시간|배|%))|\d{2,}번[을의])|\d{3,}번을 (?:고치|고쳐|수정)/,
-    /[\w-]\.(?:mjs|cjs|jsx?|tsx?|py|sql|md|json|ya?ml|css|html?|sh|toml|txt|csv)(?![A-Za-z])/, /(?<![A-Za-z])\.?[a-z][\w.-]*\/[\w-]{3}/, /(?<![A-Za-z])(?!macOS)[a-z]{2,}[A-Z]/].some((re) => re.test(t)) ? "코드 이름이나 번호가 들어감" : null;
+  return null;   // 코드 이름·번호가 들었는지는 글자 모양으로 가리지 않는다(GitHub·100번 같은 멀쩡한 이름이 걸렸다). 규칙과 plainNote를 읽는 AI가 판단한다
 }
 
 const isStr = (v) => typeof v === "string" && v.trim().length > 0;
