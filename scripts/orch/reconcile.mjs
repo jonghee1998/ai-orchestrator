@@ -74,7 +74,7 @@ export const RULES = Object.freeze([
   { id: "R10", status: "finalizing·rechecking", when: "최종 PR이 열려 있음", then: "최종 PR 다시 판정" },
   { id: "R11", status: "awaiting_merge", when: `최종 PR이 main과 충돌(정리 결과 없이 ${TIMERS.finalSyncMin}분이면 Claude 정리 또는 중단)`, then: "main 합치기" },
   { id: "R12", status: "awaiting_merge·finalizing", when: "최종 PR이 반영됨", then: "완료" },
-  { id: "R13", status: "awaiting_merge·finalizing", when: "최종 PR이 반영 없이 닫힘", then: "취소(orch:cancel과 같은 정리: 자동 계획 닫기, 뒤 계획 시작까지)" },
+  { id: "R13", status: "awaiting_merge·finalizing", when: "최종 PR이 반영 없이 닫힘", then: "취소" },
   { id: "R14", status: "reviewing", when: `스텝 PR이 합쳐졌는데 ${TIMERS.recoverMergedMin}분째 '검수 중'`, then: "통과 마무리(다음 스텝으로)" },
   { id: "R15", status: "blocked", when: "중단 때 관문(일시정지·자동 모드)이 닫혔거나 진단할 AI가 모두 사용량 한도라(2.214.0) PM 진단을 못 불렀고 지금은 열림(중단당 한 번)", then: "PM 진단(pm-unblock) 부르기" },
   { id: "L1", status: "레인", when: "병렬 run(2.23.0)인데 진행 중인 레인이 없고 끝나지도 않음", then: "다음 스텝 시작 또는 최종 PR" },

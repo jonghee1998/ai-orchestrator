@@ -9338,19 +9338,6 @@ test("2.258.2 [실패·순서] 자동 계획(도는 중·기다림·시작 전)�
   db.workRuns = []; closeAll();
 });
 
-test("2.258.2 [경로] 최종 PR을 반영 없이 닫은 취소도 같은 길로: 자동 계획은 닫고 뒤에서 기다리던 계획을 시작한다(자동 모드가 아니어도). 저장 직후 끊겨도 끝이 같다", async () => {
-  for (const auto of [false, true]) for (const status of ["finalizing", "awaiting_merge"]) for (const cut of [false, true]) {
-    closeAll(); const a = outagePlan(1, { labels: [{ name: "orch:run" }] }), n = a.number, at = new Date(Date.now() - 20 * 60_000).toISOString(), why = `${auto} ${status} ${cut}`; if (auto) a.body += `\n${AUTO_PLAN}`;
-    const fin = db.newIssue("최종", OWNER, { title: "최종", pull_request: {}, state: "closed", head: { ref: C.runBranch(n), sha: sha("c") }, base: { ref: "main" } });
-    a.body = C.composeBody(a.body, C.parsePlan(a.body).plan, { v: 1, issue: n, status, step: 1, passed: { 1: 1 }, finalPr: fin.number, startedAt: at, updatedAt: at });
-    const b = db.newIssue(plan(1, { after: [n] }), OWNER, { title: "[plan] 뒤", labels: [{ name: "orch:wait" }] });
-    if (cut) db.outage = { left: Infinity, hit: () => state(n).status === "cancelled" };
-    await fire("schedule", {}).catch(() => {}); db.outage = null; a.updated_at = new Date(Date.now() - 15 * 60_000).toISOString(); if (cut) await fire("schedule", {});
-    assert.deepEqual([state(n).status, a.state, labels(n)], ["cancelled", auto ? "closed" : "open", []], why); assert.equal(state(b.number)?.status, "implementing", `${why}: 뒤 계획`);
-  }
-  closeAll();
-});
-
 test("2.258.2 [순서·실패] 기다리던 계획을 실수로 닫았다 바로 다시 열고 orch:go를 붙이면, 닫힘을 처리하는 어느 순간이든 시작된다. 닫힘 처리가 어느 요청에서 끊겨도 다시 시작하면 orch:run만 남는다", async () => {
   const closed = (i) => fire("issues", { action: "closed", sender: { login: "o" }, issue: i }).catch(() => {}), begun = (i, why) => { assert.equal(state(i.number)?.status, "implementing", why); assert.deepEqual(labels(i.number), ["orch:run"], why); assert.equal(i.state, "open", why); };
   const waiting = (auto) => { closeAll(); const i = outagePlan(1, { labels: [{ name: "orch:wait" }] }); if (auto) i.body += `\n${AUTO_PLAN}`; i.state = "closed"; i.closed_at = new Date().toISOString(); return i; };

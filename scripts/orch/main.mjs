@@ -1251,7 +1251,7 @@ async function cancel(run, sender, why, byLabel = false) {
   return finishCancel(run, drop);
 }
 /**
- * 2.258.2: 취소 상태를 저장한 뒤 할 일 — 어느 길로 취소했든 여기 하나로 온다. 라벨은 맨 끝에 뗀다: 그 전에 끊기면 남은 라벨을 보고 순찰(G12)이 여기부터 다시 한다.
+ * 2.258.2: 취소 상태를 저장한 뒤 할 일 — cancel()의 모든 길과 순찰 G12가 여기 하나로 온다(순찰 R13은 따로: 순찰 줄에서 돌아 소유자의 다시 시작과 겹칠 수 있어, 최종 PR이 이미 닫힌 계획의 라벨만 뗀다). 라벨은 맨 끝에 뗀다: 그 전에 끊기면 남은 라벨을 보고 순찰(G12)이 여기부터 다시 한다.
  * again(순찰이 마저 할 때): 읽은 뒤 소유자가 다시 시작했으면 거기서 그만둔다 — 새로 맡긴 AI를 멈추거나 계획을 닫지 않게 되돌릴 수 없는 일마다 다시 읽는다.
  */
 async function finishCancel({ n, issue, state }, drop, again = false) {
@@ -3222,7 +3222,8 @@ async function patrolAct(run, a, facts) {
       await save(run, { unblockAt: now(), pmWaitUntil: null }, `🩺 일시정지·사용량 한도가 풀려 중단 원인 진단(PM)을 부릅니다.`);
       return true;
     case "cancelFinal":
-      await cancel(run, OWNER, "최종 PR이 반영 없이 닫힘");   // 2.258.2: 취소로 끝내는 길은 하나 — 전에는 자동 계획을 닫지도, 뒤에서 기다리던 계획을 시작하지도 않았다
+      await save(run, { status: "cancelled", reason: "최종 PR이 반영 없이 닫힘" }, "🚫 최종 PR이 반영 없이 닫혀 run을 종료했습니다.");
+      await setLabels(n, [], [C.LABELS.run]);
       return true;
     default:
       log(`unknown patrol action ${a.act}`);
