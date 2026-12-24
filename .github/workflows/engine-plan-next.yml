@@ -67,6 +67,7 @@ jobs:
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
           ORCH_DAILY_PLANS: ${{ vars.ORCH_DAILY_PLANS }}
           ORCH_ASK: ${{ (env.ORCH_GATE_ASK || vars.ORCH_ASK) }}   # 2.250.0: 부탁으로 계획 쓰기(기본 켬, off면 끔)
+          ORCH_FIND_FILES: ${{ (env.ORCH_GATE_FIND_FILES || vars.ORCH_FIND_FILES) }}   # 2.254.0: 볼 만한 파일을 프로그램이 먼저 뽑음(기본 끔)
           # 2.98.0: 상황판 스위치 전부(일시정지·모델·Codex 개발 대체) — writerGate(모델 정책 파일)가 엔진 스텝과 같은 규칙으로 봄
           ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
           ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
@@ -147,11 +148,20 @@ jobs:
           fi
 
       # ---- Claude PM writes the next plan
+      - name: Recent commits for the file finder (2.254.0, find-files.mjs)
+        # 비슷한 지난 일에서 바뀐 파일을 보려면 커밋 기록이 필요하다(받은 것은 커밋 하나뿐). 못 받아도 파일 글만으로 찾는다.
+        if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.ask != '' && steps.prep.outputs.find == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: git -c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" fetch -q --no-tags --deepen=400 origin main
       - name: Build PM prompt
         id: pm
         if: steps.prep.outputs.skip == 'false'
         run: node "$RUNNER_TEMP/orch/plan-next.mjs" claude
         env:
+          ORCH_FIND_FILES: ${{ (env.ORCH_GATE_FIND_FILES || vars.ORCH_FIND_FILES) }}
           READ_TOKEN: ${{ github.token }}   # 2.240.0: 주간 잠금 읽기는 저장소 몫으로
       - name: Model (plan-write, 모델 정책 models.mjs)
         id: model

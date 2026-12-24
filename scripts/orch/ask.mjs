@@ -95,7 +95,7 @@ async function sendBack(gh, issue, id, why, how = `글을 고친 뒤 \`${ASK_LAB
  * 부탁 하나의 계획만 쓰게 하는 지시. 고를 일이 없으므로 로드맵·인수인계·할 일 목록·실패 알림을 넣지 않고 읽게 하지도 않는다.
  * @param rules plan-next.planRules(asked) — 계획 형식·감사 기준은 자동 계획과 같은 목록(여기서 따로 적지 않는다)
  */
-export function askPrompt({ repo, ask, rules, codex = false }) {
+export function askPrompt({ repo, ask, rules, codex = false, find = "" }) {
   const text = stripMarkers(ask.body, "found").trim(), cut = cutBytes(text, ASK_MAX), step = readMarker(ask.body, "found")?.step;   // step: 로드맵의 다음 할 일을 고른 것(work-source)
   return [
     `너는 ${repo} 의 PM(Claude)이다. 사용자가 시킨 일 하나의 계획을 쓴다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일만 쓴다).`,
@@ -111,6 +111,7 @@ export function askPrompt({ repo, ask, rules, codex = false }) {
       "- 먼저 Grep으로 자리를 찾고, 긴 파일은 필요한 줄만 읽는다. 서로 기다릴 필요 없는 읽기는 한 번에 같이 부른다. 이미 읽은 파일을 다시 읽지 않는다.",
       "- 바꿀 함수를 부르는 곳, 그 값을 쓰는 화면·문서·테스트까지 찾아본다. 감사가 가장 자주 되돌려 보내는 이유가 여기서 빠뜨린 자리다.",
     ].join("\n"),
+    ...(find ? [find] : []),   // 2.254.0 find-files.findSection
     "## 계획 규칙",
     ...rules,
     ...(codex ? [] : [bashRule(PLAN_BASH)]),

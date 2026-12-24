@@ -29,6 +29,7 @@ import { PLAN_MARK, nearlyDone, lookAt, baseNote, baseLost, withAfter } from "./
 import { FOUND_MAX, readAuto, readPhases, mayStart, readFound, openFound, openNext, isNextStep, readNextStep, nextStepRule, fileFound, readFinds, planIdea, phaseSection, foundSection, foundRule, letters } from "./work-source.mjs";
 import { PM_LABEL } from "./outside-work.mjs";
 import { nextAsk, beginAsk, askPrompt, fileAsk, askOn, holdAsk, planOf, ASK_ONE_STEP } from "./ask.mjs";   // 2.250.0 시킨 일의 계획 쓰기
+import { findFor, findOn } from "./find-files.mjs";   // 2.254.0 볼 만한 파일을 프로그램이 먼저
 import { SCREEN_ONLY_MARK } from "./screen-gate.mjs";
 
 export const HUMAN_LABEL = "orch:human";
@@ -509,7 +510,7 @@ async function prepareAsk() {
   }
   if (!(await beginAsk(gh, next))) return skip("돌려보냄");
   fs.writeFileSync(askFile(), JSON.stringify({ number: ask.number, title: ask.title, body: ask.body }));
-  for (const [k, v] of Object.entries({ base_ref: "", ask: ask.number, codex, claude: w.claude !== false, list: false, skip: false })) setOutput(k, String(v));
+  for (const [k, v] of Object.entries({ base_ref: "", ask: ask.number, find: findOn(env), codex, claude: w.claude !== false, list: false, skip: false })) setOutput(k, String(v));
   console.log(`[plan-next] 부탁 #${ask.number}의 계획을 씀`);
   return true;
 }
@@ -567,7 +568,7 @@ async function claude() {
   const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
   const ask = readAsk();
   if (ask) {
-    const input = { repo: env.GITHUB_REPOSITORY, ask, rules: planRules("", { asked: true }) };
+    const input = { repo: env.GITHUB_REPOSITORY, ask, rules: planRules("", { asked: true }), find: findFor(ask, { on: findOn(env) }) };
     fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-pm.md"), askPrompt({ ...input, codex: true }));
     return setOutput("prompt", askPrompt(input));
   }
