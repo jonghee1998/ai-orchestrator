@@ -5883,7 +5883,7 @@ test("경로 점검(12-13) J2: Claude 한도가 풀리면 순찰(R5)이 보류�
 });
 
 // 모델 스위치가 claude-work prepare(main.mjs prepare)의 실제 모델 고르기에 닿는지 — 임시 git 저장소에서 prepare를 돌린다.
-async function prepareModel(planBody, switches, { before = null, mode = "implement" } = {}) {
+async function prepareModel(planBody, switches, { before = null, mode = "implement", step = "1" } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orch-prep-"));
   const g = (cwd, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   g(dir, "init", "-q", "--bare", "origin.git");
@@ -5905,7 +5905,7 @@ async function prepareModel(planBody, switches, { before = null, mode = "impleme
     const file = path.join(dir, "out");
     const cwd = process.cwd();
     const saved = { ...process.env };
-    Object.assign(process.env, { ISSUE: String(n), MODE: mode, STEP: "1", ORCH_RUN_CATCHUP: "off", GITHUB_OUTPUT: file, RUNNER_TEMP: dir, ORCH_READ_RETRIES: "1", IMPL: "" });
+    Object.assign(process.env, { ISSUE: String(n), MODE: mode, STEP: step, ORCH_RUN_CATCHUP: "off", GITHUB_OUTPUT: file, RUNNER_TEMP: dir, ORCH_READ_RETRIES: "1", IMPL: "" });
     process.chdir(work);
     try { await commands.prepare(); } finally {
       process.chdir(cwd);
@@ -5919,8 +5919,15 @@ async function prepareModel(planBody, switches, { before = null, mode = "impleme
   const heads = g(path.join(dir, "work"), "ls-remote", "--heads", "origin").split("\n").filter(Boolean).map((l) => l.split(/\s+/)[1].replace("refs/heads/", ""));
   let prompt = null;
   try { prompt = fs.readFileSync(path.join(dir, "work-prompt.md"), "utf8"); } catch { /* 건너뜀이면 없음 */ }
-  return { model: val("model"), args: val("model_args"), skip: val("skip"), diagnose: val("diagnose"), branch: val("branch"), heads, prompt, pre: fs.existsSync(path.join(dir, "review-base.md")) ? fs.readFileSync(path.join(dir, "review-base.md"), "utf8") : "" };
+  return { model: val("model"), args: val("model_args"), skip: val("skip"), diagnose: val("diagnose"), branch: val("branch"), heads, prompt, file: (f) => { try { return fs.readFileSync(path.join(dir, f), "utf8"); } catch { return null; } }, main: g(path.join(dir, "work"), "rev-parse", "origin/main").trim(), pre: fs.existsSync(path.join(dir, "review-base.md")) ? fs.readFileSync(path.join(dir, "review-base.md"), "utf8") : "" };
 }
+
+test("2.261.0 [경로·설정] 구현 준비가 미리 검수를 모을 자료와 함께 볼 지시를 남긴다: 첫 스텝은 자료만, 모은 것이 있으면 지시까지, 끄거나 한 단계면 남기지 않는다", async () => {
+  const first = await prepareModel(plan(2), { ORCH_GATHER: "on" }), data = JSON.parse(first.file("gather-pre.json")); assert.deepEqual([data.on, data.step, data.steps, data.start], [true, 1, [{ id: 1 }, { id: 2 }], first.main]); assert.equal(first.file("review-base-group.md"), null);
+  const held = { step: "2", before: ({ n }) => setState(n, { step: 2, passed: { 1: 9 }, stepInfo: { 1: { reviewer: "gathered", provisional: true, lines: 10 } } }) };
+  for (const sw of ["on", "off"]) { const r = await prepareModel(plan(2), { ORCH_GATHER: sw }, held), text = r.file("review-base-group.md"); assert.match(text, /### 스텝 1: 스텝1[\s\S]*### 스텝 2: 스텝2/, sw); assert.doesNotMatch(r.pre, /### 스텝 1: /, sw); assert.equal(JSON.parse(r.file("gather-pre.json")).on, sw === "on"); }
+  for (const [p, sw] of [[plan(2), "off"], [plan(1), "on"]]) { const r = await prepareModel(p, { ORCH_GATHER: sw }); assert.equal(r.file("gather-pre.json"), null); assert.equal(r.file("review-base-group.md"), null); assert.ok(r.pre); }
+});
 
 test("2.253.0 [순서·설정] 초안: 감사받는 동안 쓴 것을 진짜 준비가 이어받아 지시에 알리고, 스위치를 끄면 예전 지시 그대로다", async () => {
   const { save } = await import("./draft.mjs");

@@ -11,11 +11,13 @@
 //   node prereview.mjs join  → 구현 실행 기록 + 고치기 실행 기록을 이어 붙임
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { collect, shapeSites, resumeArgs, joinTranscripts } from "./case-check.mjs";
 import { outputWriter } from "./gh-output.mjs";
 import { REVIEW_UNFINISHED, REVIEW_UNFINISHED_BODY } from "./core.mjs";
+import { gatherPre, PRE_FILE } from "./gather.mjs";   // 2.261.0 모아서 한 번
 
 export const PREREVIEW_FILE = ".orch/PREREVIEW.json";
 export const NOTE_FILE = "prereview-note.md";   // RUNNER_TEMP 안. commitAndPush가 SUMMARY 끝에 붙인다.
@@ -49,6 +51,23 @@ export function prereviewNeeded({ mode, shapes, blocked = false, merging = false
   }
   const where = [...(shapes.async ?? []), ...(shapes.gap ?? [])].slice(0, 2).map((s) => `${s.file}:${s.line}`).join(", ");
   return { run: true, why: `어려운 스텝(동시 실행 ${a}곳·대기 뒤 ${g}곳: ${where}) — PR 열기 전에 미리 검수` };
+}
+
+/**
+ * 2.261.0: 커밋하면 이 작업이 더하는 줄 수 — PR을 열 때 GitHub이 세는 것(additions)과 같게, 진짜로 커밋할 모양을 임시 색인에 담아 git이 센다(옮긴 파일은 고친 줄만, 바이너리는 0).
+ * 못 세면 null(모르면 모으지 않는다).
+ */
+export function workLines(startSha, changed) {
+  if (!changed.length) return 0;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orch-lines-")), env = { ...process.env, GIT_INDEX_FILE: path.join(dir, "index"), GIT_LITERAL_PATHSPECS: "1" };
+  const git = (input, ...a) => execFileSync("git", a, { encoding: "utf8", env, input, stdio: "pipe", maxBuffer: 1 << 28 });
+  try {
+    git("", "read-tree", startSha); git(changed.join("\0"), "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul");
+    // -z --numstat: `더함\t뺌\t이름\0`, 옮긴 것은 `더함\t뺌\t\0옛 이름\0새 이름\0`
+    const out = git("", "diff", "--cached", "-M", "--numstat", "-z", startSha).split("\0"); let sum = 0;
+    for (let i = 0; i < out.length && out[i]; i++) { const [a, , name] = out[i].split("\t"); sum += Number(a) || 0; if (!name) i += 2; }
+    return sum;
+  } catch { return null; } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
 /** 2.168.0: collect().added(테스트 파일에 새로 쓴 글) 중 빈 줄이 아닌 줄 수. */
@@ -123,13 +142,14 @@ export function recheckPrompt(basePrompt, prev) {
 }
 
 /** 미리 검수 결과 → 고치기 지시. FAIL이고 지적이 있을 때만. */
-export function prereviewFix(parsed) {
+export function prereviewFix(parsed, { group = null } = {}) {
   const f = parsed?.verdict === "FAIL" ? (parsed.findings ?? []).filter((x) => x && String(x.body ?? "").trim()) : [];
   if (!f.length) return null;
   const list = f.slice(0, 10).map((x, i) => `${i + 1}. \`${x.path ?? "."}${x.line ? `:${x.line}` : ""}\` — ${String(x.body).trim().slice(0, 1200)}`);
   return [
     "## 미리 검수 지적 (엔진 2.129.0)",
     "PR을 열기 전에 다른 AI가 방금 작업을 미리 검수했고 아래 지적을 냈다. 같은 작업 안에서 이어서 고친다.",
+    ...(group ? [`이 검수는 먼저 만들어 둔 스텝까지 스텝 ${group.join("·")}을 함께 봤다(엔진 2.261.0). 앞 스텝의 코드에 있는 지적도 여기서 고친다 — 이때만 이 스텝의 범위보다 지적이 먼저다.`] : []),
     ...list,
     "- 지적마다 먼저 반례를 테스트로 만들어 실패를 확인한 뒤 고친다. 그 경우를 `.orch/CASES.md`의 알맞은 묶음에 한 줄로 더하고, 지키는 테스트 이름을 적는다.",
     "- 지적이 틀렸다고 판단하면 코드를 바꾸지 말고 `.orch/SUMMARY.md` 끝에 '미리 검수 지적 N: 안 고침 — 이유'로 적는다.",
@@ -138,9 +158,9 @@ export function prereviewFix(parsed) {
 }
 
 /** SUMMARY 끝에 붙일 엔진 글(정식 검수자가 본다). */
-export function prereviewNote(parsed, { ran = true, reviewer = "claude", round = 1 } = {}) {
+export function prereviewNote(parsed, { ran = true, reviewer = "claude", round = 1, group = null } = {}) {
   if (!ran) return "";
-  const head = `### 미리 검수${round > 1 ? ` ${round}차` : ""} (엔진 자동, 2.129.0 · ${reviewer === "codex" ? "Codex" : "Claude"})`;
+  const head = `### 미리 검수${round > 1 ? ` ${round}차` : ""} (엔진 자동, 2.129.0 · ${reviewer === "codex" ? "Codex" : "Claude"})${group ? `\n- 스텝 ${group.join("·")}을 함께 봄` : ""}`;
   if (!parsed) return `${head}\n- 결과 없음(검수가 끝나지 않음) — 정식 검수가 처음부터 본다.`;
   const f = parsed.verdict === "FAIL" ? (parsed.findings ?? []) : [];
   if (!f.length) return `${head}\n- 통과: ${String(parsed.summary ?? "").replace(/\s+/g, " ").slice(0, 300)}`;
@@ -187,25 +207,32 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   if (cmd === "gate") {
     const startSha = process.env.START_SHA;
     const merging = fs.existsSync(path.join(dir, "merge-main"));
-    const got = startSha ? collect(startSha) : null;
+    // 2.261.0: 뒤 스텝과 모아 받을 스텝은 미리 검수도 거기서 한 번. 모은 것을 함께 볼 스텝은 처음(main과 갈라진 곳)부터 모두 본다
+    const own = startSha ? collect(startSha) : null, pre = own ? gatherPre(readJson(path.join(dir, PRE_FILE)), workLines(startSha, own.changed)) : null;
+    let text = "";
+    const read = (f) => { try { return fs.readFileSync(path.join(dir, f), "utf8"); } catch { return ""; } };   // prepare가 못 쓴 것은 빈 글
+    if (pre?.group) text = read("review-base-group.md");
+    const group = text && gitOut("rev-parse", "--verify", `${pre.start}^{commit}`) ? pre.group : null, from = group ? pre.start : startSha;
+    fs.writeFileSync(path.join(dir, "prereview-group.json"), JSON.stringify(group));
+    const got = group ? collect(from) : own;
     const shapes = got ? shapeSites(got.codeLines) : null;
     const addedLines = got ? addedCodeLines(got.codeLines) : 0;   // 2.149.0 큰 스텝
     const testLines = got ? addedTestLines(got.added) : 0;   // 2.168.0 테스트만 쓴 스텝
     const r = startSha ? prereviewNeeded({ mode: process.env.MODE, shapes, blocked: fs.existsSync(".orch/BLOCKED.md"), merging, addedLines, testLines }) : { run: false, why: "시작 커밋 모름" };
+    if (r.run && pre?.skip) Object.assign(r, { run: false, why: "검수를 뒤 스텝과 모아 받으니 미리 검수도 거기서 한 번에 함(2.261.0)" });
     console.log(r.why);
-    let base = "";
-    try { base = fs.readFileSync(path.join(dir, "review-base.md"), "utf8"); } catch { /* prepare가 못 씀 */ }
+    const base = group ? text : read("review-base.md");
+    if (group) console.log(`모은 스텝까지 함께 봄: ${group.join("·")}`);
     if (r.run && !base) { console.log("검수 지시 없음 — 미리 검수 건너뜀"); r.run = false; }
     setOutput("run", r.run ? "true" : "false");
     if (r.run) {
       if (fs.existsSync(main)) fs.copyFileSync(main, impl);   // 검수 실행이 실행 기록 파일을 덮어쓴다
       fs.rmSync(PREREVIEW_FILE, { force: true });
       fs.writeFileSync(path.join(dir, "prereview-snap.json"), JSON.stringify({ head: gitOut("rev-parse", "HEAD"), files: snapshot(collect(startSha).changed, fs.readFileSync) }));
-      setOutput("prompt", prereviewPrompt(base, startSha, { timed: true }));
+      setOutput("prompt", prereviewPrompt(base, from, { timed: true }));
       // 2.136.0: 정식 검수가 Codex라 미리 검수도 Codex가 먼저 한다(못 하면 워크플로가 위 Claude 지시로 돌린다).
-      let codexBase = "";
-      try { codexBase = fs.readFileSync(path.join(dir, "review-base-codex.md"), "utf8"); } catch { /* prepare가 못 씀 */ }
-      if (codexBase) fs.writeFileSync(path.join(dir, "prereview-codex-prompt.md"), prereviewPrompt(codexBase, startSha));
+      const codexBase = read(group ? "review-base-codex-group.md" : "review-base-codex.md");
+      if (codexBase) fs.writeFileSync(path.join(dir, "prereview-codex-prompt.md"), prereviewPrompt(codexBase, from));
       // 2.150.0: Codex 지시가 없으면(prepare가 core.codexUsable로 '지금 Codex 못 씀'을 봄) 워크플로가 Codex 단계(잠금 대기 포함)를 건너뛴다.
       setOutput("codex", codexBase ? "true" : "false");
     }
@@ -213,7 +240,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     const parsed = readJson(PREREVIEW_FILE);
     const snap = readJson(path.join(dir, "prereview-snap.json"));
     if (snap?.head && process.env.START_SHA) {
-      const tracked = new Set(gitOut("ls-tree", "-r", "--name-only", snap.head).split("\n").filter(Boolean));
+      const tracked = new Set(gitOut("ls-tree", "-r", "-z", "--name-only", snap.head).split("\0").filter(Boolean));
       const plan = restorePlan(snap.files, collect(process.env.START_SHA).changed, fs.readFileSync, tracked);
       for (const f of plan.restore) { const b = snap.files[f]; if (b === null) fs.rmSync(f, { force: true }); else fs.writeFileSync(f, Buffer.from(b, "base64")); }
       for (const f of plan.remove) fs.rmSync(f, { force: true });
@@ -224,7 +251,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     const done = prereviewResult(parsed);   // 2.208.0: 끊긴 검수도 적어 둔 지적은 살린다
     const reviewer = process.env.PREREVIEWER === "codex" ? "codex" : "claude";
     const round = process.env.ROUND === "2" ? 2 : 1;
-    const note = prereviewNote(done, { reviewer, round });
+    const group = readJson(path.join(dir, "prereview-group.json"));   // 2.261.0: 함께 본 스텝
+    const note = prereviewNote(done, { reviewer, round, group });
     if (round === 2) fs.appendFileSync(path.join(dir, NOTE_FILE), `\n\n${note}`);
     else fs.writeFileSync(path.join(dir, NOTE_FILE), note);
     if (round === 1 && done) fs.writeFileSync(path.join(dir, "prereview-round1.json"), JSON.stringify(done));
@@ -232,7 +260,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     // 구현 실행 기록을 되돌린다(한도 감지·도구 규칙·SUMMARY 확인이 구현 기록을 본다). 검수 기록은 따로 남긴다.
     if (reviewer === "claude" && fs.existsSync(main)) fs.copyFileSync(main, path.join(dir, "claude-execution-output-prereview.json"));
     if (fs.existsSync(impl)) fs.copyFileSync(impl, main);
-    const prompt = prereviewFix(done);
+    const prompt = prereviewFix(done, { group });
     console.log(done ? `미리 검수 ${done.verdict}${done.unfinished ? "(끊김, 적어 둔 지적만)" : ""}${prompt ? " — 같은 작업 안에서 고침" : ""}` : "미리 검수 결과 없음 — 그대로 PR");
     setOutput("retry", prompt ? "true" : "false");
     if (prompt) { setOutput("prompt", prompt); setOutput("resume_args", resumeArgs(readArr(main))); }

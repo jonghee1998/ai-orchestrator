@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { prereviewNeeded, prereviewPrompt, prereviewFix, prereviewNote, prereviewResult, restorePlan, snapshot, PREREVIEW_FILE, PREREVIEW_TIME_RULE } from "./prereview.mjs";
+import { prereviewNeeded, prereviewPrompt, prereviewFix, prereviewNote, prereviewResult, restorePlan, snapshot, workLines, PREREVIEW_FILE, PREREVIEW_TIME_RULE } from "./prereview.mjs";
 import { shapeSites } from "./case-check.mjs";
 import * as C from "./core.mjs";
 
@@ -150,6 +150,46 @@ test("2.129.0 미리 검수 CLI(진짜 git): gate → 검수자 흉내 → fix �
   // [없음] 판정 파일이 아예 없음(한도·오류) → 그대로 PR
   cli(d, "gate", env);
   assert.equal(cli(d, "fix", env).o.retry, "false");
+});
+
+test("2.261.0 [순서] 모으는 계획(진짜 git): 앞 스텝은 미리 검수를 건너뛰고, 마지막 스텝에서 처음부터 모두 함께 보고 앞 스텝의 지적까지 고치게 한다", () => {
+  const { d, g, start } = repo(), tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pre-rt-")), code = (name, n) => Array.from({ length: n }, (_, i) => `export const ${name}${i} = ${i};\n`).join("");
+  const env = (s) => ({ RUNNER_TEMP: tmp, START_SHA: s, MODE: "implement" }), data = (o) => fs.writeFileSync(path.join(tmp, "gather-pre.json"), JSON.stringify({ on: true, steps: [{ id: 1 }, { id: 2 }], step: 1, stepInfo: {}, attempt: 1, start, ...o }));
+  const text = (who) => `${who}\n- 변경 범위: \`git diff abc...HEAD\``; for (const [f, who] of [["review-base", "하나만"], ["review-base-group", "함께"], ["review-base-codex", "코덱스 하나만"], ["review-base-codex-group", "코덱스 함께"]]) fs.writeFileSync(path.join(tmp, `${f}.md`), text(who));
+  const codex = () => fs.readFileSync(path.join(tmp, "prereview-codex-prompt.md"), "utf8");
+  // 1단계: 큰 스텝이지만 모으니 건너뜀. 자료가 없거나 스위치가 꺼졌으면 예전처럼 본다
+  fs.writeFileSync(path.join(d, "src/one.mjs"), code("a", 80)); data(); const g1 = cli(d, "gate", env(start)); assert.equal(g1.o.run, "false"); assert.match(g1.log, /뒤 스텝과 모아/);
+  data({ on: false }); assert.equal(cli(d, "gate", env(start)).o.run, "true"); fs.rmSync(path.join(tmp, "gather-pre.json")); const old = cli(d, "gate", env(start)); assert.equal(old.o.run, "true"); assert.match(old.o.prompt, /하나만/); assert.match(codex(), /코덱스 하나만/);
+  g("add", "-A"); g("commit", "-qm", "step 1"); const second = g("rev-parse", "HEAD").trim();
+  // 2단계는 작아도(10줄) 함께 보니 80줄이 넘어 미리 검수. 범위는 처음부터
+  fs.writeFileSync(path.join(d, "src/two.mjs"), code("b", 10)); assert.equal(cli(d, "gate", env(second)).o.run, "false", "자료가 없으면 작은 스텝은 안 봄");
+  data({ step: 2, stepInfo: { 1: { reviewer: "gathered", provisional: true, lines: 80 } } }); const g2 = cli(d, "gate", env(second)); assert.equal(g2.o.run, "true"); assert.match(g2.o.prompt, /함께/); assert.match(g2.o.prompt, new RegExp(`git diff ${start}`)); assert.match(codex(), /코덱스 함께/); assert.match(codex(), new RegExp(`git diff ${start}`)); assert.match(g2.log, /함께 봄: 1·2/);
+  // 검수자가 앞 스텝 파일을 건드려도 되돌리고, 앞 스텝의 지적을 고치라고 한다
+  fs.mkdirSync(path.join(d, ".orch"), { recursive: true }); fs.writeFileSync(path.join(d, PREREVIEW_FILE), JSON.stringify({ verdict: "FAIL", summary: "s", findings: [{ path: "src/one.mjs", line: 1, body: "앞 스텝의 버그" }] })); fs.writeFileSync(path.join(d, "src/one.mjs"), "망가뜨림\n");
+  const f = cli(d, "fix", env(second)); assert.equal(f.o.retry, "true"); assert.match(f.o.prompt, /스텝 1·2을 함께 봤다[^\n]*앞 스텝의 코드에 있는 지적도 여기서 고친다[\s\S]*앞 스텝의 버그/); assert.equal(fs.readFileSync(path.join(d, "src/one.mjs"), "utf8"), code("a", 80)); assert.equal(fs.readFileSync(path.join(d, "src/two.mjs"), "utf8"), code("b", 10)); assert.match(fs.readFileSync(path.join(tmp, "prereview-note.md"), "utf8"), /스텝 1·2을 함께 봄/);
+  // 함께 볼 지시를 못 만들었거나 시작 커밋이 없으면 이 스텝만
+  for (const broke of [() => fs.rmSync(path.join(tmp, "review-base-group.md")), () => { fs.writeFileSync(path.join(tmp, "review-base-group.md"), text("함께")); data({ step: 2, start: "f".repeat(40), stepInfo: { 1: { reviewer: "gathered", provisional: true, lines: 80 } } }); }]) { broke(); fs.writeFileSync(path.join(d, "src/two.mjs"), code("b", 70)); const r = cli(d, "gate", env(second)); assert.equal(r.o.run, "true"); assert.match(r.o.prompt, /하나만/); assert.match(r.o.prompt, new RegExp(`git diff ${second}`)); fs.mkdirSync(path.join(d, ".orch"), { recursive: true }); fs.writeFileSync(path.join(d, PREREVIEW_FILE), JSON.stringify({ verdict: "FAIL", summary: "s", findings: [{ path: "a", body: "b" }] })); assert.doesNotMatch(cli(d, "fix", env(second)).o.prompt, /함께 봤다/); }
+});
+
+test("2.261.0 [경계·없음] 더한 줄 수는 GitHub이 세는 것과 같다: 고친 줄·새 파일(끝 줄바꿈 있고 없고)·빈 파일·바이너리·지운 파일·옮긴 파일, 못 읽으면 모름", () => {
+  const { d, g, start } = repo(), here = process.cwd(); process.chdir(d);
+  try {
+    assert.equal(workLines(start, []), 0);
+    fs.writeFileSync("src/q.mjs", "export const x = 2;\nexport const y = 1;\n"); fs.writeFileSync("src/a b.txt", "1\n2\n3"); fs.writeFileSync("한글.md", "1\n2\n"); fs.writeFileSync("empty", ""); fs.writeFileSync("bin", Buffer.from([1, 0, 10, 10])); fs.rmSync("README.md");
+    const changed = ["src/q.mjs", "src/a b.txt", "한글.md", "empty", "bin", "README.md"]; assert.equal(workLines(start, changed), 2 + 3 + 2);
+    g("add", "-A"); g("commit", "-qm", "x"); assert.equal(workLines(start, changed), 2 + 3 + 2, "커밋한 뒤에도 같다"); assert.equal(workLines("f".repeat(40), changed), null); assert.equal(workLines(start, [...changed, "없는 파일"]), null);
+    // 옮긴 파일은 고친 줄만 센다
+    const big = Array.from({ length: 200 }, (_, i) => `줄 ${i}\n`).join(""); fs.writeFileSync("big.txt", big); g("add", "-A"); g("commit", "-qm", "y"); const from = g("rev-parse", "HEAD").trim();
+    fs.renameSync("big.txt", "옮김.txt"); fs.appendFileSync("옮김.txt", "더함\n"); assert.equal(workLines(from, ["big.txt", "옮김.txt"]), 1); assert.equal(g("diff", "--cached", "--name-only"), "", "진짜 색인은 그대로");
+  } finally { process.chdir(here); }
+});
+
+test("2.261.0 [경로·경계] 이름에 한글·따옴표가 든 파일의 줄도 세어, 모으지 않을 큰 스텝의 미리 검수를 건너뛰지 않는다", () => {
+  for (const name of ["src/한글.mjs", 'src/a"b.mjs']) {
+    const { d, start } = repo(), tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pre-rt-")), code = (n) => Array.from({ length: n }, (_, i) => `export const v${i} = ${i};\n`).join("");
+    fs.writeFileSync(path.join(tmp, "review-base.md"), "하나만\n- 변경 범위: `git diff abc...HEAD`"); fs.writeFileSync(path.join(tmp, "gather-pre.json"), JSON.stringify({ on: true, steps: [{ id: 1 }, { id: 2 }], step: 1, stepInfo: {}, attempt: 1, start }));
+    for (const [n, run] of [[1501, "true"], [1500, "false"]]) { fs.writeFileSync(path.join(d, name), code(n)); assert.equal(cli(d, "gate", { RUNNER_TEMP: tmp, START_SHA: start, MODE: "implement" }).o.run, run, `${name} ${n}`); }
+  }
 });
 
 test("2.129.0 엔진: 워크플로가 미리 검수 단계를 부르고, 커밋 때 결과를 SUMMARY에 붙임", () => {
