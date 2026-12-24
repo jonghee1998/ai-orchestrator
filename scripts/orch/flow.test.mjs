@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import * as C from "./core.mjs";
+import { SPLIT_RULE, SPLIT_CHARS } from "./split-write.mjs";
 import { planHash } from "./plan-review.mjs";
 import { PLAN_MARK as AUTO_PLAN } from "./plan-next.mjs";
 import { PYTEST_SPLIT_RULE } from "./ci-shape.mjs";
@@ -5921,6 +5922,12 @@ async function prepareModel(planBody, switches, { before = null, mode = "impleme
   try { prompt = fs.readFileSync(path.join(dir, "work-prompt.md"), "utf8"); } catch { /* 건너뜀이면 없음 */ }
   return { model: val("model"), args: val("model_args"), skip: val("skip"), diagnose: val("diagnose"), branch: val("branch"), heads, prompt, file: (f) => { try { return fs.readFileSync(path.join(dir, f), "utf8"); } catch { return null; } }, main: g(path.join(dir, "work"), "rev-parse", "origin/main").trim(), pre: fs.existsSync(path.join(dir, "review-base.md")) ? fs.readFileSync(path.join(dir, "review-base.md"), "utf8") : "" };
 }
+
+test("2.262.0 [경로·설정] 구현 준비: 켜면 큰 스텝의 지시 끝에 코드와 테스트를 동시에 쓰라는 말이 붙고, 끄거나 작은 스텝·다시 만들기·화면 시안이면 지시가 그대로다", async () => {
+  const big = plan(1, { context: "맥락" }).replace(/"task":"[^"]*"/, `"task":"${"테스트를 쓴다 ".repeat(SPLIT_CHARS / 8 + 1)}"`), get = async (p, sw, o) => (await prepareModel(p, sw, o)).prompt;
+  const on = { ORCH_SPLIT_WRITE: "on" }, off = await get(big, {}), text = await get(big, on); assert.ok(!off.includes(SPLIT_RULE)); assert.ok(text.includes(SPLIT_RULE)); assert.equal(text.replace(`\n\n${SPLIT_RULE}`, ""), off, "나머지 지시는 글자까지 같다");
+  assert.ok(!(await get(plan(1), on)).includes(SPLIT_RULE), "작은 스텝"); assert.ok(!(await get(big, on, { before: ({ n }) => setState(n, { attempt: 2 }) })).includes(SPLIT_RULE), "다시 만들기");
+});
 
 test("2.261.0 [경로·설정] 구현 준비가 미리 검수를 모을 자료와 함께 볼 지시를 남긴다: 첫 스텝은 자료만, 모은 것이 있으면 지시까지, 끄거나 한 단계면 남기지 않는다", async () => {
   const first = await prepareModel(plan(2), { ORCH_GATHER: "on" }), data = JSON.parse(first.file("gather-pre.json")); assert.deepEqual([data.on, data.step, data.steps, data.start], [true, 1, [{ id: 1 }, { id: 2 }], first.main]); assert.equal(first.file("review-base-group.md"), null);
