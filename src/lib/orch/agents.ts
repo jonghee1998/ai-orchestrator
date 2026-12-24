@@ -28,6 +28,8 @@ import { jobName } from "./workName";
 //    * 알려진 한계: another lane's clearLiftedLimit clears the run's claudeLimitedUntil / claudeLimitedAt, so a lane Codex
 //      was already working on can show as Claude (codexBuilds is then always false);
 //    These three implementer limits are pinned by tests at their current (false) value.
+//  - planError: a run whose plan JSON could not be read (OrchRun.planError) has no steps, so no model can be picked; it is one
+//    '계획 형식 확인 필요' item on the user row (blocked·awaiting_merge keep their usual user-row text) and on no AI row, held or not.
 //  - planner runs (plan-next·plan-review·plan-revise·pm-unblock·pm-merge·idea-review): the Claude model is recomputed with the
 //    switches as they are NOW, so flipping a switch after the run started can differ; during the prepare/cleanup steps
 //    (no Claude/Codex step in progress) the run is on no row.
@@ -118,6 +120,8 @@ export function activeAgents(runs: OrchRun[], switchesByRepo: Record<string, Swi
 
   for (const r of runs) {
     const base = { repo: r.repo, number: r.number, url: r.url, goal: r.goal, name: r.name, step: r.step, total: r.total };
+    // 계획 형식을 못 읽은 작업은 스텝을 몰라 모델을 못 고른다 → 사용자 줄 한 항목(blocked·awaiting_merge는 아래 기존 규칙).
+    if (r.planError && r.status !== "blocked" && r.status !== "awaiting_merge") { byId("user").items.push({ ...base, activity: "계획 형식 확인 필요" }); continue; }
     // 사진 확인 대기는 사용자 차례다. held가 PASS 뒤 최종 단계 저장에서 안 지워져 남아 있어도 먼저 본다.
     if (r.status === "finalizing" && r.screenWait) { byId("user").items.push({ ...base, activity: "사진 확인 대기" }); continue; }
     if (r.held) continue;
@@ -182,5 +186,5 @@ export function projectWorks(rows: AgentRow[], repos: string[]): ProjectWork[] {
 /** 작업 이름 아래 작은 줄 하나: 'Opus · 검수 중 2/3 · #758'. 단계는 AI가 일하는 중일 때만 붙인다(사용자 차례에는 없음). 계획 밖 작업은 번호가 없고, 활동이 이름으로 쓰였으면 'Opus · Actions'. */
 export function agentMeta(it: AgentItem, who: string): string {
   if (it.label) return `${who} · ${it.name === it.activity ? it.label : it.activity}`;
-  return `${who} · ${it.activity}${it.step && /중$/.test(it.activity) ? ` ${it.step}/${it.total}` : ""} · #${it.number}`;
+  return `${who} · ${it.activity}${it.step && it.total > 0 && /중$/.test(it.activity) ? ` ${it.step}/${it.total}` : ""} · #${it.number}`;
 }

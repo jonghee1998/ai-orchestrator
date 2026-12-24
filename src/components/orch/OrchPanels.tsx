@@ -9,9 +9,9 @@ import { formatKst, formatKstShort, formatKstTime } from "@/lib/time/kst";
 import { refreshSucceeded, usageRefreshMessage, usageRefreshingNote } from "@/lib/orch/refresh";
 import Link from "next/link";
 import { AlertIcon, ArrowRightIcon, CheckIcon, ChevronIcon, EditIcon, KeyIcon, PauseIcon, RefreshIcon, StateIcon, StopIcon, type StateKind } from "@/components/icons";
-import { FLAG_KEYS, heldLaneText, nowStepsLabel, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow, type ClaudeLiveView, withClaudeLive, expireClaude, type CodexLiveView, withCodexLive } from "@/lib/orch/model";
+import { FLAG_KEYS, heldLaneText, runStepText, stepRef, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow, type ClaudeLiveView, withClaudeLive, expireClaude, type CodexLiveView, withCodexLive } from "@/lib/orch/model";
 import { activeAgents, agentMeta, projectWorks, type AgentId, type AgentItem } from "@/lib/orch/agents";
-import { agentsReadLines, columnUnknown, decisionRuns,phaseHeadText, phaseUpcomingText, remainingHeadText, decisionsCountText, decisionsEmptyText, idleGroups, idleProjectText, retroEmptyText, runsReadLines, usageEmptyText, usageReadLines } from "@/lib/orch/readNotes";
+import { agentsReadLines, columnUnknown, decisionRuns,phaseHeadText, phaseUpcomingText, remainingHeadText, decisionsCountText, decisionsEmptyText, hiddenPlansText, idleGroups, idleProjectText, plansEmpty, plansUnknown, retroEmptyText, runsReadLines, usageEmptyText, usageReadLines } from "@/lib/orch/readNotes";
 import { WRITE_UNCONFIGURED_TEXT, alignResultMessage, alignSwitches, differsText, switchHintLines, switchResultMessage, SWITCH_LABEL, type SwitchAllResponse, type SwitchMessage } from "@/lib/orch/switchUi";
 import { readCollapsed, toggleCollapsed, writeCollapsed } from "@/lib/orch/collapse";
 import { mergeOrchRepos } from "@/lib/orch/mergeRepos";
@@ -67,9 +67,8 @@ function WorkName({ className = "", children }: { className?: string; children: 
 }
 
 function RunCard({ r }: { r: OrchRun }) {
-  const now = nowStepsLabel(r);
   const heldLane = heldLaneText(r);
-  const stepText = r.status === "waiting" ? `${r.total}개 스텝` : `스텝 ${r.passed}/${r.total} 통과${now ? ` · 지금 ${now}` : ""}`;
+  const stepText = runStepText(r);
   return (
     <a href={r.url} target="_blank" rel="noreferrer" className={`block ${ROW} text-sm`} data-testid={`orch-run-${short(r.repo)}-${r.number}`}>
       <div className="flex items-start justify-between gap-2">
@@ -113,9 +112,8 @@ function StepDetails({ s, blocked }: { s: RunStep; blocked: boolean }) {
 
 /** Run details (item card '스텝 보기'): status, step progress, next action, steps → checks. */
 function RunDetails({ r }: { r: OrchRun }) {
-  const now = nowStepsLabel(r);
   const heldLane = heldLaneText(r);
-  const stepText = r.status === "waiting" ? `${r.total}개 스텝` : `스텝 ${r.passed}/${r.total} 통과${now ? ` · 지금 ${now}` : ""}`;
+  const stepText = runStepText(r);
   const pct = r.total ? Math.round((r.passed / r.total) * 100) : 0;
   return (
     <div className="space-y-1 pb-3">
@@ -124,9 +122,11 @@ function RunDetails({ r }: { r: OrchRun }) {
         <span className="min-w-0 text-text-muted">{stepText}{r.retries ? ` · 수정 ${r.retries}회` : ""}</span>
         <span className="shrink-0 rounded-full bg-current/10 px-2 py-0.5">{r.statusLabel}</span>
       </p>
-      <span className="block h-1.5 overflow-hidden rounded-full bg-border" role="progressbar" aria-label="통과한 스텝" aria-valuemin={0} aria-valuemax={r.total} aria-valuenow={r.passed}>
-        <span className="block h-full rounded-full bg-accent" style={{ width: `${pct}%` }} />
-      </span>
+      {!r.planError && (
+        <span className="block h-1.5 overflow-hidden rounded-full bg-border" role="progressbar" aria-label="통과한 스텝" aria-valuemin={0} aria-valuemax={r.total} aria-valuenow={r.passed}>
+          <span className="block h-full rounded-full bg-accent" style={{ width: `${pct}%` }} />
+        </span>
+      )}
       <p className="text-xs"><a href={r.url} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center underline">#{r.number} 열기</a>{r.finalPr ? ` · 최종 PR #${r.finalPr}` : ""}</p>
       {r.held && <p className="text-xs text-warn"><PauseIcon className="mr-1 h-3.5 w-3.5 align-text-bottom" />{r.held}</p>}
       {heldLane && <p className="text-xs text-warn"><PauseIcon className="mr-1 h-3.5 w-3.5 align-text-bottom" />{heldLane}</p>}
@@ -210,7 +210,7 @@ const subK = (sub: string) => Number(sub.split(".")[1] ?? 0);
 function ItemCard({ item, repo }: { item: BoardItem; repo: string }) {
   const r = item.run;
   const number = itemNumber(item);
-  const step = r && r.nowSteps.length > 1 ? `Step ${r.nowSteps.join("·")}/${r.total}` : r && typeof r.step === "number" && r.step > 0 ? `Step ${r.step}/${r.total}` : null;
+  const step = r && r.nowSteps.length > 1 ? stepRef(r.nowSteps.join("·"), r.total) : r && typeof r.step === "number" && r.step > 0 ? stepRef(r.step, r.total) : null;
   const now = [`지금 ${item.sub} ${subTitle(item.sub)}`, r ? step : item.label].filter(Boolean).join(" · ");
   const prog = r ? itemProgress(item.sub) : null;
   const testid = r ? `orch-run-${short(repo)}-${r.number}` : `orch-${item.kind}-${short(repo)}-${number}`;
@@ -409,13 +409,14 @@ function StageCell({ c, phaseCount, v }: { c: BoardColumn; phaseCount?: number; 
 function ProjectCard({ v, open, onToggle }: { v: RepoView; open: boolean; onToggle: () => void }) {
   const bodyId = useId();
   const board = stageBoard({ runs: v.runs, plans: v.plans ?? [], ideas: v.ideas ?? [] });
-  const needs = board.reduce((n, c) => n + boardNeedsUser(c), 0);
+  const broken = v.brokenPlans ?? [];
+  const needs = board.reduce((n, c) => n + boardNeedsUser(c), 0) + broken.length;
   const app = v.app;
   // 검토(아이디어)는 개발할지 정하기 전이라 본 흐름(계획·개발·통합)과 따로 보인다
   const flow = board.filter((c) => c.n > 1);
   const review = board[0];
   const left = boardRemaining(flow);
-  const readUnknown = !!(v.runsError || v.plansError);
+  const readUnknown = plansUnknown(v);
   // 직접 할 일: 인프라 체크리스트 중 아직 안 끝난 것 (사람이 확인·설정할 항목, 확장은 제외)
   const todo = (v.roadmap?.setup ?? []).filter((i) => i.status === "doing" || i.status === "todo");
   // 진행 단계: roadmap.json 'phases' + 연결된 run 상태로 자동 완료/진행 (없으면 화면은 그대로)
@@ -480,6 +481,7 @@ function ProjectCard({ v, open, onToggle }: { v: RepoView; open: boolean; onTogg
         <section aria-label="작업 흐름" className="mt-2" data-testid="orch-flow">
           {v.runsError && <p className="pb-1 text-xs text-danger">작업 불러오기 실패 · {v.runsError}</p>}
           {v.plansError && <p className="pb-1 text-xs text-danger">계획 불러오기 실패 · {v.plansError}</p>}
+          {broken.map((b) => <p key={`${b.repo}#${b.number}`} className="pb-1 text-xs text-danger">계획 #{b.number} 형식을 읽지 못함 · PM 브리핑에서 확인</p>)}
           {v.ideasError && <p className="pb-1 text-xs text-danger">아이디어 불러오기 실패 · {v.ideasError}</p>}
           {flow.map((c) => <StageRow key={c.n} c={c} v={v} repo={v.repo} pc={pb?.columns.find((x) => x.n === c.n)} />)}
           {pb && <DoneRow done={pb.done} repo={v.repo} />}
@@ -640,6 +642,9 @@ export function OrchPlansPanel() {
   const [msg, setMsg] = useState<string | null>(null);
   if (state.kind !== "ok") return null; // OrchDecisionsPanel shows the loading / error note
   const plans = state.data.repos.flatMap((v) => v.plans ?? []);
+  const repos = state.data.repos;
+  const broken = repos.flatMap((v) => v.brokenPlans ?? []);
+  const hidden = repos.reduce((n, v) => n + (v.plansHidden && v.plansHidden > 0 ? v.plansHidden : 0), 0);
   const errors = state.data.repos.filter((v) => v.plansError);
   const canApprove = session.role === "admin" && state.data.canWrite;
 
@@ -657,11 +662,36 @@ export function OrchPlansPanel() {
 
   const status = msg && <p role="status" className={STATUS_BOX}>{msg}</p>;
   const errorLines = errors.map((v) => <p key={v.repo} className="text-xs text-danger">{short(v.repo)} 계획 불러오기 실패 · {v.plansError}</p>);
-  if (!plans.length) return <Card><div className="space-y-2" data-testid="orch-plans">{status}{errorLines}{!errors.length && <p className="text-sm text-text-muted">승인 대기 계획 없음</p>}</div></Card>;
+  // 읽지 못한 계획·상한에 가려진 계획: 이른 return 갈래와 본문이 같은 줄을 쓴다. 깨진 계획은 제목 옆 숫자에 세지 않는다.
+  const brokenLines = broken.map((b) => (
+    <div key={`${b.repo}#${b.number}`} className={`${ROW} pb-1 text-sm`} data-testid={`orch-broken-plan-${short(b.repo)}-${b.number}`}>
+      <div className="flex items-start justify-between gap-2">
+        <WorkName className="font-semibold">{b.name}</WorkName>
+        <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${BADGE_TONE.danger}`}><AlertIcon className="h-3 w-3" />형식 오류</span>
+      </div>
+      <p className="mt-[3px] break-words text-xs tabular-nums text-text-muted">{short(b.repo)} #{b.number} · {b.error}</p>
+      <p className="mt-[3px] text-xs text-text-muted">Issue 본문의 계획을 고쳐야 감사와 승인을 할 수 있어요</p>
+      <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+        <a href={b.url} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center text-[13px] font-semibold text-accent">계획 보기</a>
+      </div>
+    </div>
+  ));
+  const hiddenLines = state.data.repos.map((v) => {
+    const text = hiddenPlansText(v.repo, v.plansHidden);
+    if (!text) return null;
+    return (
+      <div key={v.repo} className={`${ROW} text-sm`} data-testid={`orch-plans-hidden-${short(v.repo)}`}>
+        <p className="text-xs tabular-nums text-text-muted">{text}</p>
+        <a href={`https://github.com/${v.repo}/issues?q=is%3Aissue+is%3Aopen+in%3Atitle+plan`} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center text-[13px] font-semibold text-accent">GitHub에서 보기</a>
+      </div>
+    );
+  });
+  const plansTitle = <h2 className={CARD_TITLE}>승인 대기 계획 <span className="font-medium tabular-nums text-text-muted">· {plans.length + hidden}</span></h2>;
+  if (!plans.length) return <Card><div className="space-y-2" data-testid="orch-plans">{(broken.length > 0 || hidden > 0) && plansTitle}{status}{errorLines}{brokenLines}{hiddenLines}{!errors.length && plansEmpty(repos) && <p className="text-sm text-text-muted">승인 대기 계획 없음</p>}</div></Card>;
   return (
     <Card>
       <section aria-label="승인 대기 계획" className="space-y-2" data-testid="orch-plans">
-        <h2 className={CARD_TITLE}>승인 대기 계획 <span className="font-medium tabular-nums text-text-muted">· {plans.length}</span></h2>
+        {plansTitle}
         {status}
         {errorLines}
         <div>
@@ -670,6 +700,8 @@ export function OrchPlansPanel() {
             return <PlanCard key={key} p={p} canApprove={canApprove} busy={busy !== null} armed={armed === key} onArm={() => { setArmed(key); setMsg(null); }} onApprove={() => approve(p)} />;
           })}
         </div>
+        {brokenLines}
+        {hiddenLines}
         {!canApprove && <p className="text-xs text-text-muted">{session.role !== "admin" ? "관리자 로그인에서만 승인할 수 있습니다." : "서버에 쓰기 토큰(ORCH_GITHUB_TOKEN)이 없어 승인할 수 없습니다."}</p>}
       </section>
     </Card>

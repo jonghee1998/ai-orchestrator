@@ -47,6 +47,35 @@ export function blockedRunIssues(now) {
   ].map((i) => ({ ...i, labels: [{ name: "orch:run" }] }));
 }
 
+/** 형식이 깨진 계획 본문: 계획 JSON 블록이 끝나지 않는 글(엔진 parsePlan이 실패한다). */
+const brokenBody = (what) => `${what}\n\n\`\`\`json\n{ "goal": "깨진 계획", "steps": [\n\`\`\``;
+
+/**
+ * 읽지 못한 계획 Issue(REPO)를 { blocked, open } 으로 돌려준다. 기본 가짜 데이터(githubFixtures)에는 넣지 않는다(다른 화면의 개수 검사가 달라짐).
+ *  - blocked: run.mjs 의 labels=orch:blocked 덮어쓰기용. #16 은 계획 형식이 정상이고 멈춤 라벨(orch:blocked)만 붙은 시작 전 멈춤(blockKind start, step null),
+ *    #17 은 계획 JSON이 깨졌고 orch:run·orch:blocked 가 붙은 진행 중 멈춤(blockKind plan, step 2).
+ *  - open: 라벨 없는 열린 목록(state=open, per_page=100) 덮어쓰기용. #18 은 계획 JSON이 깨졌고 라벨·상태가 없는 시작 전 계획.
+ */
+export function unreadablePlanIssues(now) {
+  const iso = (minAgo) => new Date(now.getTime() - minAgo * 60_000).toISOString();
+  const lab = (...names) => ({ labels: names.map((name) => ({ name })) });
+  return {
+    blocked: [
+      issue(16, "[plan] 시작 끊긴 시험 계획", `${plan("시작 끊긴 시험 계획", 1, "파이")}\n${state({ status: "blocked", step: null, passed: {}, reason: "시험용 시작 끊김", blockKind: "start", blockedAt: iso(10), updatedAt: iso(10) })}`, lab("orch:blocked")),
+      issue(17, "[plan] 형식 깨진 멈춤 시험 계획", `${brokenBody("형식 깨진 멈춤 시험 계획")}\n${state({ status: "blocked", step: 2, passed: { 1: true }, reason: "시험용 형식 오류", blockKind: "plan", blockedAt: iso(10), updatedAt: iso(10) })}`, lab("orch:run", "orch:blocked")),
+    ],
+    open: [issue(18, "[plan] 형식 깨진 시험 계획", brokenBody("형식 깨진 시험 계획"), { labels: [] })],
+  };
+}
+
+/** 승인 대기 계획(라벨 없음, 엔진 형식으로 정상)을 기본 후보 수와 합쳐 6개 이상이 되게 더한 목록. 숨은 수(상한 5개 초과) 시험용이며 githubFixtures 기본 응답에는 넣지 않는다. */
+export function extraPendingPlanIssues(now) {
+  const base = githubFixtures(now)("GET", new URL(`https://api.github.com/repos/${REPO}/issues?state=open&per_page=100`)).body
+    .filter((i) => i.title.startsWith("[plan]") && !(i.labels ?? []).length && parsePlan(i.body).ok).length;
+  const count = Math.max(1, 6 - base);
+  return Array.from({ length: count }, (_, k) => issue(41 + k, `[plan] 숨은수 시험 계획 ${k + 1}`, plan(`숨은수 시험 계획 ${k + 1}`, 1, "뮤"), { labels: [] }));
+}
+
 /** @param {Date} now — usage snapshot is "fresh" relative to this, so the dashboard never asks for a refresh. */
 export function githubFixtures(now) {
   const iso = (minAgo) => new Date(now.getTime() - minAgo * 60_000).toISOString();
