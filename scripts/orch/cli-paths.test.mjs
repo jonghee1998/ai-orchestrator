@@ -10,7 +10,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as C from "./core.mjs";
-import { humanBody, HUMAN_LABEL, PLAN_MARK } from "./plan-next.mjs";
+import { humanBody, HUMAN_LABEL, PLAN_MARK, readNextState } from "./plan-next.mjs";
 import { writeMarker } from "./markers.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -99,6 +99,16 @@ test("2.245.0 plan-next 실제 실행: 로드맵이 끝났으면 AI가 계획을
   // 남은 단계가 있어도 다른 단계를 적은 계획은 만들지 않음. 맞는 단계면 만들고, 함께 찾은 일은 목록으로
   assert.deepEqual(titles(runCli("plan-next.mjs", ["publish"], planNextRoutes(), { files: { ...wrote, ".orch/NEXT_PLAN.md": wrote[".orch/NEXT_PLAN.md"].replace('"phase":"1"', '"phase":"9"') }, env }))[0], "[idea] 검수 지적 고치기");
   assert.deepEqual(titles(runCli("plan-next.mjs", ["publish"], planNextRoutes(), { files: wrote, env })), ["[idea] 빈 값에서 멈춤", "[plan] 검수 지적 고치기", "사람 할 일 (자동 모드)"]);
+  // 남은 단계가 있는데 쓸 계획이 안 나오면(제목 틀림·단계 빠짐·다른 단계) 찾은 일이 있어도 '할 일 없음'이 아니라 실패로 적어 다시 부름
+  const stateOf = (r) => readNextState(sent(r.calls, "POST", /^\/issues$/).at(-1).body.body);
+  for (const [plan, found] of [[`제목 없음\n\n${planBody(1, { phase: "1" })}`, true], [`[plan] 일\n\n${planBody(1)}`, false], [`[plan] 일\n\n${planBody(1, { phase: "9" })}`, true], ["", true]]) {
+    const r = runCli("plan-next.mjs", ["publish"], planNextRoutes(), { files: { ".orch/NEXT_PLAN.md": plan, ...(found ? { ".orch/FOUND.json": wrote[".orch/FOUND.json"] } : {}) }, env });
+    const st = stateOf(r); assert.deepEqual([st.none, !!st.failAt, st.failCount], [false, true, 1], `${plan.slice(0, 20)} ${r.out}`);
+    if (found) assert.ok(titles(r).includes("[idea] 빈 값에서 멈춤"));
+  }
+  // 하루 상한 0이나 음수면 스스로 계획을 쓰지 않음(전에는 0이 기본값 8로 읽혔다). 빈 값·글자는 기본값
+  for (const [v, skip] of [["0", true], ["-1", true], [" 0 ", true], ["", false], ["글자", false], ["3", false]]) assert.equal(/하루 상한\(0\)에 닿음/.test(runCli("plan-next.mjs", ["prepare"], planNextRoutes(), { env: { ...env, ORCH_DAILY_PLANS: v } }).out), skip, v);
+  assert.deepEqual(titles(runCli("plan-next.mjs", ["publish"], planNextRoutes(), { files: wrote, env: { ...env, ORCH_DAILY_PLANS: "0" } })), []);
   // 로드맵을 못 읽으면 쓰지도 올리지도 않음
   const blind = { method: "GET", path: "^/contents/docs/roadmap\\.json$", status: 500 };
   assert.match(runCli("plan-next.mjs", ["prepare"], routes(null, blind), { env }).out, /skip: docs\/roadmap\.json을 읽지 못함/);
@@ -123,6 +133,8 @@ test("2.245.0 plan-review 실제 실행: 자동 계획은 로드맵 단계를 �
   const mute = run("publish", it({ phase: "1" }), { answer: ok });
   assert.equal(next(mute), "none"); assert.match(sent(mute.calls, "POST", /comments$/)[0].body.body, /in_roadmap\) 답하지 않음/);
   assert.equal(next(run("publish", it({}, false), { answer: ok })), "go", "시킨 계획은 묻지 않음");
+  const fix = { verdict: "REVISE", summary: "s", findings: [{ step: 1, severity: "high", body: "틀림" }], in_roadmap: false };
+  assert.equal(next(run("publish", it({}, false), { answer: fix })), "revise", "시킨 계획에 묻지 않은 답이 섞여 와도 고치기를 건너뛰지 않음");
   const go = (r) => sent(r.calls, "POST", /^\/issues\/5\/labels$/).length;
   assert.equal(go(run("start", it({ phase: "1" }), { comments: [review(true)] })), 1);
   assert.equal(go(run("start", it({}, false))), 1);
@@ -507,6 +519,10 @@ test("2.221.0 plan-next 실제 실행: 끝나는 중인 계획의 갈래를 보�
     assert.equal(plans(r).length, 0);
     assert.match(r.out, /skip at publish: 앞 계획 #7/);
   }
+  // 2.245.0: 쓰는 사이 마지막 스텝이 합쳐져 그 갈래가 지워졌으면 통합 갈래의 로드맵으로 본다(앞 계획이 새 단계를 열었을 수 있음)
+  const merged = [{ ...roadmap([{ id: "2", title: "다음 단계", status: "doing" }]), query: "ref=orch%2Frun-7" }, { method: "GET", path: "^/git/ref/heads/orch/run-7-step-2$", status: 404 }, ...prewriteRoutes([endingRun(7)])];
+  const late = runCli("plan-next.mjs", ["publish"], merged, { env, files: { ".orch/NEXT_PLAN.md": `[plan] 다음 일\n\n${planBody(1, { phase: "2" })}` } });
+  assert.equal(plans(late).length, 1, late.out);
   // 본 적 없는 계획이 끝에 와 있으면 올리지 않는다
   go("prepare", []);
   assert.doesNotMatch(fs.readFileSync(out, "utf8"), /orch\/run-7/);
@@ -516,7 +532,7 @@ test("2.221.0 plan-next 실제 실행: 끝나는 중인 계획의 갈래를 보�
 });
 
 test("2.221.0 plan-revise 실제 실행: 미리 쓴 계획이면 그 갈래를 고르고, AI가 after를 빠뜨려도 되살린다(사람이 쓴 계획은 AI가 적은 대로)", () => {
-  const review = { user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, body: writeMarker("plan-review", { round: 1, hash: "h", verdict: "REVISE", reviewer: "claude", findings: [{ step: 1, severity: "medium", body: "고쳐라" }] }) };
+  const review = { user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, body: writeMarker("plan-review", { round: 1, hash: "h", verdict: "REVISE", reviewer: "claude", findings: [{ step: 1, severity: "medium", body: "고쳐라" }], inRoadmap: true }) };
   for (const auto of [true, false]) {
     const temp = fs.mkdtempSync(path.join(tmp, "prewrite-rev-")), out = path.join(temp, "out.txt"); fs.writeFileSync(out, "");
     const next = { number: 8, title: "[plan] 다음", state: "open", user: { login: "o" }, labels: [], body: `${auto ? PLAN_MARK : ""}\n${planBody(1, { after: [7], phase: 1 })}` };

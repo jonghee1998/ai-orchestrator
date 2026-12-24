@@ -272,6 +272,7 @@ async function publish() {
   if (review) {
     const issue = await gh.get(`/issues/${env.ISSUE}`);
     if (selfWritten(issue) && !mechanical && typeof review.inRoadmap !== "boolean") { review = null; note = "로드맵 일인지(in_roadmap) 답하지 않음"; }
+    if (review && !selfWritten(issue)) delete review.inRoadmap;   // 시킨 계획에는 묻지 않는다 — 답이 섞여 와도 판정(수정 필요)을 건너뛰지 않게
   }
   if (review) {
     const issue = await gh.get(`/issues/${env.ISSUE}`);

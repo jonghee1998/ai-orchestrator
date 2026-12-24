@@ -485,7 +485,7 @@ async function prepare() {
   const { gh, issues, human, mainSha, source, failures, found, ...ctx } = await context();
   let phases = ctx.phases;
   const sw = C.readSwitches(env), codex = await codexOpen(gh, sw, env);
-  const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP, switches: sw, source, codex: codex && sw.codexDev, phases, found: found && openFound(found).length });
+  const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: dailyCapOf(env.ORCH_DAILY_PLANS), switches: sw, source, codex: codex && sw.codexDev, phases, found: found && openFound(found).length });
   if (g.skip) { console.log(`[plan-next] skip: ${g.reason}`); setOutput("skip", "true"); setOutput("reason", g.reason); return; }
   let base = null;
   if (g.base) {   // 2.221.0: 앞 계획이 끝나는 중 — 그 결과가 든 갈래를 보고 미리 쓴다. 갈래를 모르면 예전처럼 끝난 뒤에
@@ -516,6 +516,7 @@ async function prepare() {
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-failures.json"), JSON.stringify(failureIssueInfo(failures)));
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-done.json"), JSON.stringify(recentDone(issues)));   // 2.210.0
   if (g.parked?.length) console.log(`[plan-next] 사람 판단 대기 run 을 피해 계획: ${g.parked.map((r) => `#${r.number}`).join(", ")}`);
+  setOutput("list", String(!!g.list));   // 2.245.0: 이 실행의 결과는 찾은 일(FOUND.json)뿐
   setOutput("skip", "false");
 }
 
@@ -554,6 +555,9 @@ export function claudeLimit(transcript, nowMs = Date.now()) {
   return t > nowMs ? new Date(Math.min(t, nowMs + 24 * 3600_000)).toISOString() : null;
 }
 
+/** 하루 자동 계획 상한(변수 ORCH_DAILY_PLANS). 0이나 음수면 0 = 자동 모드가 스스로 계획을 쓰지 않음(전에는 0이 기본값 8로 읽혔다). 빈 값·숫자 아님은 기본값. */
+export const dailyCapOf = (v) => (/^\s*-?\d+\s*$/.test(String(v ?? "")) ? Math.max(0, Number(v)) : DEFAULT_DAILY_CAP);
+
 /** 찾은 일을 아이디어함에(열린 것이 FOUND_MAX개를 넘지 않게). 목록을 못 읽었거나 올리지 못하면 기록만 남기고 계획 쓰기는 그대로 간다. */
 async function listFinds(gh, finds, found) {
   if (!finds.length) return [];
@@ -569,12 +573,12 @@ async function listFinds(gh, finds, found) {
 async function publish() {
   const { gh, issues, human, mainSha, phases, found } = await context();
   const sw = C.readSwitches(env), codex = sw.codexDev && (await codexOpen(gh, sw, env));
-  const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: Number(env.ORCH_DAILY_PLANS) || DEFAULT_DAILY_CAP, codex: true, phases, found: found && openFound(found).length });   // 한도 쉬기는 prepare가 이미 정함
+  const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: dailyCapOf(env.ORCH_DAILY_PLANS), codex: true, phases, found: found && openFound(found).length });   // 한도 쉬기는 prepare가 이미 정함
   if (g.skip) return console.log(`[plan-next] skip at publish: ${g.reason}`);
   // 2.221.0: 쓰는 사이 다른 계획이 끝에 왔으면(그 결과를 못 봄) 올리지 않는다. 보고 쓴 앞 계획이 취소됐거나 멈췄으면 없는 코드를 보고 쓴 것이라 버린다
   const base = readBase();
   if (g.base && g.base.number !== base?.number) return console.log(`[plan-next] skip at publish: 진행 중인 run 이 있음 (#${g.base.number})`);
-  const lost = base && baseLost(await gh.get(`/issues/${base.number}`, { allow404: true }));
+  const front = base && (await gh.get(`/issues/${base.number}`, { allow404: true })), lost = base && baseLost(front);
   if (lost) return console.log(`[plan-next] skip at publish: 앞 계획 #${base.number} ${lost} — 다음 순찰이 새로 부름`);
   const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
   const todos = read(".orch/HUMAN_TODO.md").split("\n").filter((l) => /^\s*-\s+\S/.test(l));
@@ -585,24 +589,28 @@ async function publish() {
   const none = read(".orch/NEXT_NONE.md").trim();
   const now = new Date().toISOString();
   const finds = parseFound(read(".orch/FOUND.json"));
+  // 앞 계획의 갈래는 지금 다시 찾는다 — 쓰는 사이 스텝 갈래가 합쳐져 지워졌으면 통합 갈래, 앞 계획이 끝났으면 main.
   // 2.245.0: 로드맵 일인지는 AI의 말이 아니라 엔진이 읽은 로드맵으로 정한다(work-source.mayStart). 아니면 계획 Issue를 만들지 않고 찾은 일로 돌린다.
   const body = next.ok ? `${PLAN_MARK}\n${base ? withAfter(next.body, base.number) : next.body}` : "";
-  const judged = next.ok ? mayStart({ body }, base ? await readPhases(gh, base.ref) : phases) : null;
+  const judged = next.ok ? mayStart({ body }, base ? await readPhases(gh, (await lookAt(gh, front))?.ref ?? "main") : phases) : null;
   if (judged?.unknown) return console.log(`[plan-next] skip at publish: ${judged.why} — 다음 순찰이 새로 부름`);
   if (judged && !judged.ok) finds.unshift(planIdea({ title: next.title, plan: next.plan, why: judged.why }));
   const listed = await listFinds(gh, finds, found);
-  const outside = judged && !judged.ok ? `쓴 계획이 로드맵 일이 아니라 아이디어함으로 돌림(${judged.why})` : "";
-  const quiet = none || outside || (finds.length ? `로드맵에 남은 일 없음 — 찾은 일 ${finds.length}개` : "");
+  const outside = judged && !judged.ok ? `쓴 계획이 로드맵 일이 아님(${judged.why})${listed.length ? "" : " — 아이디어함에 올리지 못함"}` : "";
+  // '할 일 없음'은 AI가 그렇게 적었거나, 남은 단계가 없어 찾은 일만 적은 실행일 때만. 남은 단계가 있는데 쓸 계획이 안 나왔으면
+  // 찾은 일이 있어도 실패로 적어 다시 부른다(안 그러면 로드맵 일이 main이 바뀔 때까지 조용히 멈춤).
+  const onlyFinds = g.list && finds.length && !read(".orch/NEXT_PLAN.md").trim() ? `로드맵에 남은 단계 없음 — 찾은 일 ${finds.length}개` : "";
+  const quiet = none || (g.list ? outside || onlyFinds : "");
 
   let state, title, note;
-  if (!next.ok && !quiet) {
+  if (!judged?.ok && !quiet) {
     // Claude wrote nothing usable (usage limit, error, bad format): no plan, retry after a cool-down.
     console.log(`[plan-next] NEXT_PLAN.md 앞부분 (형식 확인용):\n${read(".orch/NEXT_PLAN.md").slice(0, 1500)}`);
     const prev = readNextState(human?.body);
-    const until = claudeLimit(read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json")), Date.parse(now));
+    const until = next.ok ? null : claudeLimit(read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json")), Date.parse(now));
     const failCount = prev?.failAt && Date.parse(now) - Date.parse(prev.failAt) < 3 * 3600_000 ? (prev.failCount ?? 1) + 1 : 1;   // 3시간 안 연속 실패만 셈
     // Codex가 대신 쓸 수 있는데도 못 썼으면 한도 시각과 실패를 함께 적어, 예전처럼 10분·60분 뒤 Codex로 다시 한다
-    state = { none: false, at: now, mainSha, ...(until ? { limitUntil: until } : {}), ...(until && !codex ? {} : { failAt: now, failCount }), reason: until ? "Claude 사용량 한도" : next.error.slice(0, 300) };
+    state = { none: false, at: now, mainSha, ...(until ? { limitUntil: until } : {}), ...(until && !codex ? {} : { failAt: now, failCount }), reason: until ? "Claude 사용량 한도" : (outside || next.error).slice(0, 300) };
     note = until && !codex ? `⏳ 자동 모드: Claude 사용량 한도라 다음 계획을 쓰지 못함 — ${until}에 다시 확인` : `🤖 자동 모드: 다음 계획 작성 실패(${failCount}번째) — ${state.reason} (${failCoolMin(failCount)}분 뒤 다시 시도)`;
   } else if (judged?.ok) {
     const text = `${body}\n\n---\n_🤖 자동 모드: PM(Claude)이 다음 계획을 썼습니다${read(path.join(env.RUNNER_TEMP ?? ".", "codex-facts.md")).trim() ? "(Codex 사전 분석 참고)" : ""}. 감사를 통과하면 자동으로 시작합니다._`;

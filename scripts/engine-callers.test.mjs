@@ -337,3 +337,12 @@ test("2.197.0 [보안] Claude 단계가 시작할 때 풀린 Codex 로그인 파
   assert.ok(away.indexOf("openssl enc -aes-256-cbc") < away.indexOf('echo "changed=true"') && /trap 'rm -rf ~\/\.codex' EXIT/.test(away));
   assert.equal(next.split("steps.putaway.outputs.changed == 'true' || steps.relogin.outputs.changed == 'true'").length - 1, 2);
 });
+
+// 2.245.0: 로드맵이 끝난 저장소의 실행은 FOUND.json만 쓴다 — 그것을 '아무것도 못 씀'으로 보면 Codex가 같은 일을 또 한다. 계획을 쓰는 실행에서는 FOUND.json만으로 결과라고 보지 않는다.
+test("2.245.0 plan-next: Codex 대신 쓰기 두 단계는 찾은 일만 적는 실행이면 FOUND.json도 결과로 본다", () => {
+  const yml = fs.readFileSync(new URL("../.github/workflows/engine-plan-next.yml", import.meta.url), "utf8");
+  const line = 'if [ -f .orch/NEXT_PLAN.md ] || [ -f .orch/NEXT_NONE.md ] || { [ "$LIST" = true ] && [ -f .orch/FOUND.json ]; }; then';
+  assert.equal(yml.split(line).length - 1, 2);
+  assert.equal(yml.split("-f .orch/NEXT_NONE.md").length - 1, 2, "다른 모양의 검사가 남지 않음");
+  assert.equal(yml.split("LIST: ${{ steps.prep.outputs.list }}").length - 1, 2);
+});

@@ -48,13 +48,15 @@ export async function readPhases(gh, ref = "main") {
 /**
  * 이 계획을 저절로 시작해도 되나.
  * @param phases openPhases 결과(null = 못 읽음)
- * @param review 마지막 감사(plan-review.previousReviews). 감사가 답하지 않은 옛 기록·시안(자동 검사)은 inRoadmap이 없음 → 단계만 본다
+ * @param review 마지막 감사(plan-review.previousReviews). 아직 감사 전(계획을 올릴 때)이면 null → 단계만 본다. 시작할 때는 startPlan이 감사의 답까지 확인한다
  * @returns {{ ok: boolean, unknown?: boolean, why: string }} unknown = 모름: 시작도 목록에 옮기기도 하지 않고 다음에 다시 본다
  */
 export function mayStart(issue, phases, review = null) {
   if (!selfWritten(issue)) return { ok: true, why: "시킨 일" };
   if (!Array.isArray(phases)) return { ok: false, unknown: true, why: `${ROADMAP}을 읽지 못해 로드맵 일인지 확인할 수 없음` };
   if (!phases.length) return { ok: false, why: "로드맵에 남은 단계가 없음" };
+  // 시안은 AI 감사를 거치지 않아 로드맵 일인지 답할 감사가 없다 — 자동 모드가 스스로 만든 시안은 시작하지 않는다
+  if (C.isMockupIssue(issue)) return { ok: false, why: "화면 시안은 시키신 것만 시작함" };
   const id = String(C.boardFields(issue.body).phase ?? "").trim(), phase = phases.find((p) => p.id === id);
   if (!phase) return { ok: false, why: id ? `계획에 적힌 로드맵 단계 '${C.oneLine(id, 40)}'이 남은 단계가 아님` : "계획에 로드맵 단계가 적혀 있지 않음" };
   if (review?.inRoadmap === false) return { ok: false, why: `감사가 로드맵 단계 '${phase.id} ${phase.title}'의 남은 일이 아니라고 봄` };
@@ -71,7 +73,8 @@ export async function startPlan(gh, issue, review = null) {
   const n = issue.number;
   if (selfWritten(issue)) {
     const p = C.parsePlan(issue.body), base = p.ok ? await planBase(gh, issue, p.plan) : null;
-    const j = mayStart(issue, await readPhases(gh, base?.ref ?? "main"), review);
+    let j = mayStart(issue, await readPhases(gh, base?.ref ?? "main"), review);
+    if (j.ok && review?.inRoadmap !== true) j = { ok: false, unknown: true, why: "감사가 로드맵 일인지(in_roadmap) 답한 기록이 없음" };
     if (j.unknown) throw new Error(`#${n}: ${j.why} — 시작하지 않음`);
     if (!j.ok) {
       const now = await gh.get(`/issues/${n}`);

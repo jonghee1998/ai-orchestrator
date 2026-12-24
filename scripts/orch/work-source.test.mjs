@@ -66,7 +66,12 @@ test("mayStart: 시킨 계획은 늘 시작, 자동 계획은 적힌 단계가 �
   assert.deepEqual([j({ phase: "4" }, null).ok, j({ phase: "4" }, null).unknown], [false, true]);
   assert.equal(j({ phase: "4" }, PHASES, { inRoadmap: true }).ok, true);
   assert.equal(j({ phase: "4" }, PHASES, { inRoadmap: false }).ok, false);
-  assert.equal(j({ phase: "4" }, PHASES, { verdict: "OK" }).ok, true, "답이 없던 옛 감사·시안은 단계만 봄");
+  assert.equal(j({ phase: "4" }, PHASES, { verdict: "OK" }).ok, true, "감사의 답은 startPlan이 확인");
+  // 화면 시안은 AI 감사가 없으니 단계가 맞아도 자동 모드가 스스로 시작하지 않음. 시키신 시안은 시작
+  const mockup = { phase: "4", kind: "mockup", steps: [{ id: 1, title: "시안", task: "`src/app/x.tsx`를 그린다", done_when: ["x"], paths: ["src/app/x.tsx"] }] };
+  assert.ok(C.isMockupIssue(auto(mockup)));
+  assert.deepEqual([j(mockup).ok, !!j(mockup).unknown], [false, false]);
+  assert.equal(W.mayStart({ ...asked, body: planText(mockup) }, []).ok, true);
 });
 
 test("startPlan: 로드맵 일이면 orch:go, 아니면 아이디어함에 옮기고 닫음, 시킨 계획은 로드맵을 읽지도 않음", async () => {
@@ -93,6 +98,12 @@ test("startPlan [실패·되풀이·순서]: 로드맵을 못 읽으면 던지�
   let gh = fake({ issues: [auto({ phase: "4" })], roadmap: { main: new Error("500") } });
   await assert.rejects(quiet(() => W.startPlan(gh, auto({ phase: "4" }))), /시작하지 않음/);
   assert.deepEqual(gh.calls, []);
+  // 감사가 로드맵 일인지 답한 기록이 없으면 단계가 맞아도 시작하지 않고, 목록으로 옮기지도 않음
+  for (const review of [null, { verdict: "OK" }]) {
+    gh = fake({ issues: [auto({ phase: "4" })], roadmap: { main: { phases: PHASES } } });
+    await assert.rejects(quiet(() => W.startPlan(gh, auto({ phase: "4" }), review)), /답한 기록이 없음/);
+    assert.deepEqual(gh.calls, []);
+  }
   let broken = true;
   gh = fake({ issues: [auto()], fail: (m) => m === "PATCH" && broken });
   await assert.rejects(quiet(() => W.startPlan(gh, auto())));
@@ -110,7 +121,7 @@ test("startPlan [경로]: 앞 계획이 끝나는 중에 미리 쓴 계획은 �
   const prev = { number: 3, state: "open", title: "[plan] 앞", user: { login: "o" }, labels: [{ name: C.LABELS.run }], body: `${planText()}\n${C.stateMarker({ v: 1, issue: 3, status: "finalizing", step: 1, passed: { 1: 9 }, updatedAt: new Date().toISOString() })}` };
   const next = auto({ phase: "5", after: [3] });
   const gh = fake({ issues: [prev, next], refs: ["orch/run-3"], roadmap: { main: { phases: PHASES }, "orch/run-3": { phases: [{ id: "4", status: "done" }, { id: "5", status: "doing" }] } } });
-  assert.equal(await quiet(() => W.startPlan(gh, next)), "started");
+  assert.equal(await quiet(() => W.startPlan(gh, next, { inRoadmap: true })), "started");
 });
 
 test("찾은 일 [빈 값·형식·겹침]: 쓸 수 있는 것만, 제목이 같으면(닫힌 것 포함) 다시 안 올림, 엔진 표시를 흉내 낸 글은 지움", async () => {
