@@ -358,3 +358,10 @@ test("2.258.0 [없음·경로] 최종 CI 시간: 스텝 PR이 main에 바로 들
   });
   assert.equal(look(9).finalCi, null); assert.equal(look(9).steps[0].ci, 3); assert.equal(look(12).finalCi, 4); assert.equal(look(null).finalCi, null);
 });
+
+test("2.258.0 [경로] 🎉와 🏁가 한 댓글에 있어도 통과한 때와 끝난 때를 모두 읽는다", () => {
+  const at = (m) => new Date(Date.parse("2026-12-25T00:00:00Z") + m * 60_000).toISOString(), c = (m, text) => ({ user: OWNER, created_at: at(m), body: `<!-- orch:log -->\n${text}` });
+  const r = planTimeline({ issue: { repo: "o/r", number: 1, title: "[plan] x", created_at: at(0), closed_at: at(30), state: "closed", body: stateMarker({ v: 1, issue: 1, status: "done", finalPr: 9, passed: { 1: 9 }, stepInfo: { 1: { reviewer: "codex" } } }) },
+    comments: [c(1, "🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다"), c(8, "📝 Step 1 PR #9"), c(18, "🎉 전체 1개 스텝 통과 (#9, Codex 지적 없음 + CI 통과).\n\n🏁 PR #9을 main에 바로 반영했습니다. 완료!")] });
+  assert.equal(r.total, 18); assert.equal(r.steps[0].afterPr, 10);
+});

@@ -94,7 +94,7 @@ export function planTimeline({ issue, comments, planRunStart = null, prevDone = 
   const from = early && prevDone != null ? Math.min(Math.max(created, prevDone), start ?? Infinity) : created;
   // 자동 반영(🎉)과 확인 필요 반영(🟡) 둘 다 '전체 N개 스텝 통과'.
   const allPass = first(/^(?:🎉|🟡) 전체 \d+개 스텝 통과/) ?? first(/^🎉/);
-  const done = first(/^🏁/) ?? (issue.state === "closed" ? t(issue.closed_at) : null);
+  const done = first(/^🏁/m) ?? (issue.state === "closed" ? t(issue.closed_at) : null);
   const st = readPlanState(issue.body) ?? {};
   const steps = {};
   const step = (n) => (steps[n] ??= { dispatch: null, pr: null, pass: null, fixes: 0, blocks: 0, firstFail: null, prNum: null });

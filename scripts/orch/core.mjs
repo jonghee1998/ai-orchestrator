@@ -2256,13 +2256,20 @@ export function usedModelOf(prBody, comments = []) {
   return out.join(" → ");
 }
 
-/** landed(2.258.0): 한 단계 계획의 스텝 PR이 main에 바로 들어갈 때 그 PR 댓글로 쓰는 글 — "engine"(엔진이 지금 합침) · "person"(통과했지만 사람이 합침) · "hand"(판정 없이 사람이 합침). 최종 PR 표식은 넣지 않는다. */
+/**
+ * landed(2.258.0): 한 단계 계획의 스텝 PR이 main에 바로 들어간 뒤 그 PR 댓글로 쓰는 글. 최종 PR 표식은 넣지 않는다.
+ * by: 누가 합쳤나("engine"·"person"·모르면 null), known: 합쳐진 커밋이 검수와 CI를 통과한 것을 확인했나, provisional: Codex가 만들고 Codex가 검수한 임시 통과인가.
+ */
 export function finalReport({ n, plan, steps, risk, autoMerge, auto = false, landed = null }) {
   // 2.100.1: 자동 모드가 위험·auto_merge:false를 넘어 자동 반영할 때 "위험 낮음"이라 적지 않는다.
   const overridden = autoMerge && auto && (risk.level !== "low" || plan.auto_merge === false);
-  const verdict = landed === "hand" ? "⚪ **사람이 main에 직접 합친 PR입니다.** 검수와 CI를 통과했는지는 엔진이 확인하지 못했습니다."
-    : landed === "person" ? `${risk.level === "low" && plan.auto_merge !== false ? "🟢" : "🟠"} **사람이 main에 직접 합친 PR입니다.** 엔진 검수와 CI는 통과했습니다.${risk.level === "low" ? "" : " 확인이 필요한 변경이 있으니 아래 '주의할 점'을 봐 주세요."}`
-    : landed ? `${overridden ? `🟠 **${risk.level !== "low" ? "확인 필요 항목이 있지만" : "계획에서 자동 반영을 꺼 두었지만(`auto_merge: false`)"} 자동 모드` : "🟢 **위험 낮음"} → 검수와 CI를 통과해 main에 바로 반영합니다.** 아래 '확인 방법'으로 써볼 수 있습니다.`
+  const who = { engine: "엔진이 main에 합친 PR입니다.", person: "사람이 main에 직접 합친 PR입니다." }[landed?.by] ?? "이미 main에 합쳐진 PR입니다.";
+  const verdict = landed && !landed.known
+    ? `⚪ **${who}** ${landed.by === "engine" ? "그런데 합친 커밋에 지적이나 CI 실패가 남아 있거나 결과를 읽지 못해, 통과했는지 다시 확인하지 못했습니다." : "검수와 CI를 통과했는지는 엔진이 확인하지 못했습니다."}`
+    : landed && (landed.by !== "engine" || landed.provisional)
+    ? `${risk.level === "low" && plan.auto_merge !== false && !landed.provisional ? "🟢" : "🟠"} **${who}** 엔진 검수와 CI는 통과했습니다.${landed.provisional ? " 다만 Codex가 만들고 Codex가 검수한 임시 통과이고, Claude 재검수는 받지 않았습니다." : ""}${risk.level === "low" ? "" : " 확인이 필요한 변경이 있으니 아래 '주의할 점'을 봐 주세요."}`
+    : landed
+    ? `${overridden ? `🟠 **${risk.level !== "low" ? "확인 필요 항목이 있지만" : "계획에서 자동 반영을 꺼 두었지만(`auto_merge: false`)"} 자동 모드` : "🟢 **위험 낮음"} → 검수와 CI를 통과해 main에 바로 반영했습니다.** 아래 '확인 방법'으로 써볼 수 있습니다.`
     : overridden
     ? `🟠 **${risk.level !== "low" ? "확인 필요 항목이 있지만" : "계획에서 자동 반영을 꺼 두었지만(`auto_merge: false`)"} 자동 모드라 최종 CI 통과 시 main에 자동 반영됩니다.** 아래 '주의할 점'을 확인해 주세요.`
     : autoMerge
@@ -2296,7 +2303,7 @@ export function finalReport({ n, plan, steps, risk, autoMerge, auto = false, lan
     "| --- | --- | --- | --- | --- | --- |",
     ...checks,
     "",
-    ...(landed === "hand" ? [] : ["모든 스텝이 독립 검사와 CI(`npm test`)를 통과했습니다.", ""]),
+    ...(landed && (!landed.known || landed.provisional) ? [] : ["모든 스텝이 독립 검사와 CI(`npm test`)를 통과했습니다.", ""]),
     "### 주의할 점",
     cautions,
     "",
