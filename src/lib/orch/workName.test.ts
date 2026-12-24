@@ -3,11 +3,13 @@ import test from "node:test";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { activeAgents, agentMeta, type AgentItem } from "./agents";
+import { AGENT_ORDER, activeAgents, agentMeta, type AgentItem, type AgentRow } from "./agents";
 import { flowEntries, stageBoard } from "./lifecycle";
 import { parseAiJobs, parseRun, plannerRuns, type Idea } from "./model";
 import { parsePendingPlan } from "./plans";
-import { issueName, jobName, plainOf, workName } from "./workName";
+import { idleGroups } from "./readNotes";
+import { projectLabel } from "./registry";
+import { NAME_LINE_MAX, issueName, jobName, plainOf, workName } from "./workName";
 
 const REPO = "o/r";
 const GOAL = "PLANNER_JOBS의 slice를 고친다";
@@ -53,6 +55,8 @@ test("jobName: 한글이 한 글자라도 있으면 실행 이름, 없으면 활
   assert.equal(jobName("lab-fable design", "실험 설계 중"), "실험 설계 중");
   assert.equal(jobName("[plan] 가격 화면 고치기", "계획 감사 중"), "가격 화면 고치기");
   assert.equal(jobName("plan-next 가", "활동"), "plan-next 가");
+  assert.equal(jobName("한".repeat(NAME_LINE_MAX), "활동"), "한".repeat(NAME_LINE_MAX));
+  assert.equal(jobName("한".repeat(NAME_LINE_MAX + 1), "활동"), "활동", "한 줄에 안 들어가면 활동");
   for (const t of ["", "[plan]", "가격 화면…"]) assert.equal(jobName(t, "활동"), "활동", t);
 });
 
@@ -97,30 +101,56 @@ test("activeAgents: 레인 둘·Codex 구현·재검수·사용자 줄 항목도
   assert.deepEqual(items({ status: "finalizing", screenAskFp: "x" }), [want("user", 1, "사진 확인 대기")]);
 });
 
-test("activeAgents: 100자 한글 실행 이름은 잘리지 않고 name에 그대로", () => {
+test("activeAgents: 100자 한글 실행 이름은 자르지 않고 name은 활동, 온전한 글은 goal에", () => {
   const long = "한".repeat(100);
   const json = (file: string) => ({ workflow_runs: [{ id: 1, path: `.github/workflows/${file}`, display_title: long, html_url: "u", status: "in_progress" }] });
   const jobs = [...parseAiJobs(json("brief.yml")), ...plannerRuns(json("plan-review.yml")).map((p) => ({ ...p, agent: "opus" as const, activity: "계획 감사 중", engine: true as const }))];
   assert.equal(jobs.length, 2);
   const items = activeAgents([], {}, jobs.map((j) => ({ ...j, repo: REPO }))).flatMap((x) => x.items);
-  assert.deepEqual(items.map((i) => i.name), [long, long]);
+  assert.deepEqual(items.map((i) => i.goal), [long, long]);
+  assert.deepEqual(items.map((i) => i.name), items.map((i) => i.activity));
   // 200자까지만 읽는 상한은 남아 있다
   assert.equal(parseAiJobs({ workflow_runs: [{ path: "brief.yml", display_title: "한".repeat(300), status: "queued" }] })[0].title.length, 200);
   assert.equal(plannerRuns({ workflow_runs: [{ path: "plan-next.yml", display_title: "한".repeat(300), status: "in_progress" }] })[0].title.length, 200);
 });
 
-test("agentMeta: 프로젝트 · 번호 · Step · 활동 차례, 계획 밖 작업은 쓰이지 않은 실행 이름을 끝에", () => {
-  const it = (o: Partial<AgentItem>): AgentItem => ({ repo: "o/orch-second", number: 31, url: "u", goal: GOAL, name: PLAIN, step: 2, total: 3, activity: "검수 중", ...o });
-  assert.equal(agentMeta(it({})), "orch-second · #31 · Step 2/3 · 검수 중");
-  assert.equal(agentMeta(it({ step: null, activity: "반영 승인 대기" })), "orch-second · #31 · 반영 승인 대기");
-  const meta = (title: string) => {
-    const job = { repo: "o/orch-second", workflow: "plan-next.yml", title, url: "u", agent: "opus" as const, activity: "다음 계획 쓰는 중", startedAt: "", engine: true as const };
-    return agentMeta(activeAgents([], {}, [job]).flatMap((r) => r.items)[0]);
+test("agentMeta: '프로젝트 #번호 · 활동 단계' 한 줄, 사용자 차례에는 단계가 없고 계획 밖 작업은 번호가 없다", () => {
+  const it = (o: Partial<AgentItem>): AgentItem => ({ repo: "o/orch-second", number: 758, url: "u", goal: GOAL, name: PLAIN, step: 2, total: 3, activity: "검수 중", ...o });
+  assert.equal(agentMeta(it({}), "퀀트"), "퀀트 #758 · 검수 중 2/3");
+  assert.equal(agentMeta(it({ step: null }), "퀀트"), "퀀트 #758 · 검수 중");
+  for (const activity of ["사진 확인 대기", "반영 승인 대기", "멈춤 확인 필요"]) assert.equal(agentMeta(it({ activity }), "허브"), `허브 #758 · ${activity}`);
+  const job = (title: string) => {
+    const j = { repo: "o/orch-second", workflow: "plan-review.yml", title, url: "u", agent: "opus" as const, activity: "계획 감사 중", startedAt: "", engine: true as const };
+    const i = activeAgents([], {}, [j]).flatMap((r) => r.items)[0];
+    return [i.name, agentMeta(i, "허브"), i.goal];
   };
-  assert.equal(meta("plan-next"), "orch-second · Actions · 다음 계획 쓰는 중 · plan-next");
-  assert.equal(meta("[plan] 가격 화면 고치기"), "orch-second · Actions · 다음 계획 쓰는 중", "이름으로 쓴 실행 이름은 되풀이하지 않음");
-  assert.equal(meta("다음 계획 쓰는 중"), "orch-second · Actions · 다음 계획 쓰는 중");
-  assert.equal(meta(""), "orch-second · Actions · 다음 계획 쓰는 중");
+  assert.deepEqual(job("plan-review"), ["계획 감사 중", "허브 · Actions", "plan-review"]);
+  assert.deepEqual(job("[plan] 가격 화면 고치기"), ["가격 화면 고치기", "허브 · 계획 감사 중", "[plan] 가격 화면 고치기"]);
+  assert.deepEqual(job(""), ["계획 감사 중", "허브 · Actions", ""]);
+  const long = "[plan] " + "한".repeat(NAME_LINE_MAX + 1);
+  assert.deepEqual(job(long), ["계획 감사 중", "허브 · Actions", long], "한 줄에 안 들어가는 실행 이름은 눌렀을 때만(goal)");
+});
+
+test("projectLabel: 등록부의 모든 프로젝트에 겹치지 않는 짧은 이름이 있고, 없는 저장소는 저장소 이름", () => {
+  const reg = JSON.parse(fs.readFileSync("docs/projects.json", "utf8")) as { projects: { repo: string; label?: string }[] };
+  const labels = reg.projects.map((p) => p.label ?? "");
+  for (const [i, l] of labels.entries()) {
+    assert.ok(l.trim() === l && l.length >= 1 && [...l].length <= 6, `${reg.projects[i].repo} label '${l}'`);
+    assert.equal(projectLabel(reg.projects[i].repo), l);
+  }
+  assert.equal(new Set(labels).size, labels.length);
+  assert.equal(projectLabel("example/orch-second"), "orch-second");
+});
+
+test("idleGroups: 쉬는 AI·모르는 AI·꺼진 AI를 글마다 한 줄로 모으고, 일하는 AI와 할 일 없는 사용자는 뺀다", () => {
+  const rows = (busy: string[], off: string[] = []): AgentRow[] => AGENT_ORDER.map((agent) => ({ agent, off: off.includes(agent), items: busy.includes(agent) ? [{} as AgentItem] : [] }));
+  const ok = [{ repo: "o/a" }];
+  assert.deepEqual(idleGroups(rows(["opus", "user"]), ok), [{ text: "쉬는 중", agents: ["sonnet", "fable", "codex"] }]);
+  assert.deepEqual(idleGroups(rows([], ["fable"]), ok), [{ text: "쉬는 중", agents: ["sonnet", "opus", "codex"] }, { text: "OFF", agents: ["fable"] }]);
+  assert.deepEqual(idleGroups(rows(["opus"], ["opus"]), ok).at(-1), { text: "OFF", agents: ["opus"] }, "꺼진 AI는 맡은 일이 있어도 OFF");
+  assert.deepEqual(idleGroups(rows([]), [{ repo: "o/a", runsError: "HTTP 500" }]), [{ text: "확인 불가", agents: [...AGENT_ORDER] }], "못 읽었으면 쉬는 중이라 하지 않고 사용자도 보인다");
+  assert.deepEqual(idleGroups(rows(["sonnet"]), [{ repo: "o/a", aiJobsError: "잘림" }]), [{ text: "확인 불가", agents: ["opus", "fable", "codex"] }]);
+  assert.deepEqual(idleGroups(rows([...AGENT_ORDER]), ok), []);
 });
 
 test("lifecycle: stageBoard title·flowEntries goal은 run.name·plan.name, 아이디어는 제목", () => {
@@ -136,9 +166,9 @@ test("가짜 데이터: #31·#33은 plain, #11·#12·#13은 Issue 제목이 작�
   const names = (repo: string) => Object.fromEntries((get("GET", new URL(`https://api.github.com/repos/${repo}/issues?state=open&per_page=100`)).body as any[]).map((i) => [i.number, parseRun(repo, i)!.name]));
   assert.deepEqual(names(fx.REPO), { 11: "상황판 시험 작업", 12: "승인 대기 시험 작업", 13: "승인 기다리는 시험 계획" });
   assert.deepEqual(names(fx.REPO2), {
-    31: "둘째저장소 구현 작업 이름이 두 줄이 넘게 길어도 폰에서 잘리지 않고 끝까지 보이게 고쳐서 무슨 일인지 바로 알 수 있어요",
+    31: "의견 보내기 멈춤 고치기",
     32: "둘째저장소 검수 작업",
-    33: "둘째저장소 승인 작업은 확인만 하면 바로 반영돼요. 설명이 길어도 끝까지 보여요",
+    33: "구조 탭 설명 글 고치기",
   });
 });
 
@@ -153,10 +183,19 @@ test("OrchPanels 원문: 작업 이름은 WorkName 안에서만 그리고 자르
   // 쓰는 자리 다섯: 지금 일하는 AI · 결정 필요 · 승인 대기 계획 · 프로젝트 작업 카드 · 단계 묶음 항목
   const uses = [...src.matchAll(/<WorkName\b([^>]*)>([^<]*)<\/WorkName>/g)];
   assert.deepEqual(uses.map((m) => m[2]).sort(), ["#{number} {item.title}", "{it.name}", "{item.title}", "{p.name}", "{r.name}"]);
-  for (const m of uses) assert.doesNotMatch(m[1], CUT, m[0]);
+  // '지금 일하는 AI'만 한 줄이고, 누르면 온전히 펴진다
+  for (const m of uses) {
+    if (m[2] === "{it.name}") assert.match(m[1], /"truncate .*group-open:whitespace-normal"/, m[0]);
+    else assert.doesNotMatch(m[1], CUT, m[0]);
+  }
   // WorkName 밖에서는 '목표' 줄을 보일지 비교할 때만 쓴다
   const rest = src.replace(/<WorkName\b[^>]*>[^<]*<\/WorkName>/g, "").replace(/\b(r|p)\.goal !== \1\.name\b/g, "");
   assert.doesNotMatch(rest, /\b(r|p|it)\.name\b|\bitem\.title\b/);
   assert.equal(src.match(/\{(r|p)\.goal !== \1\.name && <p className="[^"]*break-words text-xs text-text-muted">목표 · \{\1\.goal\}<\/p>\}/g)?.length, 2, "PlanCard·RunDetails의 목표 줄");
-  assert.equal(src.match(/\{(r|p|it)\.goal\}/g)?.length, 2, "goal은 목표 줄에서만 그린다");
+  assert.equal(src.match(/\{(r|p)\.goal\}/g)?.length, 2, "goal은 목표 줄에서만 그린다");
+  // '지금 일하는 AI'의 긴 설명은 접힌 곳(</summary> 뒤)에만 있다
+  const work = /\nfunction AgentWork\([\s\S]*?\n\}\n/.exec(src)?.[0] ?? "";
+  assert.equal(src.split("{it.goal}").length - 1, 1);
+  assert.ok(work.indexOf("</summary>") > 0 && work.indexOf("{it.goal}") > work.indexOf("</summary>"));
+  assert.equal(work.slice(0, work.indexOf("</summary>")).match(/<(WorkName|span)\b/g)?.length, 2, "보이는 줄은 이름과 작은 글 둘뿐");
 });

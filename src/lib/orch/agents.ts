@@ -1,5 +1,5 @@
 import type { AiJob, OrchRun, RunLimits, Switches, WorkMark } from "./model";
-import { issueName, jobName } from "./workName";
+import { jobName } from "./workName";
 
 // Which AI is working on what right now. Pure: no I/O.
 // The engine does not store "the model in use", so it is recomputed here with a copy of
@@ -168,8 +168,8 @@ export function activeAgents(runs: OrchRun[], switchesByRepo: Record<string, Swi
   return rows;
 }
 
-/** 작업 이름 아래 작은 줄: '프로젝트 · #번호 · Step 2/3 · 검수 중'. 계획 밖 작업은 이름으로 쓰이지 않은 실행 이름을 끝에 붙인다. */
-export function agentMeta(it: AgentItem): string {
-  const unusedTitle = it.label && issueName(it.goal) !== it.name ? it.goal.trim() : "";
-  return [it.repo.split("/")[1] ?? it.repo, it.label ?? `#${it.number}`, it.step ? `Step ${it.step}/${it.total}` : "", it.activity, unusedTitle].filter(Boolean).join(" · ");
+/** 작업 이름 아래 작은 줄 하나: '퀀트 #758 · 검수 중 2/3'. 단계는 AI가 일하는 중일 때만 붙인다(사용자 차례에는 없음). 계획 밖 작업은 '허브 · 계획 감사 중', 활동이 이름으로 쓰였으면 '허브 · Actions'. */
+export function agentMeta(it: AgentItem, project: string): string {
+  if (it.label) return `${project} · ${it.name === it.activity ? it.label : it.activity}`;
+  return `${project} #${it.number} · ${it.activity}${it.step && /중$/.test(it.activity) ? ` ${it.step}/${it.total}` : ""}`;
 }

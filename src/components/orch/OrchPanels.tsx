@@ -10,8 +10,9 @@ import { refreshSucceeded, usageRefreshMessage, usageRefreshingNote } from "@/li
 import Link from "next/link";
 import { AlertIcon, ArrowRightIcon, CheckIcon, ChevronIcon, EditIcon, KeyIcon, PauseIcon, RefreshIcon, StateIcon, StopIcon, type StateKind } from "@/components/icons";
 import { FLAG_KEYS, heldLaneText, nowStepsLabel, approveMessage, deployLabel, latestUsage, mergedSwitches, type SwitchKey, phaseStatus, planReviewBadge, roadmapCount, type OrchRun, type PendingPlan, type PlanBadgeTone, type RepoView, type RoadmapItem, type RoadmapStatus, type RunStep, type UsageWindow, type ClaudeLiveView, withClaudeLive, expireClaude, type CodexLiveView, withCodexLive } from "@/lib/orch/model";
-import { activeAgents, agentMeta, type AgentId } from "@/lib/orch/agents";
-import { agentsReadLines, columnUnknown, decisionRuns,phaseHeadText, phaseUpcomingText, remainingHeadText, decisionsCountText, decisionsEmptyText, idleText, retroEmptyText, runsReadLines, usageEmptyText, usageReadLines } from "@/lib/orch/readNotes";
+import { activeAgents, agentMeta, type AgentId, type AgentItem } from "@/lib/orch/agents";
+import { projectLabel } from "@/lib/orch/registry";
+import { agentsReadLines, columnUnknown, decisionRuns,phaseHeadText, phaseUpcomingText, remainingHeadText, decisionsCountText, decisionsEmptyText, idleGroups, retroEmptyText, runsReadLines, usageEmptyText, usageReadLines } from "@/lib/orch/readNotes";
 import { WRITE_UNCONFIGURED_TEXT, alignResultMessage, alignSwitches, differsText, switchHintLines, switchResultMessage, SWITCH_LABEL, type SwitchAllResponse, type SwitchMessage } from "@/lib/orch/switchUi";
 import { readCollapsed, toggleCollapsed, writeCollapsed } from "@/lib/orch/collapse";
 import { mergeOrchRepos } from "@/lib/orch/mergeRepos";
@@ -61,7 +62,7 @@ function StateNote({ kind }: { kind: string }) {
   return <p className="text-sm text-text-muted" data-testid="orch-state">{text[kind] ?? text.error}</p>;
 }
 
-/** 작업 이름(계획의 쉬운 설명 → Issue 제목 → 목표, workName.ts). 여러 줄로 끝까지 보인다 — 자르는 클래스를 쓰지 않는다(workName.test.ts). */
+/** 작업 이름(계획의 쉬운 설명 → Issue 제목 → 목표, workName.ts). 여러 줄로 끝까지 보인다 — 자르는 클래스를 쓰지 않는다. '지금 일하는 AI'만 한 줄이고 누르면 다 보인다(workName.test.ts). */
 function WorkName({ className = "", children }: { className?: string; children: React.ReactNode }) {
   return <span data-testid="orch-work-name" className={`min-w-0 break-words ${className}`}>{children}</span>;
 }
@@ -495,37 +496,51 @@ function ProjectCard({ v, open, onToggle }: { v: RepoView; open: boolean; onTogg
 }
 
 /** 프로젝트 탭: 프로젝트마다 남은 할 일 · 3칸(계획·개발·통합) · 인프라/확장 한 줄 · 단계 줄 3개 · 추가 검토(아이디어) 줄 (모두 접고 펼 수 있음). */
-const AGENT_NAME: Record<AgentId, string> = { sonnet: "Sonnet", opus: "Opus", fable: "Fable", codex: "Codex", user: "사용자" };
+const AGENT_NAME: Record<AgentId, string> = { sonnet: "Sonnet", opus: "Opus", fable: "Fable", codex: "Codex", user: "나" };
 
-/** AI 팀 탭 맨 위: 지금 어떤 AI가 어떤 일을 맡고 있는지 (엔진과 같은 규칙으로 화면에서 계산). 작업 제목·상태만 보인다. */
+/** '지금 일하는 AI'의 작업 하나: 이름 한 줄 + 작은 글 한 줄(시안 2번, 사용자 12-24). 자세한 설명과 원문 링크는 눌렀을 때만 보인다. */
+function AgentWork({ it, warn }: { it: AgentItem; warn: boolean }) {
+  return (
+    <details className="group" data-testid="orch-agent-work">
+      <summary className="flex cursor-pointer flex-col pt-[9px]">
+        <WorkName className="truncate text-sm font-normal text-text group-open:whitespace-normal">{it.name}</WorkName>
+        <span className={`truncate pt-0.5 text-xs tabular-nums ${warn ? "text-warn" : "text-text-muted"}`}>{agentMeta(it, projectLabel(it.repo))}</span>
+      </summary>
+      <p className="break-words pt-1.5 text-xs text-text-muted">{it.goal}</p>
+      <a href={it.url} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center text-xs font-semibold text-accent">{it.label ? "실행 기록 열기" : `#${it.number} 열기`}</a>
+    </details>
+  );
+}
+
+/** AI 팀 탭 맨 위: 지금 어떤 AI가 어떤 일을 맡고 있는지 (엔진과 같은 규칙으로 화면에서 계산). 일하는 AI만 묶음으로, 쉬는 AI는 한 줄로 모은다. */
 function ActiveAgentsCard({ repos }: { repos: RepoView[] }) {
   const rows = activeAgents(repos.flatMap((v) => v.runs), Object.fromEntries(repos.map((v) => [v.repo, v.switches])),
     repos.flatMap((v) => (v.aiJobs ?? []).map((j) => ({ ...j, repo: v.repo }))));
+  const idle = idleGroups(rows, repos);
   return (
     <Card>
       <h2 className={CARD_TITLE}>지금 일하는 AI</h2>
       {agentsReadLines(repos).map((t) => <p key={t} className="mt-1 text-xs text-danger">{t}</p>)}
       <ul className="mt-2 text-sm" data-testid="orch-agents">
-        {rows.map((row) => (
+        {rows.filter((row) => !row.off && row.items.length > 0).map((row) => (
           <li key={row.agent} className={`${ROW} first:border-t-0`} data-testid={`orch-agent-${row.agent}`}>
-            <div className="flex items-baseline justify-between gap-3">
-              <span className="shrink-0 font-semibold">{AGENT_NAME[row.agent]}</span>
-              {row.off ? <span className="text-text-muted">OFF</span>
-                : !row.items.length && <span className="text-text-muted">{idleText(row.agent, repos)}</span>}
+            <div className="flex items-baseline justify-between gap-3 font-semibold">
+              <span className="shrink-0">{AGENT_NAME[row.agent]}</span>{" "}
+              <span className="shrink-0 font-normal tabular-nums text-text-muted">{row.items.length}개</span>
             </div>
-            {row.agent === "fable" && <p className="text-xs text-text-muted">실험실 설계·판정 · 깊은 분석(계획이 지정할 때)</p>}
-            {!row.off && row.items.length > 0 && (
-              <div className="space-y-1">
-                {row.items.map((it) => (
-                  <a key={`${it.repo}#${it.number}#${it.url}#${it.step}`} href={it.url} target="_blank" rel="noreferrer" className="block min-h-11 py-2">
-                    <WorkName className="block text-sm font-medium text-text">{it.name}</WorkName>
-                    <span className={`mt-[3px] block break-words text-xs tabular-nums ${row.agent === "user" ? "text-warn" : "text-text-muted"}`}>{agentMeta(it)}</span>
-                  </a>
-                ))}
-              </div>
-            )}
+            {row.items.map((it) => <AgentWork key={`${it.repo}#${it.number}#${it.url}#${it.step}`} it={it} warn={row.agent === "user"} />)}
           </li>
         ))}
+        {idle.length > 0 && (
+          <li className={`${ROW} space-y-1 text-text-muted first:border-t-0`} data-testid="orch-agents-idle">
+            {idle.map((g) => (
+              <p key={g.text} className="flex items-baseline justify-between gap-3">
+                <span className="shrink-0">{g.text}</span>{" "}
+                <span className="min-w-0 text-right">{g.agents.map((a) => AGENT_NAME[a]).join(" · ")}</span>
+              </p>
+            ))}
+          </li>
+        )}
       </ul>
     </Card>
   );

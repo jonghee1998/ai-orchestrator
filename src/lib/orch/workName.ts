@@ -24,8 +24,11 @@ export function workName({ plain, title, goal }: { plain?: unknown; title?: unkn
   return plainOf(plain) ?? issueName(title) ?? goal;
 }
 
-/** 계획 밖 AI 작업의 이름: 실행 이름에 한글이 있으면 실행 이름, 없으면('plan-next' 등) 활동. */
+/** 폰에서 한 줄에 들어가는 이름 길이(360px 폭, 14px 한글 기준). */
+export const NAME_LINE_MAX = 22;
+
+/** 계획 밖 AI 작업의 이름: 한 줄에 들어가는 한글 실행 이름이면 실행 이름, 아니면('plan-next'·긴 제목) 활동. 실행 이름은 눌렀을 때 보인다. */
 export function jobName(title: string, activity: string): string {
   const s = issueName(title);
-  return s && /\p{Script=Hangul}/u.test(s) ? s : activity;
+  return s && [...s].length <= NAME_LINE_MAX && /\p{Script=Hangul}/u.test(s) ? s : activity;
 }

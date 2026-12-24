@@ -81,7 +81,7 @@ test("readNotes: 오류가 없으면 기존 화면 문구 그대로", () => {
 });
 
 test("readNotes: 소스 — OrchPanels가 함수를 쓴다", () => {
-  for (const f of ["agentsReadLines(", "idleText(", "runsReadLines(", "decisionsEmptyText(", "decisionsCountText(", "usageReadLines(", "usageEmptyText(", "retroEmptyText(", "heldLaneText(", "decisionRuns("])
+  for (const f of ["agentsReadLines(", "idleGroups(", "runsReadLines(", "decisionsEmptyText(", "decisionsCountText(", "usageReadLines(", "usageEmptyText(", "retroEmptyText(", "heldLaneText(", "decisionRuns("])
     assert.ok(panels.includes(f), f);
   for (const t of ["모든 작업이 자동으로 진행 중입니다", "아직 회고가 없습니다", "아직 사용량 기록이 없습니다"]) assert.ok(!panels.includes(t), t);
   assert.match(panels, /key=\{`[^`]*\$\{it\.step\}[^`]*`\}/);
