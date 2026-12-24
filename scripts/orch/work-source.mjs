@@ -153,6 +153,15 @@ export const nextStep = (item, phase) => ({ ...item, title: `로드맵 ${phase.i
 export const openFound = (found) => (found ?? []).filter((i) => i.state === "open" && !isNextStep(i));
 export const openNext = (found) => (found ?? []).filter((i) => i.state === "open" && isNextStep(i));
 
+/**
+ * 끝난 계획에 적는 다음 후보(2.248.0, 사용자 12-24 "내가 매번 아이디어함을 볼거같징낳은데"): 로드맵의 다음 할 일 먼저, 찾은 일은 오래된 것부터, 둘까지. 없으면 빈 글.
+ * 시작하지 않는다 — PM이 끝났다고 알릴 때 함께 말하고, 사용자가 고르면 계획을 쓴다. 로드맵 일을 이어 하는 프로젝트(auto가 on)와 모를 때는 로드맵 일을 뺀다(엔진이 스스로 이어 함).
+ */
+export function nextUpText(found, auto) {
+  const pick = [auto === "hold" ? openNext(found) : [], openFound(found)].flatMap((l) => l.sort((a, b) => a.number - b.number)).slice(0, 2);
+  return pick.length ? ["**다음에 할 만한 일** (저절로 시작하지 않습니다. 골라 주시면 시작합니다)", ...pick.map((i) => `- #${i.number} ${C.oneLine(String(i.title).replace(/^\[idea\]\s*/i, ""), 100)}`)].join("\n") : "";
+}
+
 const FOUND_KEYS = [["why", "왜"], ["how", "무엇을 어떻게"]];
 /** 계획을 쓰는 AI가 적은 .orch/FOUND.json([{title, why, how}]) → 쓸 수 있는 것만. */
 export function parseFound(text) {

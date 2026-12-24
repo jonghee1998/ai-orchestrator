@@ -195,6 +195,18 @@ test("2.246.0 readNextStep [빈 값·형식·겹침]: 단계는 로드맵의 번
   for (const [item, old, same] of [[one, one, true], [one, plain, true], [plain, one, true], [plain, long, true], [two, one, false]]) assert.equal((await file(item, old)) === 30, same, `${item.title} / ${old.title}`);
 });
 
+test("2.248.0 nextUpText [없음·경계]: 끝난 계획에 적는 다음 후보는 로드맵 일 먼저, 열린 것만 둘까지. 로드맵을 이어 하는 프로젝트(on)와 모를 때는 찾은 일만, 없으면 빈 글", () => {
+  const idea = (number, title, o = {}) => ({ number, title: `[idea] ${title}`, state: "open", body: "", ...o }), step = idea(9, "로드맵 2단계: 다음 일", { body: W.foundBody({ step: "2" }) });
+  const picks = (list) => W.nextUpText(list, "hold").split("\n").filter((l) => l.startsWith("- "));
+  for (const none of [null, [], [idea(1, "가", { state: "closed" })], [{ ...step, state: "closed" }]]) assert.equal(W.nextUpText(none, "hold"), "");
+  assert.deepEqual(picks([idea(5, "나"), idea(3, "가"), step, idea(4, "다")]), ["- #9 로드맵 2단계: 다음 일", "- #3 가"]);
+  assert.deepEqual(picks([idea(5, "나"), idea(3, "가"), idea(1, "닫음", { state: "closed" })]), ["- #3 가", "- #5 나"]);
+  assert.ok(picks([idea(1, "가".repeat(300))])[0].length < 110);
+  assert.deepEqual(picks([step]), ["- #9 로드맵 2단계: 다음 일"]);
+  for (const auto of ["on", null]) { assert.equal(W.nextUpText([step], auto), ""); assert.doesNotMatch(W.nextUpText([step, idea(3, "가")], auto), /로드맵/); }
+  assert.match(W.nextUpText([step], "hold"), /^\*\*다음에 할 만한 일\*\* \(저절로 시작하지 않습니다/);
+});
+
 test("감사: 자동 계획만 in_roadmap을 묻고(Codex 답 양식 포함), 답은 기록에 남고, false면 판정과 상관없이 시작 단계로 가 목록으로 옮겨진다", () => {
   const plan = C.parsePlan(planText()).plan, ask = (roadmap) => reviewPrompt({ plan, round: 1, previous: null, reviewer: "claude", roadmap });
   assert.match(ask({ phases: PHASES, phase: "4" }), /단계 4 "실험실"[\s\S]*단계 '4'의 일이라고 적었다[\s\S]*"in_roadmap":true\|false/);
