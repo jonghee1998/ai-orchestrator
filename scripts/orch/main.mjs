@@ -25,6 +25,7 @@ import { checkOwnToken } from "./token-check.mjs";
 import { checkSetup, ENGINE_LABELS, HUB } from "./setup-check.mjs";
 import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
 import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
+import { ASK_LABEL, askRefusal, nextAsk, askOn, refuseAsk } from "./ask.mjs";
 import { startPlan, selfWritten, readAuto, closeHeld, asPicked, readFound, nextUpText } from "./work-source.mjs";   // 2.245.0 저절로 시작해도 되는 일인지 한 곳
 import { nearlyDone, prewritten, baseLost } from "./prewrite.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
@@ -2565,13 +2566,23 @@ async function planRuns(issue, comments) {
   return out;
 }
 
+/** 2.250.0: 부탁 라벨이 붙음 → 계획 쓰기를 부른다. 받을 수 없는 것은 이유를 적고 라벨을 뗀다(PR 라벨은 이 이벤트로 오지 않아 순찰 G14가 nextAsk로 돌려보낸다). */
+async function takeAsk(n) {
+  const issue = await gh().get(`/issues/${n}`);
+  if (!C.hasLabel(issue, ASK_LABEL)) return log(`#${n}: 부탁 라벨이 그새 떼어짐`);
+  const bad = askRefusal(issue, askOn(env));
+  if (bad) return refuseAsk(gh(), issue, ...bad);
+  if (issue.state !== "open") await gh().patch(`/issues/${n}`, { state: "open" });   // 계획으로 옮기며 닫은 부탁에 라벨을 다시 붙인 것 = 다시 부탁
+  return dispatchNextPlan(`부탁 #${n}`, { asked: true });
+}
+
 /**
  * Auto mode: ask plan-next for the next plan (it re-checks everything itself, so extra calls are harmless).
  * 2.106.0: 이미 줄 선 plan-next가 있으면 부르지 않고, 순찰(ifIdle)은 도는 중인 것이 있어도 부르지 않는다(reconcile.planNextBusy).
  * 목록을 못 읽으면 전처럼 부른다(놓치는 것보다 한 번 더가 낫다).
  */
-async function dispatchNextPlan(why, { ifIdle = false } = {}) {
-  if (!SW().auto) return;
+async function dispatchNextPlan(why, { ifIdle = false, asked = false } = {}) {
+  if (!SW().auto && !asked) return;   // 2.250.0: 시킨 일의 계획은 자동 모드가 꺼져 있어도 쓴다(시작은 지금처럼 승인)
   const runs = await ro().get("/actions/workflows/plan-next.yml/runs?per_page=10")
     .then((r) => r?.workflow_runs ?? [])
     .catch((e) => (log(`plan-next runs read failed: ${e.message}`), null));
@@ -2715,7 +2726,8 @@ async function watchdog() {
   const waitingNow = active ? (await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.wait)}&state=open&per_page=50`).catch(() => [])).filter((i) => !i.pull_request) : [];
   const mockupWaiting = waitingNow.filter((i) => C.isMockupIssue(i)).length;
   const codeWaiting = waitingNow.length - mockupWaiting;   // 2.191.1: 경로가 안 겹치면 같이 시작할 수 있는 대기 계획
-  for (const a of R.reconcileRepo({ auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0, goLeft: goLeft.length, cutLeft: cutLeft.length, watchOutside: true, mockupWaiting, codeWaiting })) {
+  const askLeft = (await nextAsk(gh(), { on: askOn(env) }).catch((e) => (log(`부탁 읽기 실패: ${e.message}`), null)))?.issue;
+  for (const a of R.reconcileRepo({ askLeft: !!askLeft, auto: SW().auto, active, pmPrs, hasToken: !!env.BOT_PAT, hub: REPO === HUB && !SW().paused, gated: !!C.gateReason(SW()), alertOpen: alerts.length > 0, goLeft: goLeft.length, cutLeft: cutLeft.length, watchOutside: true, mockupWaiting, codeWaiting })) {
     log(`patrol ${a.rule}: ${a.act}`);
     if (a.act === "startWaiting") await startWaiting(null).catch((e) => log(`startWaiting failed: ${e.message}`));
     // G2: G1이 계획을 시작했으면 그 계획이 열린 [plan]이므로 plan-next를 부르지 않는다.
@@ -2739,6 +2751,8 @@ async function watchdog() {
     if (a.act === "missedGo") await startMissedGo(goLeft).catch((e) => log(`missed go check failed: ${e.message}`));
     // G13 (2.226.0): 시작하다 끊긴 계획(orch:starting이 남음)을 잇는다.
     if (a.act === "cutStarts") await settleCutStarts(cutLeft).catch((e) => log(`cut start check failed: ${e.message}`));
+    // G14 (2.250.0): 라벨 이벤트를 놓쳤거나 쉬었다 다시 쓸 부탁.
+    if (a.act === "askPlan") await dispatchNextPlan(`순찰, 부탁 #${askLeft.number}`, { ifIdle: true, asked: true });
     // G11 (2.141.0): 엔진 밖에서 들어온 PR 알림 + 열린 것은 orch:pm으로 엔진 규칙에.
     if (a.act === "outsideWork") await checkOutsideWork().catch((e) => log(`outside work check failed: ${e.message}`));
   }
@@ -2996,6 +3010,7 @@ async function onEvent() {
   log(`event ${name}/${ev.action ?? "-"}`);
 
   if (name === "issues") {
+    if (ev.action === "labeled" && ev.label?.name === ASK_LABEL) return takeAsk(ev.issue.number);
     const run = await loadRun(ev.issue.number);
     if (!run) return;
     if (ev.action === "labeled" && ev.label?.name === C.LABELS.go) return start(run, ev.sender?.login);

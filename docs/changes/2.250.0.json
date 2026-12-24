@@ -1,0 +1,13 @@
+{
+  "version": "2.250.0",
+  "date": "2026-12-25",
+  "engine": true,
+  "title": "시키신 일은 부탁만 넘기면 엔진이 계획을 씁니다",
+  "items": [
+    "계기: 12-24에 끝난 일 6개를 재니 일 하나 값의 3분의 2를 일을 맡은 대화가 썼습니다. 대화가 코드를 읽고 계획을 쓰는 동안 긴 대화 전체를 매번 다시 읽었기 때문입니다.",
+    "이제 부탁 Issue에 orch:ask 라벨만 붙이면 엔진이 그 일만 보고 계획을 씁니다. 아이디어함에서 고르신 일도 라벨 하나면 됩니다. 감사와 검수는 그대로입니다. 저장소 변수 ORCH_ASK=off로 끌 수 있습니다.",
+    "재발 방지: 남이 쓴 글, 같은 부탁의 계획이 둘 생기는 것, 실패를 끝없이 되풀이하는 것을 테스트로 막습니다."
+  ],
+  "dev": "scripts/orch/ask.mjs 한 곳(고르기·지시·결과). plan-next prepareAsk·publishAsk, main 라벨 이벤트, reconcile G14. 테스트: ask.test.mjs, reconcile.test G14.",
+  "docs": ["docs/ORCH_MANUAL.md"]
+}

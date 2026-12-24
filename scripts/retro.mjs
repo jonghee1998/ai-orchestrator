@@ -793,7 +793,7 @@ async function ensureLabel(gh) {
 /** [idea] 본문: 개선안 + 바로 계획으로 옮길 수 있는 계획 초안(2.27.0). */
 export function ideaBody(p, issueUrl) {
   const draft = p.steps?.length ? [
-    "", "### 계획 초안 (회고가 씀 — 하기로 하면 PM이 이대로 계획 Issue를 씀)",
+    "", "### 계획 초안 (회고가 씀 — 하기로 하면 이 Issue에 orch:ask 라벨 → 엔진이 참고해 계획을 씀)",
     p.goal ? `- 목표: ${p.goal}` : "",
     ...p.steps.map((x, i) => `${i + 1}. ${x}`),
     p.files?.length ? `- 바꿀 곳: ${p.files.map((f) => `\`${f.replace(/`/g, "")}\``).join(", ")}` : "",

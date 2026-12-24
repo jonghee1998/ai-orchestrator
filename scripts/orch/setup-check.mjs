@@ -31,6 +31,7 @@ export const ENGINE_LABELS = {
   // 2.183.0 [버그]: 화면 확인 라벨. 엔진은 orch:screen-review만 붙이고 orch:screen-ok는 사용자만 붙여서, 허브·티칭·대시보드에 라벨이 아예 없었다
   // (사용자가 붙일 수 없음, 허브 #803). screen-gate.mjs SCREEN_OK·SCREEN_REVIEW와 같은 이름 — setup-check.test가 대조.
   "orch:screen-ok": "0e8a16", "orch:screen-review": "c5def5",
+  "orch:ask": "d4c5f9",   // 2.250.0: 붙이면 엔진이 그 Issue의 계획을 쓴다(ask.mjs ASK_LABEL)
 };
 
 /** env의 "yes"/"no" → true/false, 그 밖(예전 호출 파일이라 비어 있음) → null(모름). */

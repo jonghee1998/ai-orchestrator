@@ -19,6 +19,7 @@ import { reviseNote } from "./reconcile.mjs";
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { planBase, baseNote } from "./prewrite.mjs";
 import { selfWritten, readPhases, roadmapCheck, startPlan } from "./work-source.mjs";
+import { askedBy } from "./ask.mjs";
 
 export const MAX_ROUNDS = 3;
 
@@ -138,7 +139,7 @@ const changedText = (c) => `## 지난 감사 뒤 바뀐 곳 (엔진이 글자로
 export const reviewSchema = (own) => own ? { ...REVIEW_SCHEMA, required: [...REVIEW_SCHEMA.required, "in_roadmap"], properties: { ...REVIEW_SCHEMA.properties, in_roadmap: { type: "boolean" } } } : REVIEW_SCHEMA;
 
 /** @param roadmap 자동 모드가 쓴 계획이면 {phases, phase}(work-source), 시킨 계획이면 null */
-export function reviewPrompt({ plan, round, previous, reviewer, base = null, roadmap = null }) {
+export function reviewPrompt({ plan, round, previous, reviewer, base = null, roadmap = null, asked = false }) {
   const again = auditedBefore(previous), changed = again ? changedParts(plan, previous.parts) : null;
   return [
     "너는 이 저장소의 계획 감사자다. PM(Claude)이 쓴 오케스트레이터 계획을, 구현에 들어가기 전에 감사한다. 저장소 코드는 바꾸지 않는다 (결과 파일 외에는 아무것도 쓰지 않는다).",
@@ -152,6 +153,7 @@ export function reviewPrompt({ plan, round, previous, reviewer, base = null, roa
     baseNote(base),
     "## 감사 기준",
     ...C.PLAN_AUDIT_CRITERIA,   // 2.91.0: 계획 쓰기·고치기와 같은 목록(core.mjs)
+    asked ? "- 시킨 일의 계획은 스텝 하나가 기본이다(스텝마다 새 AI가 처음부터 다시 읽는다). 데이터·화면·문서가 한 스텝에 같이 있는 것만으로는 지적하지 않는다. 한 번에 끝내기 어려울 만큼 크거나 관련 없는 일이 섞였을 때만 지적한다." : "",
     "- 취향·문체만으로 REVISE 하지 않는다. high/medium 지적이 하나라도 있으면 REVISE, 아니면 OK.",
     roadmap ? roadmapCheck(roadmap.phases, roadmap.phase) : "",
     reviewer === "claude" ? bashRule(PLAN_BASH) : "",   // 2.210.0: Codex는 권한 방식이 달라 받지 않는다
@@ -240,8 +242,9 @@ async function prepare() {
   const own = selfWritten(issue), phases = own ? await readPhases(gh, base?.ref ?? "main") : null;
   if (own && !phases) throw new Error(`#${n}: docs/roadmap.json을 읽지 못해 로드맵 일인지 감사할 수 없음 — 순찰이 다시 부름`);
   const roadmap = own ? { phases, phase: C.boardFields(issue.body).phase } : null;
-  const prompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: d.reviewer, base, roadmap });
-  const claudePrompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: "claude", base, roadmap });
+  const asked = !!askedBy(issue);   // 2.250.0
+  const prompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: d.reviewer, base, roadmap, asked });
+  const claudePrompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: "claude", base, roadmap, asked });
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-review-prompt.md"), prompt);
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-review-schema.json"), JSON.stringify(reviewSchema(own)));
   for (const [k, v] of Object.entries({ skip: "false", round: d.round, reviewer: d.reviewer, hash: d.hash, prompt: claudePrompt })) setOutput(k, v);

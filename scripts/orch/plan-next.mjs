@@ -6,7 +6,8 @@
 // code it touches → Claude (Opus) picks the next piece of work and writes the plan, using the fact sheet.
 // 2.245.0 (work-source.mjs): only work of a phase still open in docs/roadmap.json becomes a plan. With no open phase the run only looks for
 // work and lists it in the idea box ([idea] Issues, label orch:found) — it never writes a plan. Whatever else the AI finds goes to the same list.
-// Guards: auto mode only; nothing open ([plan] Issue or orch:run, except one run on its last check — prewrite.mjs); a blocked run holds planning only while Codex PM may
+// 2.250.0 (ask.mjs): an Issue with the orch:ask label comes first and skips every guard below except pause/weekly lock — one ordered job, also with auto mode off.
+// Guards (automatic plans): auto mode only; nothing open ([plan] Issue or orch:run, except one run on its last check — prewrite.mjs); a blocked run holds planning only while Codex PM may
 // still resume it (C.PARK_AFTER_MIN) — after that it waits for a person and the next plan avoids its area; a daily cap;
 // after "nothing to do" it does not run again until main changes — and, unless a place to pick work from changed too, for MINOR_REST_H hours.
 import crypto from "node:crypto";
@@ -27,6 +28,7 @@ import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { PLAN_MARK, nearlyDone, lookAt, baseNote, baseLost, withAfter } from "./prewrite.mjs";
 import { FOUND_MAX, readAuto, readPhases, mayStart, readFound, openFound, openNext, isNextStep, readNextStep, nextStepRule, fileFound, readFinds, planIdea, phaseSection, foundSection, foundRule, letters } from "./work-source.mjs";
 import { PM_LABEL } from "./outside-work.mjs";
+import { nextAsk, beginAsk, askPrompt, fileAsk, askOn, holdAsk, planOf, ASK_ONE_STEP } from "./ask.mjs";   // 2.250.0 시킨 일의 계획 쓰기
 import { SCREEN_ONLY_MARK } from "./screen-gate.mjs";
 
 export const HUMAN_LABEL = "orch:human";
@@ -315,21 +317,22 @@ export function claudePrompt({ repo, facts, phases = [], next = [], found = [], 
 }
 
 /** 계획을 쓸 때만 필요한 규칙(찾은 일만 적는 실행에는 주지 않는다). */
-function planRules(handoff) {
+export function planRules(handoff, { asked = false } = {}) {
+  const fmt = (l) => (asked ? l.replace('"phase":"9",', "") : l);   // 시킨 일은 로드맵 단계를 적지 않는다
   return [
     ...(handoffRule(handoff) ? [handoffRule(handoff)] : []),
-    "- Codex 통합 검수에 빠진 것·어긋난 것이 있으면 단계를 넘기기 전에 그것부터 계획한다.",
+    ...(asked ? [] : ["- Codex 통합 검수에 빠진 것·어긋난 것이 있으면 단계를 넘기기 전에 그것부터 계획한다."]),
     CLASS_SWEEP_RULE,
-    "- 그 단계의 AI 몫이 다 끝났으면: 다음 계획의 첫 스텝에 'docs/roadmap.json 의 그 단계 status 를 done, 다음 단계를 doing 으로' 를 넣고 다음 단계 일을 이어서 계획한다.",
+    ...(asked ? [] : ["- 그 단계의 AI 몫이 다 끝났으면: 다음 계획의 첫 스텝에 'docs/roadmap.json 의 그 단계 status 를 done, 다음 단계를 doing 으로' 를 넣고 다음 단계 일을 이어서 계획한다."]),
     "- 사람만 할 수 있는 일(운영 배포, 비밀값·환경변수, 외부 콘솔, 사용자 확인)은 계획에 넣지 않는다. 그 일이 끝났다고 가정하고 AI 가 할 수 있는 코드·테스트·문서를 계획한다. 사람 일은 .orch/HUMAN_TODO.md 에 적는다.",
-    "- 한 계획은 스텝 2~4개. 서로 관련 없는 작은 일은 한 스텝으로 묶어 스텝 수를 줄인다. 데이터 계층과 화면은 나눈다.",
+    asked ? ASK_ONE_STEP : "- 한 계획은 스텝 2~4개. 서로 관련 없는 작은 일은 한 스텝으로 묶어 스텝 수를 줄인다. 데이터 계층과 화면은 나눈다.",
     "- **구현 AI가 쓸 수 없는 경로(2.75.0)**: `.claude/` 아래 파일(스킬·설정)은 구현 AI가 읽기만 하고 고칠 수 없다(실행 환경이 막음). `.github/`·`scripts/orch/`는 PM PR 몫이다. 그런 파일을 바꿔야 하면 스텝·done_when에 넣지 말고 계획 본문에 사람 할 일로 적는다.",
-    "- 아래 '내기 전에 스스로 점검'이 모든 프로젝트 공통 체크리스트다(2.91.0). docs/PM_HANDOFF.md 에 '계획 작성 체크리스트'가 있으면 그것도 지킨다.",
-    "- 계획 JSON 최상위에 \"phase\": \"<위 남은 단계의 id>\" 를 꼭 넣는다(없거나 남은 단계가 아니면 엔진이 시작하지 않는다). .github/·scripts/orch/ 수정은 넣지 않는다.",
-    "- 계획 JSON 형식(엔진이 이 키만 읽는다): {\"phase\":\"9\",\"plain\":\"짧은 이름(20자 안)\",\"goal\":\"한 문장 목표\",\"context\":\"공통 맥락\",\"max_retries\":2,\"steps\":[{\"id\":1,\"title\":\"…\",\"task\":\"…\",\"done_when\":[\"기계로 확인할 기준\"],\"stop_if\":[\"…\"],\"paths\":[\"src/a/\"],\"needs\":[]}]}. id 는 1부터 차례로, done_when 은 1개 이상. 모든 스텝에 paths(그 스텝이 바꿀 파일·폴더, 테스트·문서 포함)와 needs(먼저 끝나야 하는 스텝 id 목록, 기다릴 것이 없으면 [])를 반드시 적는다. 엔진은 paths 가 안 겹치고 서로 기다리지 않는 스텝을 동시에 진행한다(ORCH_PARALLEL≥2). 같은 파일(공용 타입·설정·package.json·문서 목차)을 바꾸는 스텝, 앞 스텝 결과를 쓰는 스텝은 needs 로 잇는다(스텝이 셋 이상일 때 여러 스텝이 고칠 문서는 마지막 스텝에만 적는다, 2.225.0). 다른 이름(목표·plan 감싸기 등)을 쓰지 않는다.",
+    `- 아래 '내기 전에 스스로 점검'이 모든 프로젝트 공통 체크리스트다(2.91.0).${asked ? "" : " docs/PM_HANDOFF.md 에 '계획 작성 체크리스트'가 있으면 그것도 지킨다."}`,
+    asked ? "- .github/·scripts/orch/ 수정은 넣지 않는다." : "- 계획 JSON 최상위에 \"phase\": \"<위 남은 단계의 id>\" 를 꼭 넣는다(없거나 남은 단계가 아니면 엔진이 시작하지 않는다). .github/·scripts/orch/ 수정은 넣지 않는다.",
+    fmt("- 계획 JSON 형식(엔진이 이 키만 읽는다): {\"phase\":\"9\",\"plain\":\"짧은 이름(20자 안)\",\"goal\":\"한 문장 목표\",\"context\":\"공통 맥락\",\"max_retries\":2,\"steps\":[{\"id\":1,\"title\":\"…\",\"task\":\"…\",\"done_when\":[\"기계로 확인할 기준\"],\"stop_if\":[\"…\"],\"paths\":[\"src/a/\"],\"needs\":[]}]}. id 는 1부터 차례로, done_when 은 1개 이상. 모든 스텝에 paths(그 스텝이 바꿀 파일·폴더, 테스트·문서 포함)와 needs(먼저 끝나야 하는 스텝 id 목록, 기다릴 것이 없으면 [])를 반드시 적는다. 엔진은 paths 가 안 겹치고 서로 기다리지 않는 스텝을 동시에 진행한다(ORCH_PARALLEL≥2). 같은 파일(공용 타입·설정·package.json·문서 목차)을 바꾸는 스텝, 앞 스텝 결과를 쓰는 스텝은 needs 로 잇는다(스텝이 셋 이상일 때 여러 스텝이 고칠 문서는 마지막 스텝에만 적는다, 2.225.0). 다른 이름(목표·plan 감싸기 등)을 쓰지 않는다."),
     C.PLAN_PLAIN_RULE,
     "- 구현 모델(2.89.0): 엔진은 스텝 paths 를 보고 DB·인증·결제·배포 코드를 바꾸면 Opus, 문서·테스트만이면 Sonnet, 그 밖엔 제목으로 고른다. 위험하지는 않지만 어려운 논리(동시 실행·캐시 무효화·알고리즘·통계 모델)는 그 스텝에 \"model\":\"opus\" 를 적는다. 쉬운 스텝엔 적지 않는다(토큰 절약).",
-    "- 남은 단계에 AI 가 할 일이 없거나, 남은 일이 사람만 할 수 있는 일·PM PR 몫뿐이면 계획을 쓰지 않는다.",
+    ...(asked ? [] : ["- 남은 단계에 AI 가 할 일이 없거나, 남은 일이 사람만 할 수 있는 일·PM PR 몫뿐이면 계획을 쓰지 않는다."]),
     ...C.planSelfCheckBlock(),
   ];
 }
@@ -489,7 +492,34 @@ async function readFailures(gh, issues) {
   return [...labeled, ...issues].filter((i) => !seen.has(i?.number) && seen.add(i?.number));
 }
 
+/**
+ * 2.250.0: 시킨 일(orch:ask 부탁)이 기다리면 이번 실행은 그 계획만 쓴다. 자동 모드의 규칙(로드맵·상한·쉬기·열린 계획)은 보지 않고 일시정지·모델 스위치만 따른다.
+ * @returns {Promise<boolean>} true = 이 실행은 부탁 몫(쓰거나, 지금은 못 씀)
+ */
+async function prepareAsk() {
+  const gh = client(env.BOT_PAT, env.GITHUB_REPOSITORY);
+  const next = await nextAsk(gh, { on: askOn(env) }), ask = next?.issue;
+  if (!ask) return false;
+  const skip = (why) => { console.log(`[plan-next] 부탁 #${ask.number} skip: ${why}`); setOutput("skip", "true"); setOutput("reason", why); return true; };
+  if (planOf(await recentPlans(gh), ask)) { await fileAsk(gh, ask, { plans: await recentPlans(gh) }); return skip("이미 올린 계획이 있음"); }   // AI를 부르기 전에
+  const sw = C.readSwitches(env), codex = await codexOpen(gh, sw, env), w = writerGate("plan-write", sw, Date.now(), codex);
+  if (w.skip) {
+    if (!C.gateReason(sw)) await holdAsk(gh, next, w.reason);   // 일시정지·주간 잠금은 순찰도 쉬므로 적지 않는다
+    return skip(w.reason);
+  }
+  if (!(await beginAsk(gh, next))) return skip("돌려보냄");
+  fs.writeFileSync(askFile(), JSON.stringify({ number: ask.number, title: ask.title, body: ask.body }));
+  for (const [k, v] of Object.entries({ base_ref: "", ask: ask.number, codex, claude: w.claude !== false, list: false, skip: false })) setOutput(k, String(v));
+  console.log(`[plan-next] 부탁 #${ask.number}의 계획을 씀`);
+  return true;
+}
+const recentPlans = (gh) => gh.get("/issues?state=all&sort=created&direction=desc&per_page=100");
+const askFile = () => path.join(env.RUNNER_TEMP ?? ".", "plan-next-ask.json");
+/** prepare가 고른 부탁({number, title, body}). 부탁을 쓰는 실행이 아니면 null. */
+const readAsk = () => (fs.existsSync(askFile()) ? JSON.parse(fs.readFileSync(askFile(), "utf8")) : null);
+
 async function prepare() {
+  if (await prepareAsk()) return;
   const { gh, issues, human, mainSha, source, failures, next, held, ...ctx } = await context();
   let phases = ctx.phases;
   const found = held ? ctx.found : ctx.found && ctx.found.filter((i) => !openNext([i]).length);   // on으로 바꿨으면 올려 둔 다음 할 일은 이제 계획할 수 있다
@@ -535,6 +565,12 @@ const readBase = () => { try { return JSON.parse(fs.readFileSync(baseFile(), "ut
 
 async function claude() {
   const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
+  const ask = readAsk();
+  if (ask) {
+    const input = { repo: env.GITHUB_REPOSITORY, ask, rules: planRules("", { asked: true }) };
+    fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-pm.md"), askPrompt({ ...input, codex: true }));
+    return setOutput("prompt", askPrompt(input));
+  }
   const facts = read(path.join(env.RUNNER_TEMP ?? ".", "codex-facts.md"));
   let parked = [];
   try { parked = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", "plan-next-parked.json")) || "[]"); } catch { /* none */ }
@@ -606,7 +642,24 @@ export function runResult({ list, planOk = false, wrote = false, error = "비어
   return found === "empty" && !wrote ? { kind: "quiet", reason: "저절로 할 로드맵 단계 없음 — 찾은 일 없음" } : { kind: "fail", reason: error };
 }
 
+/** HUMAN_TODO.md에서 할 일 줄만. */
+const humanLines = (text) => text.split("\n").filter((l) => /^\s*-\s+\S/.test(l));
+
+async function publishAsk(ask) {
+  const gh = client(env.BOT_PAT, env.GITHUB_REPOSITORY);
+  const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
+  const text = read(".orch/NEXT_PLAN.md"), next = parseNextPlan(text);
+  if (!next.ok && text.trim()) console.log(`[plan-next] NEXT_PLAN.md 앞부분 (형식 확인용):\n${text.slice(0, 1500)}`);
+  const limit = next.ok ? null : claudeLimit(read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json")));
+  await fileAsk(gh, ask, { next, none: read(".orch/NEXT_NONE.md"), limit, todos: humanLines(read(".orch/HUMAN_TODO.md")), plans: await recentPlans(gh) });
+  // 기다리는 부탁이 더 있으면(쓰는 사이 글이 바뀐 이 부탁도) 바로 이어서(순찰을 기다리지 않게). 못 불러도 순찰 G14가 다시 부른다
+  const more = (await nextAsk(gh, { on: askOn(env) }))?.issue;
+  if (more) await client(env.READ_TOKEN, env.GITHUB_REPOSITORY).post("/actions/workflows/plan-next.yml/dispatches", { ref: "main" }).catch((e) => console.log(`[plan-next] 다음 부탁 #${more.number} 부르기 실패 (${e?.status ?? "오류"})`));
+}
+
 async function publish() {
+  const ask = readAsk();
+  if (ask) return publishAsk(ask);
   const { gh, issues, human, mainSha, phases, held, found, next: left } = await context();
   const sw = C.readSwitches(env), codex = sw.codexDev && (await codexOpen(gh, sw, env));
   const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: dailyCapOf(env.ORCH_DAILY_PLANS), codex: true, phases, ...foundFacts(found, left) });   // 한도 쉬기는 prepare가 이미 정함
@@ -617,7 +670,7 @@ async function publish() {
   const front = base && (await gh.get(`/issues/${base.number}`, { allow404: true })), lost = base && baseLost(front);
   if (lost) return console.log(`[plan-next] skip at publish: 앞 계획 #${base.number} ${lost} — 다음 순찰이 새로 부름`);
   const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
-  const todos = read(".orch/HUMAN_TODO.md").split("\n").filter((l) => /^\s*-\s+\S/.test(l));
+  const todos = humanLines(read(".orch/HUMAN_TODO.md"));
   let shown = [];
   try { shown = JSON.parse(read(path.join(env.RUNNER_TEMP ?? ".", "plan-next-human.json")) || "[]"); } catch { /* none */ }
   const done = parseHumanDone(read(".orch/HUMAN_DONE.md"), shown);   // 2.95.0: 끝났거나 겹친 옛 항목 체크
