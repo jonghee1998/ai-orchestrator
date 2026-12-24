@@ -111,7 +111,7 @@ export async function startPlan(gh, issue, review = null) {
     if (j.unknown) throw new Error(`#${n}: ${j.why} — 시작하지 않음`);
     if (!j.ok) {
       const now = await gh.get(`/issues/${n}`);
-      if (now.state !== "open" || C.planStopLabel(now)) return "held";
+      if (C.isCalledOff(now) || C.planStopLabel(now)) return "held";
       const idea = await fileFound(gh, planIdea({ title: issue.title, plan: p.ok ? p.plan : null, why: j.why, from: n }));
       await gh.post(`/issues/${n}/comments`, { body: `📋 시작하지 않고 아이디어함으로 옮겼습니다(#${idea}): ${j.why}. 자동 모드는 시키신 일만 시작합니다(로드맵 일은 진행하기로 하신 프로젝트만).\n\n하시려면 PM에게 말씀해 주세요. 이 계획 그대로면 Issue를 다시 열고 \`orch:go\`를 붙여도 됩니다.` });
       await gh.patch(`/issues/${n}`, { state: "closed", state_reason: "not_planned" });
@@ -128,6 +128,7 @@ export async function startPlan(gh, issue, review = null) {
       return "closed";
     }
   }
+  if (C.isCalledOff(await gh.get(`/issues/${n}`))) return "held";   // 2.238.0: 그새 취소됐거나 닫힘(취소 라벨만 붙은 때도)
   await gh.post(`/issues/${n}/labels`, { labels: [C.LABELS.go] });
   return "started";
 }

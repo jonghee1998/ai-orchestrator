@@ -62,7 +62,7 @@ export function baseLost(issue, nowMs = Date.now()) {
   if (C.doneByLabel(issue) || C.readState(issue.body, issue.number)?.status === "done") return null;
   const st = C.runState(issue, nowMs);
   if (st === "parked") return "사람 판단을 기다리며 멈춤";
-  return ["cancelled", "closed"].includes(st) ? "취소됐거나 끝나지 않고 닫힘" : null;
+  return C.QUIT_STATES.includes(st) ? "취소됐거나 끝나지 않고 닫힘" : null;
 }
 
 /** 쓰기·감사·고치기 AI에게 알려 줄 말. 앞 계획의 갈래를 보는 것이 아니면 빈 글. */
