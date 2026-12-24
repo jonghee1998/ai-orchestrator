@@ -95,6 +95,8 @@ jobs:
           STEP: ${{ inputs.step }}
           IMPL: ${{ inputs.impl }}
           ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
+          ORCH_JOIN_STEPS: ${{ (env.ORCH_GATE_JOIN_STEPS || vars.ORCH_JOIN_STEPS) }}   # 2.253.0: 초안의 첫 스텝도 시작할 때와 같게 합침
+          ORCH_DRAFT: ${{ (env.ORCH_GATE_DRAFT || vars.ORCH_DRAFT) }}   # 2.253.0: on이면 감사받는 동안 쓴 초안을 이어 씀(기본 끔)
           ORCH_LOW_EFFORT: ${{ (env.ORCH_GATE_LOW_EFFORT || vars.ORCH_LOW_EFFORT) }}   # 2.252.0: on이면 가벼운 모델, all이면 무거운 모델도 처음 만들 때 생각을 줄임(기본 끔)
           ORCH_RUN_CATCHUP: ${{ vars.ORCH_RUN_CATCHUP }}   # 2.82.0: off면 스텝 시작 전 main 따라잡기를 끔
           ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
@@ -243,6 +245,7 @@ jobs:
         run: node "$RUNNER_TEMP/orch/tool-time.mjs" guard-settings "$RUNNER_TEMP/orch-guard-settings.json" || echo '{}' > "$RUNNER_TEMP/orch-guard-settings.json"
       - name: Claude
         if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex' && steps.prep.outputs.fake_limit != 'true'
+        id: claude
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -295,7 +298,7 @@ jobs:
       # 1차 검수 실패의 가장 큰 몫(경우의 수 안 따짐: 허브 #668·#670·#686)을 검수 전에 막는다. 재발 방지: case-check.test·cli-paths.test.
       - name: Case check (경우 먼저, 2.107.0)
         id: cases
-        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex' && steps.prep.outputs.fake_limit != 'true'
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex' && steps.prep.outputs.fake_limit != 'true' && inputs.step != 'draft'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/case-check.mjs" check
         env:
@@ -416,7 +419,7 @@ jobs:
       # 재발 방지: prereview.test·cli-paths.test.
       - name: Pre-review gate (미리 검수, 2.129.0)
         id: prereview
-        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex' && steps.prep.outputs.fake_limit != 'true'
+        if: steps.prep.outputs.skip != 'true' && steps.prep.outputs.impl != 'codex' && steps.prep.outputs.fake_limit != 'true' && inputs.step != 'draft'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/prereview.mjs" gate
         env:
@@ -839,7 +842,7 @@ jobs:
         run: node "$RUNNER_TEMP/orch/tools.mjs" "$RUNNER_TEMP/claude-execution-output.json"
       - name: Commit and push
         id: commit
-        if: steps.prep.outputs.skip != 'true'
+        if: steps.prep.outputs.skip != 'true' && inputs.step != 'draft'
         run: node "$RUNNER_TEMP/orch/main.mjs" commit
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
@@ -849,6 +852,13 @@ jobs:
           STEP: ${{ inputs.step }}
           BRANCH: ${{ steps.prep.outputs.branch }}
           START_SHA: ${{ steps.prep.outputs.start_sha }}
+      - name: Push the draft (감사받는 동안 쓴 초안, 2.253.0)
+        if: always() && inputs.step == 'draft' && steps.prep.outputs.skip != 'true'
+        run: node "$RUNNER_TEMP/orch/draft.mjs" save
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+          ISSUE: ${{ inputs.issue }}
+          CLAUDE_OK: ${{ steps.claude.outcome }}
       - name: Keep Claude transcript
         if: always() && steps.prep.outputs.skip != 'true'
         uses: actions/upload-artifact@v4

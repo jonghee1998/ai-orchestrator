@@ -5318,7 +5318,7 @@ async function prepareModel(planBody, switches, { before = null, mode = "impleme
     await go(issue);
     assert.equal(state(n).status, "implementing");
     g(work, "push", "-q", "origin", `HEAD:refs/heads/${C.runBranch(n)}`);
-    if (before) before({ n, g, work });
+    if (before) await before({ n, g, work });
     const file = path.join(dir, "out");
     const cwd = process.cwd();
     const saved = { ...process.env };
@@ -5338,6 +5338,57 @@ async function prepareModel(planBody, switches, { before = null, mode = "impleme
   try { prompt = fs.readFileSync(path.join(dir, "work-prompt.md"), "utf8"); } catch { /* 건너뜀이면 없음 */ }
   return { model: val("model"), args: val("model_args"), skip: val("skip"), diagnose: val("diagnose"), branch: val("branch"), heads, prompt, pre: fs.existsSync(path.join(dir, "review-base.md")) ? fs.readFileSync(path.join(dir, "review-base.md"), "utf8") : "" };
 }
+
+test("2.253.0 [순서·설정] 초안: 감사받는 동안 쓴 것을 진짜 준비가 이어받아 지시에 알리고, 스위치를 끄면 예전 지시 그대로다", async () => {
+  const { save } = await import("./draft.mjs");
+  const planText = plan(1), go2 = (sw) => prepareModel(planText, { ORCH_DRAFT: sw, BOT_PAT: "pat", GITHUB_REPOSITORY: "o/r" }, { before: async ({ n, g, work }) => {
+    g(work, "config", `url.${path.join(work, "..", "origin.git")}.insteadOf`, "https://x-access-token:pat@github.com/o/r.git");
+    const cwd = process.cwd(), saved = { ...process.env }, out = path.join(work, "..", "draft-out");
+    Object.assign(process.env, { ISSUE: String(n), MODE: "implement", STEP: "draft", GITHUB_OUTPUT: out, RUNNER_TEMP: path.join(work, ".."), CLAUDE_OK: "success" });
+    process.chdir(work);
+    try {
+      const before = db.issues[n].body;
+      if (sw === "on") {   // 줄 서 있는 사이 진짜 구현이 시작했으면 쓰지 않는다
+        await commands.prepare(); assert.match(fs.readFileSync(out, "utf8"), /^skip<<(\w+)\ntrue\n\1$/m); fs.rmSync(out);
+        assert.equal(g(work, "ls-remote", "origin", "refs/heads/orch/draft-*"), "", "갈래도 안 남김");
+      }
+      db.issues[n].body = planText;   // 감사받는 중(상태 없음)
+      await commands.prepare();
+      const said = fs.readFileSync(out, "utf8");
+      if (sw === "on") {
+        assert.match(said, /^skip<<(\w+)\nfalse\n\1$/m); assert.match(said, /^model_args<</m); assert.match(fs.readFileSync(path.join(work, "..", "work-prompt.md"), "utf8"), /## 초안/);
+        fs.writeFileSync("made.mjs", "초안\n"); await save();
+        db.issues[n].body = before;
+        process.env.WORK_RESULT = "failure"; process.env.SKIP = ""; await commands.publish();
+      } else assert.match(said, /^skip<<(\w+)\ntrue\n\1$/m);
+      db.issues[n].body = before;
+      // 초안 실행이 실패로 끝나도(워크플로 끝 알림) 계획은 그대로다
+      await fire("workflow_run", { workflow: { name: "claude-work" }, workflow_run: { name: "claude-work", display_title: `claude-work #${n} implement step draft`, conclusion: "failure", created_at: new Date().toISOString(), html_url: "u" } });
+      assert.equal(state(n).status, "implementing"); assert.equal(db.issues[n].body, before, "엔진 상태를 바꾸지 않음");
+    } finally { process.chdir(cwd); for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); }
+    g(work, "checkout", "-q", "-B", "tmp", "origin/main"); fs.rmSync(path.join(work, "..", "work-prompt.md"), { force: true });
+  } });
+  const on = await go2("on"), off = await go2("off");
+  assert.match(on.prompt, /## 이 스텝의 초안이 이미 작업 폴더에 있다/); assert.ok(!on.heads.some((h) => h.startsWith("orch/draft-")), "쓴 초안 갈래는 지움");
+  assert.doesNotMatch(off.prompt, /초안/); assert.equal(off.prompt.length > 500, true);
+});
+
+test("2.253.0 [겹침] 도는 초안 실행은 구현 작업으로 세지 않는다: 진짜 구현이 없으면 순찰이 다시 맡긴다", async () => {
+  closeOthers();
+  const issue = db.newIssue(plan(1)), n = issue.number;
+  await go(issue);
+  const st = { ...state(n), requestedAt: new Date(Date.now() - 20 * 60_000).toISOString(), dispatchedAt: new Date(Date.now() - 20 * 60_000).toISOString() };
+  const count = async (title) => {
+    db.issues[n].body = C.composeBody(db.issues[n].body, C.parsePlan(db.issues[n].body).plan, st);
+    db.workRuns = [{ id: 950, status: "in_progress", display_title: title, created_at: st.requestedAt }];
+    const was = db.dispatches.length;
+    try { await fire("schedule", {}); } finally { db.workRuns = []; }
+    return db.dispatches.length - was;
+  };
+  assert.equal(await count(`claude-work #${n} implement step 1`), 0, "구현이 돌면 기다림");
+  assert.ok(await count(`claude-work #${n} implement step draft`) > 0, "초안만 돌면 다시 맡김");
+  issue.state = "closed";
+});
 
 test("2.143.0 남은 스텝 갈래: 앞 시도가 남긴 같은 이름 갈래가 있으면 orch-stale/로 옮겨(내용 보존) 이름을 비움 — 퀀트 #567 Step 2 푸시 거절", async () => {
   let stale = null;

@@ -29,6 +29,7 @@ import { ASK_LABEL, askRefusal, nextAsk, askOn, refuseAsk } from "./ask.mjs";
 import { startPlan, selfWritten, readAuto, closeHeld, asPicked, readFound, nextUpText } from "./work-source.mjs";   // 2.245.0 저절로 시작해도 되는 일인지 한 곳
 import { nearlyDone, prewritten, baseLost } from "./prewrite.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
+import { draftOn, takeDraft, startDraft, firstStep, isDraftTitle, DRAFT_STEP, DRAFT_RULE } from "./draft.mjs";   // 2.253.0 감사받는 동안 쓴 초안
 import { joinOn, joinBody, joinedText } from "./join-steps.mjs";   // 2.249.0 이어지는 스텝을 한 번에
 import { previousReviews, planHash, autoNext, capAfter, MAX_ROUNDS } from "./plan-review.mjs";
 import { readTestSwitches, withTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
@@ -2873,7 +2874,7 @@ async function patrolFacts(run, need) {
     facts.workBusy = [
       ...(await ro().all("/actions/workflows/claude-work.yml/runs?status=in_progress")),
       ...(await ro().all("/actions/workflows/claude-work.yml/runs?status=queued")),
-    ].some((w) => mine(w.display_title ?? ""));
+    ].some((w) => mine(w.display_title ?? "") && !isDraftTitle(w.display_title));
   }
   if (need.includes("workEnded") && !facts.workBusy) {
     // 2.212.0: 실행이 아예 없는 것(시작 요청이 실패함)도 따로 본다. 줄 선 실행(pending·waiting)이 있으면 도는 중
@@ -3044,7 +3045,7 @@ async function onEvent() {
     if (wf === "claude-work") {
       // The publish job handles normal results. This only catches a run cancelled before publish could act.
       const m = /#(\d+) (?:(?:implement|fix) step (\d+))?/.exec(wr.display_title ?? "");
-      if (!m || wr.conclusion === "success") return;
+      if (!m || wr.conclusion === "success" || isDraftTitle(wr.display_title)) return;   // 2.253.0: 초안 쓰기가 실패해도 계획은 그대로
       const loaded = await loadRun(m[1]);
       // 동시 실행 run: 제목의 스텝 레인으로 본다(스텝 번호를 못 읽으면 판단하지 않음 — 순찰이 레인마다 회수).
       if (isLaneRun(loaded?.state) && !m[2]) return;
@@ -3097,7 +3098,34 @@ async function loadRunExpecting(n, ok, client, tries = Number(env.ORCH_READ_RETR
   return run;
 }
 
+/** 구현 지시의 테스트 규칙을 이 저장소의 CI에 맞춘다. */
+function testsPrompt(prompt) {
+  // 2.169.0: CI가 전체 테스트를 여러 갈래로 나눠 돌리는 저장소는 구현 AI가 끝내기 전에 전체를 다시 돌리지 않게(ci-shape·core.testsRule).
+  const shardFile = shardedFullTests(".");
+  if (shardFile) { prompt = C.testsRule(prompt, { fullInCi: true }); log(`CI가 전체 테스트를 나눠 돌림(${shardFile}) — 구현 지시: 끝내기 전 전체 테스트는 CI에 맡김`); }
+  return pytestRule(prompt, splitsPytest("."), C.PYTEST_TEXTS);   // 2.227.0
+}
+
+/** 만들기 단계가 쓸 모델·생각 깊이를 낸다. */
+function setModel(plan, step, mode, { retries = 0, attempt = 1 } = {}) {
+  const picked = C.pickModel(plan, step, retries);
+  const resolved = C.resolveModel(picked, SW());
+  const pick = resolved.hold ? picked : resolved;
+  log(`model: ${pick.model} (${pick.why})`);
+  // Fable may be unavailable/overloaded: the CLI falls back to Opus instead of failing the step.
+  // 2.147.0: 시험장 모델 바꿔 시험(test-switches.mjs models) — 다른 저장소는 그대로.
+  const swapped = swapModel(pick.model, env);
+  if (swapped !== pick.model) log(`시험장 시험: 모델 ${pick.model} → ${swapped}`);
+  // 2.148.0: 실제로 부를 이름으로(opus → claude-opus-5-6, core.mjs MODEL_IDS) — 시험장 바꿔 시험 다음.
+  const modelArgs = C.modelIdArgs(swapModelArgs(pick.model === C.MODEL_FABLE ? `--model ${pick.model} --fallback-model ${C.MODEL_HEAVY}` : `--model ${pick.model}`, env));
+  const shown = C.modelId(swapped);
+  setOutput("model_args", modelArgs);
+  setOutput("effort_args", C.effortArgs({ model: pick.model, mode, attempt, risky: !!C.riskOf(plan.steps.find((s) => s.id === step) ?? {}), env: withTestSwitches(env) }));   // 2.252.0: 만들기 단계 하나에만 붙는다
+  setOutput("model", `${shown} (${pick.why})`);
+}
+
 async function prepare() {
+  if (env.STEP === DRAFT_STEP) return prepareDraft(Number(env.ISSUE));
   const n = Number(env.ISSUE), mode = env.MODE, step = Number(env.STEP);
   // 2.100.9: 계획 형식이 깨진 것은 기다려도 안 고쳐진다 — 상태만 맞으면 바로 멈춤 이유를 넘긴다(전에는 15초 기다린 뒤 조용히 건너뜀).
   const ok = (v) => v?.state?.status === expectedStatus(mode) && v.state.step === step;
@@ -3137,6 +3165,11 @@ async function prepare() {
     prompt = C.implementPrompt(run.plan, step, run.lane != null
       ? { passed: Object.keys(st.passed ?? {}).map(Number), concurrent: Object.keys(st.lanes ?? {}).map(Number).filter((k) => k !== step) }
       : null, { prior: (st.attempt ?? 1) > 1 ? await priorFindingsFor(n, step, st.attempt, null, run.state?.startedAt) : [] });   // 2.190.0 다시 만들기: 앞 시도 지적
+    // 2.253.0 [시간]: 감사받는 동안 미리 쓴 초안이 있으면 풀어 놓고 이어 쓰게 한다(draft.mjs). 첫 스텝의 첫 시도만.
+    if (draftOn(env) && (st.attempt ?? 1) === 1 && step === run.plan.steps[0].id && !isMockup(run.plan)) {
+      const d = await takeDraft({ n, step: run.plan.steps[0], git, pushTo: pushUrl(), log });
+      if (d) prompt = `${d.note}\n\n${prompt}`;
+    }
   } else if (st.mergeMain) {
     // 최종 PR 충돌 해결: run 브랜치에 main을 합쳐 두고(충돌 표시 남김) Claude가 푼다. 패치노트 충돌은 기존 규칙으로 먼저 정리.
     const pr = await gh().get(`/pulls/${st.pr}`);
@@ -3226,10 +3259,7 @@ async function prepare() {
     try { prompt = await applyHandoff(prompt, run, st, step, mode, ownPr); }
     catch (e) { log(`시험 스위치 handoff: 적용 못 함(전 양식 그대로): ${e.message}`); }
   }
-  // 2.169.0: CI가 전체 테스트를 여러 갈래로 나눠 돌리는 저장소는 구현 AI가 끝내기 전에 전체를 다시 돌리지 않게(ci-shape·core.testsRule).
-  const shardFile = shardedFullTests(".");
-  if (shardFile) { prompt = C.testsRule(prompt, { fullInCi: true }); log(`CI가 전체 테스트를 나눠 돌림(${shardFile}) — 구현 지시: 끝내기 전 전체 테스트는 CI에 맡김`); }
-  prompt = pytestRule(prompt, splitsPytest("."), C.PYTEST_TEXTS);   // 2.227.0
+  prompt = testsPrompt(prompt);
   const impl = env.IMPL === "codex" ? "codex" : "claude";
   setOutput("impl", impl);
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "work-prompt.md"), prompt);
@@ -3257,20 +3287,31 @@ async function prepare() {
     fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json"), fakeLimitTranscript(fakeUntil));
   }
   // Already dispatched: switches turned off since then do not stop it (drain); only swap a model that is OFF.
-  const picked = C.pickModel(run.plan, step, mode === "implement" ? 0 : st.retries ?? 0);
-  const resolved = C.resolveModel(picked, SW());
-  const pick = resolved.hold ? picked : resolved;
-  log(`model: ${pick.model} (${pick.why})`);
-  // Fable may be unavailable/overloaded: the CLI falls back to Opus instead of failing the step.
-  // 2.147.0: 시험장 모델 바꿔 시험(test-switches.mjs models) — 다른 저장소는 그대로.
-  const swapped = swapModel(pick.model, env);
-  if (swapped !== pick.model) log(`시험장 시험: 모델 ${pick.model} → ${swapped}`);
-  // 2.148.0: 실제로 부를 이름으로(opus → claude-opus-5-6, core.mjs MODEL_IDS) — 시험장 바꿔 시험 다음.
-  const modelArgs = C.modelIdArgs(swapModelArgs(pick.model === C.MODEL_FABLE ? `--model ${pick.model} --fallback-model ${C.MODEL_HEAVY}` : `--model ${pick.model}`, env));
-  const shown = C.modelId(swapped);
-  setOutput("model_args", modelArgs);
-  setOutput("effort_args", C.effortArgs({ model: pick.model, mode, attempt: st.attempt ?? 1, risky: !!C.riskOf(run.plan.steps.find((s) => s.id === step) ?? {}), env: withTestSwitches(env) }));   // 2.252.0: 만들기 단계 하나에만 붙는다
-  setOutput("model", `${shown} (${pick.why})`);
+  setModel(run.plan, step, mode, { retries: mode === "implement" ? 0 : st.retries ?? 0, attempt: st.attempt ?? 1 });
+  setOutput("prompt", prompt);
+}
+
+/**
+ * 2.253.0 초안(draft.mjs): 감사받는 동안 첫 스텝을 미리 쓰는 작업의 준비. 엔진 상태는 읽지도 쓰지도 않는다(결과는 갈래 orch/draft-N에만).
+ * 계획을 못 읽거나 쓸 모델이 꺼져 있으면 건너뛴다 — 그러면 예전처럼 시작할 때 처음부터 쓴다.
+ */
+async function prepareDraft(n) {
+  const skip = (why) => { log(`초안 안 씀: ${why}`); setOutput("skip", "true"); };
+  if (!draftOn(env)) return skip("스위치 꺼짐");
+  const issue = await gh().get(`/issues/${n}`);
+  const f = issue.state === "open" ? firstStep(issue.body, env) : null;
+  if (!f) return skip("계획을 못 읽음");
+  // 이 실행이 줄 서 있는 사이 감사가 끝나 진짜 구현이 시작했으면 두 번 쓰지 않는다(갈래도 남기지 않음)
+  if (["implementing", "fixing", "reviewing", "rechecking", "finalizing", "awaiting_merge"].includes(C.readState(issue.body, n)?.status)) return skip("구현이 이미 시작됨");
+  if (C.resolveModel(C.pickModel(f.plan, f.step.id), SW()).hold) return skip("쓸 모델이 꺼져 있음");
+  const other = startDraft(f.step);
+  if (other) return skip(other);
+  setOutput("skip", "false");
+  setOutput("start_sha", git("rev-parse", "HEAD"));
+  const prompt = `${testsPrompt(withToolGuide(C.implementPrompt(f.plan, f.step.id), f.plan, f.step.id, "implement", []))}\n\n${DRAFT_RULE}`;
+  setOutput("impl", "claude");
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "work-prompt.md"), prompt);
+  setModel(f.plan, f.step.id, "implement");
   setOutput("prompt", prompt);
 }
 
@@ -3546,6 +3587,7 @@ async function recoverPushedWork(run) {
 
 async function publish() {
   if (env.SKIP === "true") return log("prepare skipped; nothing to publish");
+  if (env.STEP === DRAFT_STEP) return log(`초안 쓰기 ${env.WORK_RESULT} — 엔진 상태는 바꾸지 않음`);   // 2.253.0
   const n = Number(env.ISSUE), mode = env.MODE, step = Number(env.STEP);
   const run = stepView(await loadRun(n), step);
   const st = run?.state;
