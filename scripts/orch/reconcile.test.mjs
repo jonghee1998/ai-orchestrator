@@ -1,3 +1,4 @@
+import "./test-env.mjs";
 // 순찰 하나로(2.21.0, 개선 14번): 규칙마다 '걸리는 예'와 '안 걸리는 예', 그리고 타이머가 다시 흩어지지 않게 하는 점검.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -5,7 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { alertBody, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
-import { cutStart, CUT_START_MARK, CUT_START_MAX, labelRepair, TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, missedGo, planOpen, planNextBusy, stalePlan, cancelledState, staleRetries, STALE_PLAN_MARK, PLAN_RETRY_MAX, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
+import { finalLeft, cutStart, CUT_START_MARK, CUT_START_MAX, labelRepair, TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, missedGo, planOpen, planNextBusy, stalePlan, cancelledState, staleRetries, STALE_PLAN_MARK, PLAN_RETRY_MAX, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
 import * as C from "./core.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -128,6 +129,12 @@ const CASES = {
          assert.equal(laneIdle({ status: "implementing", lanes: null }), false, "순차 run");
          assert.equal(laneIdle({ status: "implementing" }), false, "순차 run(예전 상태)");
          for (const status of LANE_HALTED) assert.equal(laneIdle({ status, lanes: {} }), false, `${status}는 건드리지 않음`);
+       }],
+  L2: [() => assert.equal(finalLeft({ status: "implementing", pr: null, lanes: null, passed: { 1: 5 } }, { steps: [{ id: 1 }] }), true, "모두 통과했는데 최종 PR이 없음"),
+       () => {
+         assert.equal(finalLeft({ status: "implementing", passed: {} }, { steps: [{ id: 1 }] }), false, "아직 만드는 중");
+         assert.equal(finalLeft({ status: "finalizing", finalPr: 9, passed: { 1: 5 } }, { steps: [{ id: 1 }] }), false, "최종 PR이 있음");
+         assert.equal(finalLeft({ status: "implementing", passed: { 1: 5 } }, null), false, "계획을 못 읽음");
        }],
   G3: [() => assert.deepEqual(rules(reconcileRepo({ auto: false, active: true, pmPrs: 1 })), ["G3:pmMerge"], "자동 모드와 무관"),
        () => assert.deepEqual(reconcileRepo({ auto: false, active: true, pmPrs: 0 }), [])],
@@ -370,7 +377,11 @@ test("pm-merge 기다림은 순찰 타이머 표의 값(2.22.0)", async () => {
 test("순찰은 한 줄로 선다: 정기·푸시·수동 순찰은 같은 동시 실행 그룹, PR 없는 workflow_run은 따로(2.22.0)", () => {
   const y = fs.readFileSync(path.join(HUB, ".github/workflows/engine-orchestrator.yml"), "utf8");
   const g = /\n      group: (.*)/.exec(y)?.[1] ?? "";
-  assert.match(g, /\|\| 'patrol' \}\}$/, "순찰은 'patrol' 그룹");
+  assert.match(g, /\|\| 'patrol'\) \}\}$/, "순찰은 'patrol' 그룹");
+  // 2.251.0 한 줄: 줄 이름·시간 상한·엔진에 주는 값이 같은 스위치를 본다(다르면 한 줄이 아닌데 전부 보거나, 한 줄인데 자기 계획만 본다)
+  const on = "(vars.ORCH_ONE_QUEUE || inputs.one_queue)", adv = y.slice(y.indexOf("  advance:"), y.indexOf("  screens-publish:"));
+  assert.ok(g.startsWith(`\${{ ${on} == 'on' && 'orch-one' || format('orch-{0}', `), g); assert.ok(adv.includes(`timeout-minutes: \${{ ${on} == 'on' && 20 || 10 }}`)); assert.match(adv, /ORCH_ONE_QUEUE: \$\{\{ vars\.ORCH_ONE_QUEUE \|\| inputs\.one_queue \}\}/);
+  assert.match(y, /^      one_queue: \{ required: false, type: string, default: '' \}/m); assert.match(adv, /cancel-in-progress: false/, "도는 판단은 끊지 않는다");
   assert.doesNotMatch(g, /github\.event_name \}\}$/, "이벤트 이름별 그룹이면 schedule·push 순찰이 동시에 돈다");
   assert.match(g, /github\.event_name == 'workflow_run' && 'workflow_run'/, "PR 없는 workflow_run 이 순찰에 밀려나지 않게");
 });

@@ -21,6 +21,7 @@ import { noteClaudeAuth } from "./claude-auth.mjs";
 import { codexOpen } from "./codex-memo.mjs";
 import { readInstalledTools, readImpactMap, toolGuide, hasPlaywright, screenStep } from "./tool-guide.mjs";
 import * as R from "./reconcile.mjs";
+import * as Q from "./one-queue.mjs";   // 2.251.0 한 줄
 import { checkOwnToken } from "./token-check.mjs";
 import { checkSetup, ENGINE_LABELS, HUB } from "./setup-check.mjs";
 import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
@@ -2705,16 +2706,67 @@ async function repairLabels() {
   }
 }
 
-async function watchdog() {
-  await repairLabels().catch((e) => log(`label repair failed: ${e.message}`));   // 맨 먼저: 아래 규칙들이 라벨로 고른다
-  const issues = await gh().all(`/issues?labels=${encodeURIComponent(C.LABELS.run)}&state=open`);
+/** 도는 계획을 차례로 본다. 본 계획 목록과, 하나가 실패해도 나머지를 본 뒤 알릴 오류를 돌려준다. */
+async function watchRuns() {
+  const issues = await gh().all(`/issues?labels=${encodeURIComponent(C.LABELS.run)}&state=open`), errors = [];
   for (const it of issues.filter((i) => !i.pull_request)) {
     try {
       await watchOne(it.number);
     } catch (e) {
       log(`watchdog #${it.number} error: ${e.message}`);
+      if (!RACE_ERRORS.has(e?.name)) errors.push(e);
     }
   }
+  return { issues, errors };
+}
+
+/**
+ * 2.251.0 한 줄: 시작·취소 라벨과 '도는 채 닫힌' 계획을 지금 모습에서 읽어 처리한다(전에는 라벨·닫힘 이벤트가 실어 온 것). 판단은 one-queue.mjs.
+ */
+async function settleSignals() {
+  const errors = [];
+  const each = async (n, fn) => { try { await fn(); } catch (e) { log(`signal #${n} failed: ${e.message}`); if (!RACE_ERRORS.has(e?.name)) errors.push(e); } };
+  const open = await gh().all("/issues?state=open"), late = await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.go)}&state=closed&per_page=100`);   // 닫힌 계획에 붙인 시작은 start가 이유를 적고 라벨을 뗀다
+  for (const { number: n } of [...open, ...late].filter((i) => Q.hasSignal(i, OWNER))) await each(n, async () => {
+    const events = await gh().all(`/issues/${n}/events`), run = await loadRun(n);   // 라벨은 기록보다 나중에 읽는다: 그 사이 붙은 취소는 기록에 없어 아무것도 안 하고, 그 취소가 깨운 다음 실행이 처리한다
+    if (!Q.hasSignal(run?.issue, OWNER)) return;
+    const act = Q.labelAct(run.issue, events, OWNER, run.state);
+    if (act === "cancel" || act === "restart") await cancel(run, OWNER, "orch:cancel 라벨", true);
+    if (act === "restart") return start(await loadRun(n), OWNER);
+    if (act === "start") return start(run, OWNER);
+  });
+  const closed = await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.run)}&state=closed&per_page=100`);
+  for (const { number: n } of closed.filter((i) => !i.pull_request && !R.ENDED.includes(C.readState(i.body)?.status))) await each(n, async () => {
+    const events = await gh().all(`/issues/${n}/events`), run = await loadRun(n);
+    if (!run?.state || run.issue.state === "open" || R.ENDED.includes(run.state.status)) return;
+    if (Q.hasSignal(run.issue, OWNER) && Q.labelAct(run.issue, events, OWNER, run.state) === "cancel") return cancel(run, OWNER, "orch:cancel 라벨", true);   // 취소하고 닫은 계획을 합치지 않는다
+    if (R.MERGING.includes(run.state.status)) return watchOne(n);
+    if (run.issue.closed_by?.login) return cancel(run, run.issue.closed_by.login, "Issue가 닫힘");
+  });
+  return errors;
+}
+
+/** 2.251.0 한 줄: 무엇이 깨웠든 하는 일은 같다 — 신호를 처리하고 도는 계획을 모두 본다. 순찰이 깨웠으면 저장소 규칙까지. */
+let BY_PATROL = true;
+async function conduct(byPatrol) {
+  BY_PATROL = byPatrol;
+  // 기다리던 순찰을 뒤에 온 이벤트가 밀어낼 수 있다(대기 칸은 하나) → 저장소 규칙을 오래 못 봤으면 이번 실행이 본다
+  const patrol = byPatrol || await ro().get("/actions/workflows/orchestrator.yml/runs?status=success&per_page=100").then((r) => Q.patrolLate(r?.workflow_runs), () => false);
+  if (patrol) await repairLabels().catch((e) => log(`label repair failed: ${e.message}`));
+  const errors = await settleSignals();
+  const seen = await watchRuns();
+  if (patrol) await watchRepo(seen.issues);
+  // 계획 하나의 오류가 다른 계획을 막지는 않되, 실행은 실패로 남겨 건강검진이 보게 한다(순찰은 지금처럼 기록만)
+  const first = [...errors, ...seen.errors][0];
+  if (first && !patrol) throw first;
+}
+
+async function watchdog() {
+  await repairLabels().catch((e) => log(`label repair failed: ${e.message}`));   // 맨 먼저: 아래 규칙들이 라벨로 고른다
+  await watchRepo((await watchRuns()).issues);
+}
+
+async function watchRepo(issues) {
   // 저장소 규칙(G1·G2): 끝남 이벤트를 놓쳤거나 막힌 run이 사람 판단 대기(isParked)로 넘어가면 기다리던 계획을 시작하고,
   // 그래도 할 일이 없으면 plan-next가 다음 계획을 정한다(놓친 디스패치·쉬는 시간 끝).
   const active = issues.some((i) => C.blocksOtherRuns(i));   // 2.95.5: 판정은 core 한 곳(취소된 run은 진행 중이 아님)
@@ -2893,6 +2945,7 @@ async function watchOne(n) {
   const base = await loadRun(n);
   if (await haltBrokenPlan(base)) return;   // 2.100.9
   if (!base?.state || !base.plan) return;
+  if (R.finalLeft(base.state, base.plan) && (Q.oneQueue(env) || R.recoverMergedDue(base.state.updatedAt))) { log(`patrol #${n} L2: openFinal`); await openFinal(base); return patrolCaught(n, "L2"); }
   if (!isLaneRun(base.state) || RUN_STATUSES.includes(base.state.status)) return watchRun(base, () => loadRun(n));
   // 2.23.0: 동시 실행 run은 레인마다 같은 규칙(R1~R8, R14)으로 본다. 레인이 하나도 없는데 끝나지 않았으면(L1) 이어 간다.
   const ks = Object.keys(base.state.lanes).map(Number).sort((a, b) => a - b);
@@ -2917,7 +2970,7 @@ async function watchRun(start, reload) {
   let review = null;
   if (need.includes("review")) {
     // R1: re-evaluate in case an event was missed. Judging is itself the action; the rest decides on what it found.
-    review = await evaluatePR(run.state.pr);
+    review = await evaluatePR(run.state.pr, await endedReview(run, run.state.pr));
     const before = run.state.status;
     run = await reload();
     if (run.state.status !== before) {
@@ -2926,6 +2979,7 @@ async function watchRun(start, reload) {
     }
     facts.review = review ? { held: !!review.held, fallback: !!review.fallback, codexResult: review.codex?.result, head: review.pr?.head?.sha, url: review.pr?.html_url } : null;
   } else {
+    if (await settleFailedWork(run, reload)) return;
     facts = await patrolFacts(run, need);
   }
   const st = run.state;
@@ -2950,8 +3004,29 @@ async function watchRun(start, reload) {
   }
 }
 
+/** 2.251.0 한 줄: 이 PR에 부른 검수 실행이 끝났는지 실행 목록에서 읽는다(전에는 끝난 실행의 이벤트가 알려 줌). 스위치가 꺼져 있으면 빈 값. */
+async function endedReview(run, pr) {
+  const st = run.state;
+  if (!Q.oneQueue(env) || !st?.reviewRequestedAt || !(st.claudeReviewFor || st.codexReviewFor)) return {};
+  const from = new Date(Date.parse(st.reviewRequestedAt) - 60_000).toISOString();
+  return Q.reviewFacts(await ro().all(`/actions/workflows/claude-review.yml/runs?created=${encodeURIComponent(`>=${from}`)}`), st, run.n, pr);
+}
+
+/** 2.251.0 한 줄: 맡긴 구현·수정 실행이 결과를 못 올리고 끝났으면(취소·실패) 올라온 커밋을 회수하거나 멈춘다 — onEvent의 claude-work 처리와 같은 일. */
+async function settleFailedWork(run, reload) {
+  const st = run.state;
+  if (!Q.oneQueue(env) || !R.WORK.includes(st?.status) || st.held || !st.requestedAt) return false;
+  const bad = Q.failedWork(await workRunsSince(run.n, st.step, st.requestedAt), st, run.n);
+  if (!bad) return false;
+  const live = await reload();   // 실행 목록을 읽는 사이 publish가 상태를 바꿨으면 이미 처리된 것
+  if (live?.state?.status !== st.status || live.state.requestedAt !== st.requestedAt || live.state.step !== st.step || live.state.held) return false;
+  if (!(await recoverPushedWork(live))) await block(live, workEndedText(bad.conclusion), bad.html_url, "work");
+  return true;
+}
+const workEndedText = (conclusion) => `Claude 작업 워크플로가 ${conclusion} 상태로 끝났습니다.`;
+
 /** 순찰 보충 로그 — 주간 회고가 patrol_catch로 센다(이벤트가 놓쳐 순찰까지 기다린 횟수, 2.22.0). */
-const patrolCaught = (n, rule) =>
+const patrolCaught = async (n, rule) => !BY_PATROL ? log(`#${n} ${rule}`) :   // 2.251.0 한 줄: 이벤트가 깨운 다시 보기는 보통 길 — 순찰이 깨웠을 때만 정말 놓친 일
   comment(n, `🩺 순찰 보충 (${rule}): 이벤트가 놓친 일을 순찰이 이어 갔습니다.`).catch((e) => log(`patrol log failed: ${e.message}`));
 
 /** 순찰 행동 실행 — 모두 예전부터 있던 처리 함수. true면 처리됨(뒤 행동은 하지 않음). */
@@ -2980,7 +3055,7 @@ async function patrolAct(run, a, facts) {
       await evaluateFinal(facts.finalPr.pr, n);
       return true;
     case "evaluateFinal":
-      await evaluateFinal(facts.finalPr.pr, n);
+      await evaluateFinal(facts.finalPr.pr, n, await endedReview(run, st.finalPr));
       return true;
     case "finalConflict":
       return !!(await handleFinalConflict(run, facts.finalPr.pr));
@@ -3004,10 +3079,13 @@ async function patrolAct(run, a, facts) {
 
 // ---------------------------------------------------------------- event router (orchestrator.yml)
 
+const PATROL_EVENTS = ["schedule", "workflow_dispatch", "pull_request_target", "push", "repository_dispatch"];
 async function onEvent() {
   const name = env.GITHUB_EVENT_NAME;
   const ev = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
   log(`event ${name}/${ev.action ?? "-"}`);
+  const patrol = PATROL_EVENTS.includes(name) && !(name === "workflow_dispatch" && /^\d+$/.test(env.INPUT_PR ?? ""));
+  if (Q.oneQueue(env)) return conduct(patrol);   // 2.251.0 한 줄: 아래 이벤트별 갈래를 쓰지 않는다
 
   if (name === "issues") {
     if (ev.action === "labeled" && ev.label?.name === ASK_LABEL) return takeAsk(ev.issue.number);
@@ -3052,7 +3130,7 @@ async function onEvent() {
       const st = run?.state;
       if (st && R.WORK.includes(st.status) && Date.parse(wr.created_at) >= Date.parse(st.requestedAt) - 60000) {
         if (await recoverPushedWork(run)) return;
-        return block(run, `Claude 작업 워크플로가 ${wr.conclusion} 상태로 끝났습니다.`, wr.html_url, "work");
+        return block(run, workEndedText(wr.conclusion), wr.html_url, "work");
       }
       return;
     }
@@ -3074,7 +3152,7 @@ async function onEvent() {
   }
   // A closed orch/* PR (owner merge or close): run the watchdog now instead of waiting for the schedule,
   // which GitHub delays or drops for hours. watchOne() re-reads live state, so a duplicate is a no-op.
-  if (["schedule", "workflow_dispatch", "pull_request_target", "push", "repository_dispatch"].includes(name)) return watchdog();   // repository_dispatch: 허브 지킴이(2.26.0)
+  if (patrol) return watchdog();   // repository_dispatch: 허브 지킴이(2.26.0)
 }
 
 // ---------------------------------------------------------------- claude-work: prepare / commit / publish

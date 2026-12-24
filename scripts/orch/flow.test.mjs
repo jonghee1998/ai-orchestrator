@@ -1,6 +1,6 @@
 import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
 // End-to-end state machine test against an in-memory fake GitHub API (no network).
-import test from "node:test";
+import nodeTest from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -13,6 +13,10 @@ import { PYTEST_SPLIT_RULE } from "./ci-shape.mjs";
 import * as R from "./reconcile.mjs";
 const { TIMERS } = R;
 process.env.ORCH_JOIN_STEPS = "off";   // 2.249.0: 여기 계획들은 한 스텝씩(또는 나란히) 도는 길을 본다. 스텝 합치기는 '2.249.0' 시험이 켜고 본다
+
+// 2.251.0: one-queue-flow-*.test.mjs가 이 파일을 한 줄(ORCH_ONE_QUEUE=on)로 한 번 더 돌린다 — 파일 하나의 시간 상한 때문에 FLOW_PART="몇째/몇 묶음"으로 나눠서.
+const PART = process.env.FLOW_PART?.split("/").map(Number); let nth = 0;
+const test = Object.assign((...a) => (!PART || nth++ % PART[1] === PART[0] ? nodeTest(...a) : undefined), { beforeEach: nodeTest.beforeEach });
 
 const OWNER = { login: "owner", id: 1, type: "User" };
 const CODEX = { login: C.CODEX_BOT.login, id: C.CODEX_BOT.id, type: "Bot" };
@@ -246,6 +250,7 @@ function fakeGitHub() {
       const status = u.searchParams.get("status");
       return json(200, { workflow_runs: page > 1 ? [] : (db.reviewRuns ?? []).filter((w) => !status || w.status === status) });
     }
+    if (p === "/actions/workflows/orchestrator.yml/runs") return json(200, { workflow_runs: db.patrolRuns ?? [{ event: "repository_dispatch", created_at: new Date().toISOString() }] });   // 2.251.0
     if (p === "/actions/workflows/plan-next.yml/runs") return json(200, { workflow_runs: page > 1 ? [] : db.nextRuns ?? [] });   // 2.106.0
     if ((m = /^\/actions\/workflows\/(plan-review|plan-revise)\.yml\/runs$/.exec(p))) {   // 2.156.0: G7 빠른 다시 부르기
       if (db.planRunsFail) return json(500, { message: "Server Error" });
@@ -281,8 +286,30 @@ async function fire(name, payload) {
   fs.writeFileSync(file, JSON.stringify(payload));
   process.env.GITHUB_EVENT_NAME = name;
   process.env.GITHUB_EVENT_PATH = file;
+  if (process.env.ORCH_ONE_QUEUE === "on") leaveTraces(name, payload);
   await commands.event();
 }
+/** 2.251.0 한 줄: 이벤트 내용은 엔진이 보지 않으므로, 진짜 GitHub처럼 그 일이 지금 모습(라벨 기록·닫은 사람·실행 목록)에 남게 한다. */
+function leaveTraces(name, ev) {
+  const at = new Date().toISOString(), it = db.issues[ev.issue?.number];
+  if (name === "issues" && it && ev.action === "labeled") {
+    if (!it.labels.some((l) => l.name === ev.label.name)) it.labels.push({ name: ev.label.name });
+    const seen = ((db.events ??= {})[it.number] ??= []);
+    if (ev.label.name === "orch:go" && it.labels.some((l) => l.name === "orch:cancel") && !seen.some((e) => e.label?.name === "orch:cancel")) seen.push({ event: "labeled", label: { name: "orch:cancel" }, actor: ev.sender, created_at: new Date(0).toISOString() });   // 시험이 처음부터 붙여 둔 옛 취소
+    if (/^orch:(go|cancel)$/.test(ev.label.name) || !seen.some((e) => e.label?.name === ev.label.name)) seen.push({ event: "labeled", label: ev.label, actor: ev.sender, created_at: at });
+  }
+  if (name === "issues" && it && ev.action === "closed") Object.assign(it, { state: "closed", closed_by: ev.sender });
+  const wr = ev.workflow_run, wf = ev.workflow?.name ?? wr?.name;
+  const list = wf === "claude-review" ? "reviewRuns" : wf === "claude-work" ? "workRuns" : null;
+  const woke = name === "workflow_dispatch" && db.runs?.[process.env.INPUT_REVIEW_RUN];
+  if (woke) (db.reviewRuns ??= []).push({ status: "completed", conclusion: "failure", display_title: `claude-review #${C.parsePrMarker(db.issues[process.env.INPUT_PR].body)?.issue} pr ${process.env.INPUT_PR}`, ...woke });
+  if (name === "workflow_run" && list) (db[list] ??= []).push({ created_at: at, status: "completed", ...wr });
+}
+const ONE = process.env.FLOW_ONE_QUEUE === "on";   // 이 파일 전체를 한 줄로도 돌린다(one-queue-flow-*.test.mjs)
+if (ONE) Object.assign(process.env, { ORCH_ONE_QUEUE: "on", ORCH_CLOCK_SKEW_MS: "0" });
+if (ONE) test.beforeEach(() => { for (const i of Object.values(db.issues)) if (!i.pull_request) i.state = "closed", i.labels = []; });   // 한 줄은 깨울 때마다 도는 계획을 모두 보므로 앞 시험의 계획을 치운다
+/** 그새 바뀐 계획의 이벤트는 버려진다: 이벤트마다 줄이면 오류로 끝나고(정상 종료), 한 줄이면 그 계획만 건너뛰고 나머지를 본다. */
+const raced = (p, err, why) => (ONE ? p : assert.rejects(p, err, why));
 async function publish(issue, mode, step, extra = {}) {
   Object.assign(process.env, {
     ISSUE: String(issue), MODE: mode, STEP: String(step), WORK_RESULT: "success", SKIP: "false",
@@ -2943,7 +2970,7 @@ test("2.238.0 [겹침·실패] 시작을 준비하는 사이 취소되면 상태
   // 끝난 계획의 재시작이 끊긴 뒤 취소를 붙였지만 취소 실행이 실패함 → 한 시간 뒤엔 표시를 떼어, 기다리던 계획이 시작한다
   for (const [min, want] of [[R.TIMERS.cancelWaitMin - 5, undefined], [R.TIMERS.cancelWaitMin + 5, "implementing"]]) {
     closeAll(); const a = outagePlan(); await prior.done(a); a.labels = ["orch:done", "orch:starting", "orch:cancel"].map((name) => ({ name })); cutPlan(a.number, ["orch:go", "orch:starting", "orch:cancel"]); const at = new Date(Date.now() - min * 60000).toISOString(); db.events[a.number].forEach((e) => { e.created_at = at; }); a.updated_at = at;
-    const b = db.newIssue(plan(1, { after: [a.number] }), OWNER, { title: "[plan] 뒤", labels: [{ name: "orch:wait" }] }); await fire("schedule", {}); await fire("schedule", {}); assert.equal(state(b.number)?.status, want, `${min}분`);
+    const b = db.newIssue(plan(1, { after: [a.number] }), OWNER, { title: "[plan] 뒤", labels: [{ name: "orch:wait" }] }); await fire("schedule", {}); await fire("schedule", {}); assert.equal(state(b.number)?.status, ONE ? "implementing" : want, `${min}분`); if (ONE) assert.deepEqual(labels(a.number).filter((l) => /starting|cancel/.test(l)), [], "한 줄: 놓친 취소를 바로 처리해 기다릴 것이 없음");
   }
   // 옛 취소 라벨이 남은 채 다시 연 계획
   closeAll(); const old = outagePlan(1, { labels: [{ name: "orch:cancel" }] }); await goOn(old); assert.equal(state(old.number).status, "implementing"); closeAll();
@@ -5253,7 +5280,7 @@ test("2.100.5 취소 경합: 취소 뒤에 도착한 검수 통과는 저장하�
     set(v) { this._m = v; if (v && !cancelled) { cancelled = true; db.issues[n].body = C.composeBody(db.issues[n].body, C.parsePlan(db.issues[n].body).plan, { ...state(n), status: "cancelled", reason: "orch:cancel 라벨" }); } },
   });
   void origAssign;
-  await assert.rejects(codexSays(pr, H("c2"), "completed", false), { name: "CancelledRace" }, "이 이벤트 처리는 멈춤(명령줄에서는 정상 종료)");
+  await raced(codexSays(pr, H("c2"), "completed", false), { name: "CancelledRace" }, "이 이벤트 처리는 멈춤(명령줄에서는 정상 종료)");
   assert.equal(state(n).status, "cancelled", "취소를 덮어쓰지 않음");
   const opened = Object.values(db.issues).filter((i) => i.pull_request && i.head?.ref === C.runBranch(n));
   assert.ok(opened.every((p) => p.state === "closed"), "그새 연 최종 PR은 닫힘");
@@ -5756,6 +5783,7 @@ test("2.139.0 순찰 G10: 소유자가 붙인 orch:go가 10분째 남은 계획�
   const missed = mk(OWNER.login, old);
   const before = db.dispatches.length;
   await fire("schedule", {});
+  if (ONE) return assert.deepEqual(db.dispatches.slice(before).map((d) => d.issue), [String(fresh.number), String(missed.number)], "한 줄: 소유자가 붙였으면 10분을 기다리지 않고 바로");
   assert.deepEqual(db.dispatches.slice(before), [{ issue: String(missed.number), mode: "implement", step: "1" }], "놓친 계획 하나만 시작");
   assert.ok(!missed.labels.some((l) => l.name === "orch:go"), "start()가 orch:go를 뗌 — 다음 순찰이 또 시작하지 않음");
   assert.ok(db.comments[missed.number].some((c) => /처리하지 못한 채 10분이 지나/.test(c.body)), "왜 시작했는지 댓글");
@@ -7287,7 +7315,7 @@ test("2.184.0 [구조] 저장 경합: 처리 중에 다른 줄이 run을 멈춤(
   const pr = state(n).pr;
   ciPass(H("d4"));
   raceOnMerge(pr, n, (st) => ({ ...st, status: "blocked", reason: "다른 줄이 멈춤" }));
-  await assert.rejects(codexSays(pr, H("d4"), "completed", false), { name: "HaltedRace" }, "이 이벤트 처리는 멈춤(명령줄에서는 정상 종료)");
+  await raced(codexSays(pr, H("d4"), "completed", false), { name: "HaltedRace" }, "이 이벤트 처리는 멈춤(명령줄에서는 정상 종료)");
   assert.equal(state(n).status, "blocked", "멈춤을 덮어쓰지 않음");
   assert.equal(state(n).reason, "다른 줄이 멈춤");
 });
@@ -8978,4 +9006,134 @@ test("2.250.0 부탁 라벨(orch:ask): 열린 것·닫힌 것은 계획 쓰기�
   r = await put(ask({ labels: [] }));
   assert.deepEqual([r.calls, r.note], [0, ""], "그새 라벨을 뗀 것만 조용히");
   for (const i of Object.values(db.issues)) i.labels = i.labels.map((l) => (l.name ? l : { name: l })).filter((l) => l.name !== "orch:ask");
+});
+
+// ---------------------------------------------------------------- 2.251.0 한 줄(ORCH_ONE_QUEUE)
+/**
+ * 계획을 처음부터 끝까지 도는 작은 세상: 맡긴 AI 일(만들기·고치기·검수)을 끝내 주고, 그때마다 이벤트로 엔진을 깨운다. rnd로 이벤트를 잃거나(lose) 두 번
+ * 보내거나(dup) 판단하는 die.wake번째 실행이 GitHub를 die.call번 부른 뒤 죽게 한다. 스텝마다 첫 검수는 FAIL, 다음은 PASS. 돌려주는 값 = 맡긴 AI 일(이름 → 횟수).
+ */
+async function oneQueueWorld(bodies, { rnd = () => 1, lose = 0, dup = 0, die = {} } = {}) {
+  const old = { q: process.env.ORCH_ONE_QUEUE, s: process.env.ORCH_CLOCK_SKEW_MS }; Object.assign(process.env, { ORCH_ONE_QUEUE: "on", ORCH_CLOCK_SKEW_MS: "0" });
+  closeAll(); const left = { ...db }; Object.assign(db, { issues: {}, reviewRuns: [], workRuns: [], cancelledRuns: [], screensRun: null, impactMap: null, finalSha: null, compareFiles: ["src/text.mjs"], compareCommits: {}, prFiles: {}, unmergeable: null, behindBy: 0, compareBehind: {} });   // 앞 시험이 남긴 계획·가짜 응답 없이
+  const ns = bodies.map((b) => db.newIssue(b, OWNER, { title: "[plan] 한 줄" }).number), calls = {}, count = (k) => (calls[k] = (calls[k] ?? 0) + 1), seen = { lost: 0, twice: 0, died: 0, wakes: 0 };
+  let w = db.dispatches.length, r = db.reviews.length, head = 0;
+  const wake = async (name, ev) => {
+    if (rnd() < lose) { seen.lost++; process.env.GITHUB_EVENT_NAME = name; return leaveTraces(name, ev); }   // 일은 일어났지만 엔진은 안 깸
+    for (const times = rnd() < dup ? (seen.twice++, 2) : 1, i = { v: 0 }; i.v < times; i.v++) {
+      let left = ++seen.wakes === die.wake ? die.call : Infinity;
+      db.outage = left === Infinity ? null : { left: Infinity, hit: () => --left < 0 };
+      await fire(name, ev).catch((e) => { if (left > 0) throw e; });
+      db.outage = null;
+      if (left < 0) { seen.died++; for (const n of ns) delete db.refs[`orch-lock/run-${n}`]; }   // 죽은 실행의 잠금은 5분 뒤 넘겨받는다
+    }
+  };
+  try {
+    for (const n of ns) await wake("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
+    for (let turn = 0, idle = 0; ns.some((n) => state(n)?.status !== "done") && idle < 8; turn++) {
+      assert.ok(turn < 300, "끝나지 않음");
+      idle++;
+      while (w < db.dispatches.length) {
+        const d = db.dispatches[w++], n = Number(d.issue), step = Number(d.step), k = `#${ns.indexOf(n)} ${d.mode} ${step}`, sh = H(`${(++head).toString(16).padStart(4, "0")}ab`); idle = 0; count(k); aged(ns, 3); await later();
+        if (d.mode === "implement") db.refs[C.stepBranch(n, step)] = sh; else db.issues[C.laneView?.(state(n), step)?.pr ?? state(n).lanes?.[step]?.pr ?? state(n).pr].head.sha = sh;
+        await publish(n, d.mode, step); ciPass(sh);
+        await wake("workflow_run", { workflow: { name: "claude-work" }, workflow_run: { name: "claude-work", display_title: `claude-work #${n} ${d.mode} step ${step}`, conclusion: "success" } });
+      }
+      while (r < db.reviews.length) {
+        const v = db.reviews[r++], pr = Number(v.pr), k = `#${ns.indexOf(Number(v.issue))} review ${C.parsePrMarker(db.issues[pr].body)?.step ?? "final"}`; idle = 0; count(k); aged(ns, 3); await later();
+        const fail = calls[k] === 1; db.addComment(pr, C.claudeReviewComment({ sha: v.sha, verdict: fail ? "FAIL" : "PASS", summary: "s", findings: fail ? [{ path: "src/text.mjs", line: 1, body: "지적" }] : [], runUrl: "u", reviewer: v.reviewer ?? "claude" }), { login: "github-actions[bot]", id: 41898282, type: "Bot" });
+        await wake("workflow_run", { workflow: { name: "claude-review" }, workflow_run: { name: "claude-review", display_title: `claude-review #${v.issue} pr ${pr}`, conclusion: "success" } });
+      }
+      for (const n of ns) { const f = state(n)?.finalPr; if (f && !db.issues[f].merged_at && !db.checks[db.issues[f].head.sha]) { idle = 0; ciPass(db.issues[f].head.sha); await wake("workflow_run", { workflow: { name: "ci" }, workflow_run: { name: "ci", conclusion: "success", pull_requests: [{ number: f }] } }); } }
+      if (idle) { if (idle > 1) aged(ns, 15); await fire("schedule", {}); }   // 아무 일도 안 온 채 시간이 지남 → 순찰이 깨운다
+    }
+    return { calls, seen, ns, status: ns.map((n) => state(n)?.status) };
+  } finally { db.outage = null; for (const k of ["issues", "screensRun", "impactMap", "finalSha", "compareFiles", "compareCommits", "prFiles", "unmergeable", "behindBy", "compareBehind"]) db[k] = left[k]; for (const [k, v] of [["ORCH_ONE_QUEUE", old.q], ["ORCH_CLOCK_SKEW_MS", old.s]]) if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+}
+/** 시간이 흐른 것처럼: 이 계획들의 상태·Issue·이벤트·댓글·실행에 적힌 모든 시각을 min분 앞으로 옮긴다. */
+const aged = (ns, min) => {
+  const back = (x) => JSON.parse(JSON.stringify(x), (k, v) => (typeof v === "string" && /^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(v) ? new Date(Date.parse(v) - min * 60_000).toISOString() : v));
+  for (const i of Object.values(db.issues)) if (ns.includes(i.number) || ns.includes(C.parsePrMarker(i.body)?.issue)) {
+    i.updated_at ??= new Date().toISOString();
+    if (i.labels.some((l) => l.name === "orch:starting") && !db.events[i.number].some((e) => e.label.name === "orch:starting")) db.events[i.number].push({ event: "labeled", label: { name: "orch:starting" }, actor: OWNER, created_at: new Date().toISOString() });
+    for (const k of ["updated_at", "created_at", "merged_at", "closed_at"]) if (i[k]) i[k] = back(i[k]);
+    const st = C.readState(i.body); if (st && !i.pull_request) i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, back(st));
+    for (const k of ["events", "comments"]) if (db[k]?.[i.number]) for (const e of db[k][i.number]) Object.assign(e, back({ created_at: e.created_at, updated_at: e.updated_at }));
+  }
+  for (const k of ["workRuns", "reviewRuns"]) db[k] = back(db[k]);
+};
+const seeded = (n) => () => ((n = (n * 1103515245 + 12345) % 2147483648) / 2147483648);
+
+test("2.251.0 한 줄 [놓침·겹침]: 깨우는 신호를 잃거나 같은 신호가 두 번 와도 계획 둘이 끝까지 가고, AI는 신호가 온전할 때와 똑같은 횟수만 부른다", async () => {
+  const bodies = [plan(2), lanePlan()], base = await oneQueueWorld(bodies);
+  assert.deepEqual(base.status, ["done", "done"], JSON.stringify(base));
+  let lost = 0, twice = 0;
+  for (let s = 1; s <= 8; s++) {
+    const got = await oneQueueWorld(bodies, { rnd: seeded(s * 7919), lose: 0.4, dup: 0.4 });
+    assert.deepEqual([got.status, got.calls], [base.status, base.calls], `${s}`); lost += got.seen.lost; twice += got.seen.twice;
+  }
+  assert.ok(lost > 20 && twice > 20, `${lost} ${twice}`);
+});
+
+test("2.251.0 한 줄 [실패·되풀이]: 판단하는 실행이 중간에 죽어도(취소·시간 초과·GitHub 장애) 다음에 깬 실행이 이어서 끝까지 가고, AI를 더 부르지 않는다", { skip: ONE && "같은 시험을 flow.test가 이미 함" }, async () => {
+  // 한 번에 한 자리씩 죽인다. 여기서는 고르게 뽑은 자리만(모든 자리 약 900곳은 KILL_EVERY=1로 — 12-25에 모두 통과).
+  const bodies = [plan(2), lanePlan()], base = await oneQueueWorld(bodies), sorted = (o) => Object.entries(o).sort(), every = Number(process.env.KILL_EVERY ?? 41);
+  let died = 0;
+  const one = async (wake, call) => {
+    const got = await oneQueueWorld(bodies, { die: { wake, call } });
+    if (got.seen.died) { died++; assert.deepEqual([got.status, sorted(got.calls)], [["done", "done"], sorted(base.calls)], `깨우기 ${wake}, 호출 ${call}`); }
+    return got.seen.died;
+  };
+  for (let wake = 1; wake <= base.seen.wakes; wake++) for (let call = (wake * 7) % every; await one(wake, call); call += every);
+  assert.ok(died > 12, `${died}`);
+});
+
+test("2.251.0 한 줄 [놓침]: 순찰이 뒤에 온 이벤트에 밀려 오래 못 돌았으면 다음 실행이 저장소 규칙까지 본다(순찰이 돌았으면 안 봄)", async () => {
+  const old = process.env.ORCH_ONE_QUEUE; process.env.ORCH_ONE_QUEUE = "on"; closeAll();
+  const at = (min) => [{ event: "repository_dispatch", created_at: new Date(Date.now() - min * 60_000).toISOString() }, { event: "workflow_run", created_at: new Date().toISOString() }];
+  try {
+    for (const [runs, want] of [[at(10), 0], [at(60), 1], [[], 1]]) {
+      const merges = db.pmMerges ?? 0, pr = db.newIssue("PM", OWNER, { pull_request: {}, labels: [{ name: "orch:pm" }], head: { ref: "pm/x", sha: sha("a") }, base: { ref: "main" } });
+      db.patrolRuns = runs; await ciDone(pr.number); assert.equal((db.pmMerges ?? 0) - merges, want, JSON.stringify(runs)); pr.state = "closed";
+    }
+  } finally { db.patrolRuns = undefined; if (old === undefined) delete process.env.ORCH_ONE_QUEUE; else process.env.ORCH_ONE_QUEUE = old; closeAll(); }
+});
+
+test("2.251.0 한 줄 [겹침]: 실행 목록을 읽는 사이 AI 작업이 끝나 결과가 올라오면, 옛 모습으로 실패 처리하지 않고 검수도 한 번만", async () => {
+  const old = process.env.ORCH_ONE_QUEUE; process.env.ORCH_ONE_QUEUE = "on"; closeAll();
+  try {
+    const i = outagePlan(), n = i.number; await goOn(i); assert.equal(state(n).status, "implementing"); db.refs[C.stepBranch(n, 1)] = sha("a"); await later();
+    const reviews = db.reviews.length, works = db.dispatches.length; let landed = false;
+    db.workRuns = [{ display_title: `claude-work #${n} implement step 1`, status: "completed", conclusion: "failure", created_at: new Date().toISOString() }];   // publish 잡까지 끝났지만 실행은 실패로 표시
+    db.outage = { left: Infinity, hit: async (m, p) => { if (!landed && p === "/actions/workflows/claude-work.yml/runs") { landed = true; await publish(n, "implement", 1); } return false; } };
+    await ciDone(1); db.outage = null; assert.ok(landed);
+    assert.equal(state(n).status, "reviewing", state(n).reason); assert.equal(db.reviews.length, reviews + 1); assert.equal(db.dispatches.length, works);
+  } finally { db.outage = null; db.workRuns = []; if (old === undefined) delete process.env.ORCH_ONE_QUEUE; else process.env.ORCH_ONE_QUEUE = old; closeAll(); }
+});
+
+test("2.251.0 한 줄 [순서]: 취소를 붙이고 닫은(또는 닫고 취소를 붙인) 반영 직전 계획은 합치지 않고 취소, 도는 계획에 취소·시작을 잇달아 붙이면 취소하고 새로 시작", async () => {
+  const old = process.env.ORCH_ONE_QUEUE; process.env.ORCH_ONE_QUEUE = "on"; closeAll();
+  const mark = (n, name, min) => { const i = db.issues[n]; if (!i.labels.some((l) => l.name === name)) i.labels.push({ name }); ((db.events ??= {})[n] ??= []).push({ event: "labeled", label: { name }, actor: { login: "o" }, created_at: new Date(Date.now() - min * 60_000).toISOString() }); };
+  try {
+    const i = outagePlan(1, { labels: [{ name: "orch:run" }], closed_by: { login: "o" } }), n = i.number, fsha = "f0".repeat(20), pr = db.newIssue(C.prMarker?.(n, "final") ?? "최종", OWNER, { title: "최종", pull_request: {}, head: { ref: C.runBranch(n), sha: fsha }, base: { ref: "main" } });
+    i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: n, status: "finalizing", step: 1, passed: { 1: 1 }, finalPr: pr.number, startedAt: new Date(Date.now() - 9e5).toISOString(), updatedAt: new Date().toISOString() }); ciPass(fsha);
+    mark(n, "orch:go", 15); mark(n, "orch:cancel", 1); i.labels = i.labels.filter((l) => l.name !== "orch:go"); i.state = "closed";
+    await ciDone(1); assert.equal(state(n).status, "cancelled"); assert.ok(!pr.merged_at); closeAll();
+    const j = outagePlan(), m = j.number; await goOn(j); assert.equal(state(m).status, "implementing"); const works = db.dispatches.length, first = state(m).startedAt; await later();
+    db.events[m] = []; mark(m, "orch:go", 15); mark(m, "orch:cancel", 0); mark(m, "orch:go", -0.001);
+    await ciDone(1); assert.equal(state(m).status, "implementing"); assert.equal(db.dispatches.length, works + 1, "새로 맡김"); assert.notEqual(state(m).startedAt, first); assert.ok(!labels(m).some((l) => /go|cancel/.test(l)));
+  } finally { if (old === undefined) delete process.env.ORCH_ONE_QUEUE; else process.env.ORCH_ONE_QUEUE = old; closeAll(); }
+});
+
+test("2.251.0 [실패] 동시 실행 계획의 마지막 스텝을 합치고 최종 PR을 열기 전에 끊기면, 합친 갈래로 스텝 PR을 또 열지 않고 최종 PR을 연다", async () => {
+  closeAll();
+  const p = C.parsePlan(plan(2)).plan, st = { status: "implementing", pr: null, lanes: null, passed: { 1: 5, 2: 6 } };
+  assert.ok(R.finalLeft(st, p));
+  for (const x of [{ status: "fixing" }, { pr: 7 }, { finalPr: 8 }, { lanes: {} }, { passed: { 1: 5 } }]) assert.ok(!R.finalLeft({ ...st, ...x }, p), JSON.stringify(x));
+  for (const [min, want] of [[TIMERS.recoverMergedMin - 1, ONE ? "finalizing" : "implementing"], [TIMERS.recoverMergedMin + 1, "finalizing"]]) {
+    const i = db.newIssue(plan(1), OWNER, { labels: [{ name: "orch:run" }] }), n = i.number, pr = db.newIssue("스텝", OWNER, { pull_request: {}, state: "closed", merged_at: new Date().toISOString(), head: { ref: C.stepBranch(n, 1), sha: sha("a") }, base: { ref: C.runBranch(n) } }).number;
+    Object.assign(db.refs, { [C.runBranch(n)]: sha("b"), [C.stepBranch(n, 1)]: sha("a") }); const at = new Date(Date.now() - min * 60_000).toISOString(), prs = () => Object.values(db.issues).filter((x) => x.pull_request && x.head?.ref === C.stepBranch(n, 1)).length;
+    i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: n, status: "implementing", step: 1, attempt: 1, retries: 0, pr: null, finalPr: null, lanes: null, passed: { 1: pr }, stepInfo: {}, requestedAt: at, updatedAt: at });
+    await fire("schedule", {}); assert.equal(state(n).status, want, `${min}분`); assert.equal(prs(), 1); closeAll();
+  }
 });
