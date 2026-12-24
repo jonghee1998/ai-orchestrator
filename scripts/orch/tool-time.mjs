@@ -10,7 +10,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { QUOTED_RE, HEREDOC_RE, shardedFullTests, fullSuiteCommand, FULL_SUITE_BLOCK, splitsPytest } from "./ci-shape.mjs";
+import { QUOTED_RE, HEREDOC_RE, fullTestsInCi, usesRelated, fullSuiteCommand, FULL_SUITE_BLOCK, splitsPytest } from "./ci-shape.mjs";
 
 export const LOG_NAME = "orch-tool-times.jsonl";
 const logPath = (env = process.env) => env.ORCH_TOOL_TIME_LOG || path.join(env.RUNNER_TEMP || ".", LOG_NAME);
@@ -141,18 +141,18 @@ export function formatSummary(sum, { top = 8 } = {}) {
 
 const shq = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 /** 훅 설정: 모든 도구 앞뒤로 이 스크립트를 부른다. 기록 파일 경로를 명령에 박아 Claude가 환경 변수를 넘기지 않아도 같은 곳에 쓴다. */
-export function settingsJson(scriptPath, logFile = null, { guard = null } = {}) {
+export function settingsJson(scriptPath, logFile = null, { guard = null, related = true } = {}) {
   const cmd = `node ${shq(scriptPath)} hook${logFile ? ` ${shq(logFile)}` : ""}`;
   const hook = [{ matcher: "*", hooks: [{ type: "command", command: cmd, timeout: 5 }] }];
-  // 2.192.0: CI가 전체 테스트를 나눠 도는 저장소(guard = 그 워크플로 파일 이름)는 Bash 앞에 전체 테스트 막기 훅을 하나 더 단다(ci-shape.fullSuiteCommand).
-  const pre = guard ? [...hook, ...guardSettingsJson(scriptPath, guard, logFile).hooks.PreToolUse] : hook;
+  // 2.192.0: 전체 테스트를 CI에 맡기는 저장소(guard = 그 워크플로 파일 이름)는 Bash 앞에 전체 테스트 막기 훅을 하나 더 단다(ci-shape.fullSuiteCommand).
+  const pre = guard ? [...hook, ...guardSettingsJson(scriptPath, guard, logFile, related).hooks.PreToolUse] : hook;
   return { hooks: { PreToolUse: pre, PostToolUse: hook, PostToolUseFailure: hook, PermissionDenied: hook } };
 }
 
-/** 2.192.0: 막기 훅만 든 설정(guard가 없으면 {}). */
-export function guardSettingsJson(scriptPath, guard, logFile = null) {
+/** 2.192.0: 막기 훅만 든 설정(guard가 없으면 {}). related(2.258.1): 관련 테스트 도구를 안 쓰는 저장소면 훅에도 끔을 넘겨 막는 글이 예전 그대로다(검수 잡의 Claude 단계에는 스위치 값이 없음). */
+export function guardSettingsJson(scriptPath, guard, logFile = null, related = true) {
   if (!guard) return {};
-  return { hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: `node ${shq(scriptPath)} guard ${shq(guard)}${logFile ? ` ${shq(logFile)}` : ""}`, timeout: 5 }] }] } };
+  return { hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: `${related ? "" : "ORCH_RELATED_TESTS=off "}node ${shq(scriptPath)} guard ${shq(guard)}${logFile ? ` ${shq(logFile)}` : ""}`, timeout: 5 }] }] } };
 }
 
 /**
@@ -192,12 +192,12 @@ async function main(argv) {
     process.stderr.write(`${d.reason}\n(막은 명령: ${String(d.hit).slice(0, 120)})\n`);
     return 2;
   }
-  // 2.192.0: 경우 표 채우기·지적 고치기 Claude용(미리 검수는 2.208.0부터 settings) — 시간 재기 없이 전체 테스트 막기 훅만(CI가 나눠 돌지 않는 저장소면 빈 설정 {}).
+  // 2.192.0: 경우 표 채우기·지적 고치기 Claude용(미리 검수는 2.208.0부터 settings) — 시간 재기 없이 전체 테스트 막기 훅만(전체 테스트를 CI에 맡기지 않는 저장소면 빈 설정 {}).
   if (mode === "guard-settings") {
     const file = arg || path.join(process.env.RUNNER_TEMP || ".", "orch-guard-settings.json");
     let guard = null;
-    try { guard = shardedFullTests("."); } catch { /* 못 읽으면 막지 않음 */ }
-    fs.writeFileSync(file, JSON.stringify(guardSettingsJson(fileURLToPath(import.meta.url), guard), null, 2));
+    try { guard = fullTestsInCi("."); } catch { /* 못 읽으면 막지 않음 */ }
+    fs.writeFileSync(file, JSON.stringify(guardSettingsJson(fileURLToPath(import.meta.url), guard, null, usesRelated(".")), null, 2));
     console.log(file);
     return 0;
   }
@@ -205,9 +205,9 @@ async function main(argv) {
     const file = arg || path.join(process.env.RUNNER_TEMP || ".", "orch-tool-time-settings.json");
     const log = path.resolve(logPath());
     let guard = null;
-    try { guard = shardedFullTests("."); } catch { /* 못 읽으면 막지 않음(예전 동작) */ }
-    fs.writeFileSync(file, JSON.stringify(settingsJson(fileURLToPath(import.meta.url), log, { guard }), null, 2));
-    if (guard) console.error(`[tool-time] CI가 전체 테스트를 나눠 돌림(${guard}) — 구현 중 전체 테스트 명령은 훅으로 막음`);
+    try { guard = fullTestsInCi("."); } catch { /* 못 읽으면 막지 않음(예전 동작) */ }
+    fs.writeFileSync(file, JSON.stringify(settingsJson(fileURLToPath(import.meta.url), log, { guard, related: usesRelated(".") }), null, 2));
+    if (guard) console.error(`[tool-time] 전체 테스트는 CI가 돌림(${guard}) — 구현 중 전체 테스트 명령은 훅으로 막음`);
     try { fs.writeFileSync(log, ""); } catch { /* 없음 */ }
     console.log(file);
     return 0;

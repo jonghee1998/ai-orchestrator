@@ -7633,12 +7633,20 @@ test("2.169.0 [경로] prepare: CI가 전체 테스트를 shard로 나눠 돌리
     g(work, "push", "-q", "origin", `HEAD:refs/heads/${C.runBranch(n)}`, "HEAD:refs/heads/main");
   } });
   assert.equal(sharded.skip, "false");
-  assert.ok(sharded.prompt.includes(C.IMPL_TESTS_CI), "CI에 전체를 맡기는 규칙");
+  assert.ok(sharded.prompt.includes(C.IMPL_TESTS_CI), "CI에 전체를 맡기는 규칙(package.json을 못 읽으면 관련 테스트 도구는 말하지 않음)");
+  // 2.258.1: npm test를 그대로 따라 할 수 있으면 관련 테스트 도구를 알려 주고, 끄면 예전 글
+  const withPkg = (sw) => prepareModel(plan(1), sw, { before: ({ n, g, work }) => {
+    fs.mkdirSync(path.join(work, ".github/workflows"), { recursive: true });
+    fs.writeFileSync(path.join(work, ".github/workflows/ci.yml"), "on: pull_request\njobs:\n  t:\n    runs-on: x\n    steps:\n      - run: npm test\n");
+    fs.writeFileSync(path.join(work, "package.json"), JSON.stringify({ scripts: { test: "node --test tests/*.test.mjs" } }));
+    g(work, "add", "."); g(work, "commit", "-qm", "ci"); g(work, "push", "-q", "origin", `HEAD:refs/heads/${C.runBranch(n)}`, "HEAD:refs/heads/main");
+  } });
+  assert.ok((await withPkg({})).prompt.includes(C.IMPL_TESTS_REL)); assert.ok((await withPkg({ ORCH_RELATED_TESTS: "off" })).prompt.includes(C.IMPL_TESTS));
   assert.ok(!sharded.prompt.includes(C.IMPL_TESTS), "예전 '전체 한 번' 규칙은 없음");
   // [없음] shard가 없는 저장소는 예전 규칙 그대로
   const plainRepo = await prepareModel(plan(1), {});
   assert.ok(plainRepo.prompt.includes(C.IMPL_TESTS));
-  assert.ok(!plainRepo.prompt.includes(C.IMPL_TESTS_CI));
+  assert.ok(![C.IMPL_TESTS_CI, C.IMPL_TESTS_REL].some((t) => plainRepo.prompt.includes(t)));
 });
 
 test("2.227.0 [경로] prepare: npm test가 pytest를 나눠 돌리는 저장소면 구현 지시와 미리 검수 지시가 관련 테스트도 -n auto로 돌리게 함", async () => {

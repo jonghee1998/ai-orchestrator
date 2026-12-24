@@ -19,6 +19,7 @@ import { bashRule, STEP_REVIEW_BASH, PREREVIEW_BASH } from "./bash-rule.mjs";   
 import { kst as kstText, WD_KO as WEEKDAY_KO } from "./iso-time.mjs"; export { WEEKDAY_KO };   // 2.159.0 한국 시각 표시 한 곳
 import { LIMIT_MAX_MS } from "./limit.mjs";
 import { escRe } from "./data-files.mjs";
+import { RELATED_CMD } from "./ci-shape.mjs";   // 2.258.1 관련 테스트 도구
 export { isPlanIssue };
 
 export const CODEX_BOT = Object.freeze({ login: "chatgpt-codex-connector[bot]", id: 199175422, type: "Bot" });
@@ -1650,6 +1651,8 @@ export const IMPL_TESTS = "- 테스트: 작업 중에는 바꾼 코드와 관련
  * CI는 같은 커밋을 3갈래로 약 4분 48초에 돌린다. 실패하면 엔진이 실패 기록(2.165.0)과 함께 고치기를 맡긴다.
  */
 export const IMPL_TESTS_CI = "- 테스트: 작업 중에는 바꾼 코드와 관련된 테스트 파일만 돌린다(예: `node --test tests/x.test.mjs`, `python3 -m pytest -q tests/test_x.py`). 이 저장소는 전체 테스트가 길어 CI가 여러 갈래로 나눠 같은 커밋에서 돌리고 엔진이 결과를 확인한다(실패하면 실패한 검사 기록과 함께 고치기가 온다). 그러니 끝내기 전에 전체(`npm test`)는 돌리지 않는다. 대신 끝내기 전에 타입 검사(있으면)와, 바꾼 파일을 이름·경로로 읽는 기존 테스트 파일까지 포함한 관련 테스트를 **앞에서(백그라운드 아님) 끝까지** 돌려 통과시킨다. 새 기능에는 테스트를 추가한다.";
+/** 2.258.1: 위 줄의 관련 테스트 도구판(ORCH_RELATED_TESTS 켬). 끄면 예전 글(_CI)이 글자 그대로 간다. */
+export const IMPL_TESTS_REL = "- 테스트: 작업 중에는 바꾼 코드와 관련된 테스트 파일만 돌린다(예: `node --test tests/x.test.mjs`, `python3 -m pytest -q tests/test_x.py`). 전체 테스트는 CI가 같은 커밋에서 돌리고 엔진이 결과를 확인한다(실패하면 실패한 검사 기록과 함께 고치기가 온다). 그러니 끝내기 전에 전체(`npm test`)는 돌리지 않는다. 대신 끝내기 전에 `" + RELATED_CMD + "`를 **앞에서(백그라운드 아님) 끝까지** 돌려 통과시킨다 — 이번에 바꾼 파일의 관련 테스트와 타입 검사를 골라 돌리고 실패한 것만 보여 준다. 이미 통과했고 그 뒤 코드를 안 바꿨으면 다시 돌리지 않는다. 새 기능에는 테스트를 추가한다.";
 
 /** 고치기 지시: CI가 실패했을 때 원인 찾기(기본 — 같은 명령을 로컬에서). */
 export const FIX_CI_LOCAL = "로컬에서 같은 명령(npm test 등)을 실행해 원인을 찾아 고친다.";
@@ -1659,11 +1662,13 @@ export const FIX_CI_LOCAL = "로컬에서 같은 명령(npm test 등)을 실행�
  * (퀀트에서 전체 `npm test` 한 번은 9분 39초~10분 — #658 2단계 구현·고치기 잡의 도구 시간 기록).
  */
 export const FIX_CI_LOCAL_CI = "아래 실패 기록에 나온 테스트 파일·검사만 로컬에서 다시 돌려 원인을 찾아 고친다. 이 저장소는 전체 테스트가 길어 CI가 같은 커밋에서 여러 갈래로 나눠 돌리므로 전체(`npm test`)는 다시 돌리지 않는다. 실패 기록이 없거나 어느 테스트인지 모르면, 실패한 체크 이름과 바꾼 파일로 관련 테스트를 골라 돌린다.";
+export const FIX_CI_LOCAL_REL = "아래 실패 기록에 나온 테스트 파일·검사만 로컬에서 다시 돌려 원인을 찾아 고친다. CI가 같은 커밋에서 전체를 돌리므로 전체(`npm test`)는 다시 돌리지 않는다. 실패 기록이 없거나 어느 테스트인지 모르면, 실패한 체크 이름과 바꾼 파일로 관련 테스트를 골라 돌린다.";
 
 /** main 충돌 풀기 지시의 테스트 줄(기본 — 저장소 검사 전체). */
 export const MERGE_TESTS = "- 테스트(`npm test` 등 이 저장소의 검사)를 실행해 통과시킨다.";
 /** 2.173.0: 전체 테스트를 CI가 나눠 돌리는 저장소는 충돌 풀기도 전체를 다시 돌리지 않는다(2.169.0·2.171.0과 같은 판단). */
 export const MERGE_TESTS_CI = "- 테스트: 타입 검사(있으면)와, 충돌을 푼 파일·양쪽이 바꾼 파일을 이름·경로로 읽는 테스트 파일을 **앞에서(백그라운드 아님) 끝까지** 돌려 통과시킨다. 이 저장소는 전체 테스트가 길어 CI가 같은 커밋에서 여러 갈래로 나눠 돌리므로 전체(`npm test`)는 다시 돌리지 않는다(실패하면 실패 기록과 함께 고치기가 온다).";
+export const MERGE_TESTS_REL = "- 테스트: 타입 검사(있으면)와, 충돌을 푼 파일·양쪽이 바꾼 파일을 이름·경로로 읽는 테스트 파일을 **앞에서(백그라운드 아님) 끝까지** 돌려 통과시킨다. CI가 같은 커밋에서 전체를 돌리므로 전체(`npm test`)는 다시 돌리지 않는다(실패하면 실패 기록과 함께 고치기가 온다).";
 
 /**
  * 2.192.0(#895 검수 참고): 선행 계획(after)이 끝나 대기 계획을 시작할 때의 안내. 방금 끝난 계획(doneN)이 그 계획의 after에 있으면 그 번호만,
@@ -1675,7 +1680,7 @@ export function afterStartText(doneN, after) {
   return `▶️ 선행 계획 ${shown.map((x) => `#${x}`).join(", ")}이 끝나 시작합니다.`;
 }
 
-/** 구현 지시의 도구 규칙 줄(기본). 2.192.0: 상수로 — CI가 전체를 나눠 도는 저장소는 testsRule이 아래 _CI로 바꾼다. */
+/** 구현 지시의 도구 규칙 줄(기본). 2.192.0: 상수로 — 전체를 CI에 맡기는 저장소는 testsRule이 아래 _CI·_REL로 바꾼다. */
 export const IMPL_TOOL_RULE = "- **도구 규칙(필수, 엔진이 실행 기록으로 확인)**: ① 끝내기 전에 검증 명령(`npm test`·타입 검사·빌드 등 저장소에 있는 것)을 실행한다. `.claude/skills/verification-loop`가 있으면 Skill 도구로 그 절차를 따른다. ② 화면 파일(`docs/impact-map.json`의 `uiPaths`)을 바꾸면 먼저 `.claude/skills/impeccable/SKILL.md`를 읽고(또는 Skill 도구) 따른다. 빠지면 커밋에 '도구 규칙 위반'이 붙고 검수에서 FAIL된다.";
 /**
  * 2.192.0 [시간]: 기본 줄의 `npm test`가 IMPL_TESTS_CI('전체는 돌리지 않는다')와 부딪혀, 계획 맥락·완료 기준의 'npm test 통과'와 함께
@@ -1683,12 +1688,21 @@ export const IMPL_TOOL_RULE = "- **도구 규칙(필수, 엔진이 실행 기록
  * 전체 명령은 엔진 훅이 막는다고 미리 알린다(ci-shape.fullSuiteCommand·tool-time guard).
  */
 export const IMPL_TOOL_RULE_CI = "- **도구 규칙(필수, 엔진이 실행 기록으로 확인)**: ① 끝내기 전에 검증 명령(타입 검사가 있으면 그것과, 바꾼 코드의 관련 테스트 파일을 이름으로 — 예 `python3 -m pytest -q tests/test_x.py`·`node --test tests/x.test.mjs`)을 실행한다. 이 저장소는 전체 테스트(`npm test`·인자 없는 `pytest`·`node --test`)를 CI가 나눠 돌리므로, 계획·맥락·완료 기준이 'npm test 통과'를 말해도 그 확인은 CI가 하고 엔진이 이 작업에서 전체 테스트 명령을 막는다. `.claude/skills/verification-loop`가 있으면 Skill 도구로 그 절차를 따르되 전체 테스트 단계는 위 관련 테스트로 바꾼다. ② 화면 파일(`docs/impact-map.json`의 `uiPaths`)을 바꾸면 먼저 `.claude/skills/impeccable/SKILL.md`를 읽고(또는 Skill 도구) 따른다. 빠지면 커밋에 '도구 규칙 위반'이 붙고 검수에서 FAIL된다.";
+export const IMPL_TOOL_RULE_REL = "- **도구 규칙(필수, 엔진이 실행 기록으로 확인)**: ① 끝내기 전에 검증 명령(`" + RELATED_CMD + "`, 또는 타입 검사가 있으면 그것과, 바꾼 코드의 관련 테스트 파일을 이름으로 — 예 `python3 -m pytest -q tests/test_x.py`·`node --test tests/x.test.mjs`)을 실행한다. 전체 테스트(`npm test`·인자 없는 `pytest`·`node --test`)는 CI가 돌리므로, 계획·맥락·완료 기준이 'npm test 통과'를 말해도 그 확인은 CI가 하고 엔진이 이 작업에서 전체 테스트 명령을 막는다. `.claude/skills/verification-loop`가 있으면 Skill 도구로 그 절차를 따르되 전체 테스트 단계는 위 관련 테스트로 바꾼다. ② 화면 파일(`docs/impact-map.json`의 `uiPaths`)을 바꾸면 먼저 `.claude/skills/impeccable/SKILL.md`를 읽고(또는 Skill 도구) 따른다. 빠지면 커밋에 '도구 규칙 위반'이 붙고 검수에서 FAIL된다.";
+
+/** 최종 PR CI 고치기의 재현 방법. 둘째는 CI가 전체를 도는 저장소(2.258.1) — 전체 테스트는 훅이 막는다. */
+export const FINAL_CI_LOCAL = "CI 워크플로(`.github/workflows/`)에 적힌 검사(`npm test`, 문서 검사 `node scripts/orch/doc-sync.mjs origin/main` 등)를 로컬에서 그대로 돌려 실패를 재현한다.";
+export const FINAL_CI_LOCAL_REL = "실패한 검사(문서 검사면 `node scripts/orch/doc-sync.mjs origin/main`, 테스트면 실패 기록에 나온 테스트 파일)를 로컬에서 돌려 실패를 재현한다. 전체(`npm test`)는 CI가 같은 커밋에서 돌리므로 돌리지 않는다.";
 
 /** 2.169.0: 지시 속 테스트 규칙 줄을 저장소 CI 모양에 맞게 바꾼다. fullInCi가 아니거나 규칙 줄이 없으면 그대로. 2.171.0: CI 실패 고치기 줄도. 2.173.0: 충돌 풀기 테스트 줄도. 2.192.0: 도구 규칙 줄도. */
-export function testsRule(prompt, { fullInCi = false } = {}) {
+export function testsRule(prompt, { fullInCi = false, related = false } = {}) {
   const p = String(prompt ?? "");
   if (!fullInCi) return p;
-  return p.split(IMPL_TESTS).join(IMPL_TESTS_CI).split(FIX_CI_LOCAL).join(FIX_CI_LOCAL_CI).split(MERGE_TESTS).join(MERGE_TESTS_CI).split(IMPL_TOOL_RULE).join(IMPL_TOOL_RULE_CI);
+  // 2.258.1: related(관련 테스트 도구를 쓰는 저장소)면 도구를 알려 주는 글로. 아니면 2.169.0~2.192.0 글 그대로.
+  const pairs = related
+    ? [[IMPL_TESTS, IMPL_TESTS_REL], [FIX_CI_LOCAL, FIX_CI_LOCAL_REL], [MERGE_TESTS, MERGE_TESTS_REL], [IMPL_TOOL_RULE, IMPL_TOOL_RULE_REL], [FINAL_CI_LOCAL, FINAL_CI_LOCAL_REL]]
+    : [[IMPL_TESTS, IMPL_TESTS_CI], [FIX_CI_LOCAL, FIX_CI_LOCAL_CI], [MERGE_TESTS, MERGE_TESTS_CI], [IMPL_TOOL_RULE, IMPL_TOOL_RULE_CI]];
+  return pairs.reduce((s, [from, to]) => s.split(from).join(to), p);
 }
 
 /**
@@ -2075,7 +2089,7 @@ export function finalCiFixPrompt(plan, ciFailed, logNote = null) {
     `## 실패한 CI 체크\n${ci.join("\n") || "- (목록 없음: 저장소 CI 워크플로에 적힌 검사를 모두 돌려 본다)"}`,
     ...(logNote ? [String(logNote)] : []),   // 2.165.0 실패한 검사 기록(엔진이 가져옴)
     "## 할 일",
-    "- 오케스트레이터가 `origin/main`을 run 브랜치에 미리 합쳐 두었다(충돌이 없을 때). CI 워크플로(`.github/workflows/`)에 적힌 검사(`npm test`, 문서 검사 `node scripts/orch/doc-sync.mjs origin/main` 등)를 로컬에서 그대로 돌려 실패를 재현한다.",
+    `- 오케스트레이터가 \`origin/main\`을 run 브랜치에 미리 합쳐 두었다(충돌이 없을 때). ${FINAL_CI_LOCAL}`,
     "- 원인만 고친다. 문서 검사가 '함께 갱신해야 함'이라고 하면 그 문서를 실제 변경 내용에 맞게 고친다.",
     "- 검사를 끄거나 건너뛰게 하거나, 테스트를 지우거나 기대값을 느슨하게 하지 않는다. 계획 목표 밖의 기능을 더하지 않는다.",
     "- 고친 뒤 Claude가 최종 PR 전체를 다시 검수하고, 통과해야 반영된다.",
@@ -2506,7 +2520,7 @@ export function parseReviewFile(text) {
  */
 export const REVIEW_TESTS = "- 전체 테스트(`npm test`)는 CI가 같은 커밋에서 돌리고 엔진이 CI 통과를 따로 확인한다. 그러니 전체를 다시 돌리지 말고, 바뀐 코드와 관련된 테스트 파일만 실행해 결과를 확인한다(예: `node --test tests/x.test.mjs`, `python3 -m pytest -q tests/test_x.py`). 완료 기준의 'npm test 통과'는 CI 결과가 확인한다. 완료 기준에 `-k 낱말`이나 폴더로 여러 테스트 파일을 한꺼번에 고르는 명령이 적혀 있어도 같다 — 그 테스트도 CI의 전체 테스트에 들어 있으니 다시 돌리지 않고, 그중 바뀐 코드를 직접 시험하는 파일만 돌린다.";
 /** 2.227.0: 파이썬 테스트 예가 든 엔진 문장 — 나눠 돌리는 저장소면 ci-shape.pytestRule이 이 문장들의 예만 바꾼다. 빠뜨리면 ci-shape.test가 잡는다. */
-export const PYTEST_TEXTS = [IMPL_TESTS, IMPL_TESTS_CI, IMPL_TOOL_RULE_CI, REVIEW_TESTS];
+export const PYTEST_TEXTS = [IMPL_TESTS, IMPL_TESTS_CI, IMPL_TESTS_REL, IMPL_TOOL_RULE_CI, IMPL_TOOL_RULE_REL, REVIEW_TESTS];
 
 /** 2.20.0 도구 규칙(개선 4번): 커밋 단계가 실행 기록으로 찾은 위반은 검수 FAIL 사유. */
 const TOOL_RULE_REVIEW = "- 최근 커밋 메시지(`git log -1 --format=%B`)에 `## 도구 규칙 위반 (자동 확인)` 절이 있으면 FAIL하고, 그 항목을 findings에 그대로 넣는다(구현자가 수정 회차에서 규칙대로 다시 한다). 이 절은 엔진이 실행 기록으로 만든 것이라 다시 확인할 필요 없다. `## 화면 확인 경고 (자동 확인)` 절은 FAIL 사유가 아니다(화면을 직접 못 연 경우가 있음) — 그 화면 변경을 코드로 더 꼼꼼히 본다.";

@@ -25,7 +25,7 @@ import { addedLinesByFile, wordingHits, wordingMessages } from "./wording.mjs";
 import { MOCKUP_MARK } from "./mockup.mjs";   // 2.143.0 화면 시안
 import { outputWriter } from "./gh-output.mjs";
 import { isTestPath } from "./test-files.mjs";
-import { shardedFullTests, splitsPytest, pytestRule } from "./ci-shape.mjs";   // 2.192.0
+import { fullTestsInCi, usesRelated, RELATED_CMD, splitsPytest, pytestRule } from "./ci-shape.mjs";   // 2.192.0
 import { HUNK_RE } from "./diff-shape.mjs";
 
 export const CASES_FILE = ".orch/CASES.md";
@@ -429,18 +429,20 @@ export function summaryNote(res, rows, { mode } = {}) {
 
 /** 같은 작업 안에서 구현 AI를 한 번 더 부를 때 줄 지시. */
 export const VERIFY_MISSING = "검증 명령(`npm test`·`pytest`·타입 검사 등 저장소에 있는 것)을 한 번도 돌리지 않았습니다 — 이대로 검수에 가면 '도구 규칙 위반'으로 반드시 FAIL됩니다(2.114.0, 시험장 #648).";
-/** 이어 가기 지시(검증·경우 표·도구 규칙 보완)의 '전체 검증' 말. 2.192.0: 상수로 — CI가 전체를 나눠 도는 저장소는 ciVerifyRule이 _CI로 바꾼다. */
+/** 이어 가기 지시(검증·경우 표·도구 규칙 보완)의 '전체 검증' 말. 2.192.0: 상수로 — 전체를 CI에 맡기는 저장소는 ciVerifyRule이 _CI·_REL로 바꾼다. */
 export const FULL_VERIFY = "저장소의 전체 검증 명령(`npm test`, 파이썬 저장소면 `python3 -m pytest -q`)";
 /** 2.192.0 [시간]: 이어 가기 지시도 전체를 다시 돌리지 않게(구현 지시 core.IMPL_TESTS_CI와 같은 판단, 전체 명령은 엔진 훅이 막음). */
 export const FULL_VERIFY_CI = "타입 검사(있으면)와 이번에 바꾼 코드·테스트의 관련 테스트 파일을 이름으로 돌리는 검증 명령(예 `python3 -m pytest -q tests/test_x.py`·`node --test tests/x.test.mjs` — 이 저장소는 전체 테스트를 CI가 나눠 돌리고 엔진이 전체 명령을 막는다)";
+/** 2.258.1: 관련 테스트 도구판(ORCH_RELATED_TESTS 켬). */
+export const FULL_VERIFY_REL = "`" + RELATED_CMD + "`(이번에 바꾼 파일의 관련 테스트·타입 검사) 또는 관련 테스트 파일을 이름으로 돌리는 검증 명령(예 `python3 -m pytest -q tests/test_x.py`·`node --test tests/x.test.mjs` — 전체 테스트는 CI가 돌리고 엔진이 전체 명령을 막는다)";
 /** 경우 표만 모자랄 때(검증은 이미 돌림) 돌릴 테스트. */
 export const FILL_TESTS = "새로 쓰거나 고친 테스트 파일만 돌려(코드를 고쳤으면 그 코드의 테스트 파일도 함께, 전체 테스트는 PR의 CI가 다시 돌린다)";
 /** 2.227.0: 테스트를 돌리라고 시키는 이 파일의 엔진 문장(core.PYTEST_TEXTS와 같은 뜻). */
-export const PYTEST_TEXTS = [FULL_VERIFY, FULL_VERIFY_CI, FILL_TESTS];
+export const PYTEST_TEXTS = [FULL_VERIFY, FULL_VERIFY_CI, FULL_VERIFY_REL, FILL_TESTS];
 /** 2.192.0: fullInCi면 이어 가기 지시의 '전체 검증' 말을 CI용으로. 아니면 그대로. */
-export function ciVerifyRule(prompt, { fullInCi = false } = {}) {
+export function ciVerifyRule(prompt, { fullInCi = false, related = false } = {}) {
   const p = String(prompt ?? "");
-  return fullInCi ? p.split(FULL_VERIFY).join(FULL_VERIFY_CI) : p;
+  return fullInCi ? p.split(FULL_VERIFY).join(related ? FULL_VERIFY_REL : FULL_VERIFY_CI) : p;
 }
 
 /** 2.114.0: 표는 맞는데 검증 명령만 안 돌렸을 때 이어 갈 짧은 지시. */
@@ -769,14 +771,15 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     for (const m of docs) console.log(`${m} — 검수 전에 고치게 함`);
     const docsOnly = docs.length && !retry && !verifyMissing && !misses.length;
     setOutput("retry", retry || verifyMissing || misses.length || docs.length ? "true" : "false");
-    // 2.192.0: CI가 전체 테스트를 나눠 도는 저장소는 이어 가기 지시도 관련 테스트만(ciVerifyRule)
+    // 2.192.0: 전체 테스트를 CI에 맡기는 저장소는 이어 가기 지시도 관련 테스트만(ciVerifyRule)
     let fullInCi = false;
-    try { fullInCi = !!shardedFullTests("."); } catch { /* 못 읽으면 예전 지시 */ }
+    const related = usesRelated(".");
+    try { fullInCi = !!fullTestsInCi("."); } catch { /* 못 읽으면 예전 지시 */ }
     const split = splitsPytest(".");   // 2.227.0: pytest를 나눠 돌리는 저장소면 이어 가기 지시도 -n auto
     const also = docs.length ? docsAlso(docs) : "";
-    if (retry) setOutput("prompt", pytestRule(ciVerifyRule(retryPrompt(res, { mode, verifyMissing, misses }), { fullInCi }), split, PYTEST_TEXTS) + also);
+    if (retry) setOutput("prompt", pytestRule(ciVerifyRule(retryPrompt(res, { mode, verifyMissing, misses }), { fullInCi, related }), split, PYTEST_TEXTS) + also);
     else if (docsOnly) setOutput("prompt", docsPrompt(docs));
-    else if (verifyMissing || misses.length) setOutput("prompt", pytestRule(ciVerifyRule(rulesPrompt({ mode, verifyMissing, misses }), { fullInCi }), split, PYTEST_TEXTS) + also);
+    else if (verifyMissing || misses.length) setOutput("prompt", pytestRule(ciVerifyRule(rulesPrompt({ mode, verifyMissing, misses }), { fullInCi, related }), split, PYTEST_TEXTS) + also);
     // 2.158.0: 다시 채우기 한 번의 턴·시간(워크플로가 --max-turns·timeout-minutes로 씀).
     if (retry || verifyMissing || misses.length || docs.length) {
       const b = docsOnly ? FILL_BUDGET.cases : fillBudget({ verifyMissing, misses: [...misses, ...docs] });
