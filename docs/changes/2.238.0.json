@@ -1,0 +1,15 @@
+{
+  "version": "2.238.0",
+  "date": "2026-12-24",
+  "engine": true,
+  "title": "시작 전 계획에 붙인 취소도 듣기 (엔진 2.238.0)",
+  "items": [
+    "아직 시작하지 않은 계획에 취소(orch:cancel)를 붙이면 아무 일도 없었고, 자동 모드면 감사가 끝난 뒤 그대로 시작했어요. 이제 바로 취소돼요.",
+    "취소한 계획을 기다리던 다음 계획은 이어서 시작하고, 자동으로 쓴 계획이면 Issue도 닫아요.",
+    "막 시작하는 중이거나 시작이 끊긴 계획도 취소돼요. 계획을 읽을 수 없어 취소하지 못하면 이유를 적어요."
+  ],
+  "dev": "main.cancel: 상태 없는 열린 [plan]도 cancelled 저장(못 읽는 계획은 tell). orch:starting이면(끊긴 것·끝난 계획 다시 시작도) cancelled를 저장하고, 시작이 상태나 orch:wait를 남기기 직전에 notCancelled가 다시 읽어 그새 취소됐으면 그만둠(waitTurn이 orch:wait를 붙이는 한 곳). 레인 run도 saveShared·resumeLanes가 그새 취소됐으면 CancelledRace, 순찰이 시작시키거나 다시 부르는 자리(G1 차례 기다림·G7·G10·G13)도 직전에 다시 읽어 취소됐으면 그만둠(orch:go를 새로 붙이는 G7·G13은 취소 라벨만 있어도 — core.isCalledOff). cancel은 orch:wait·go·starting을 떼고 다시 읽은 뒤에 저장하고(그새 완료된 run은 덮지 않음) 저장 뒤 한 번 더 뗌. 저장 뒤 orch:run을 붙이는 곳은 markRunning, orch:wait는 waitTurn 하나(붙인 뒤 취소를 다시 봄). work-source.startPlan도 시작 직전에 isCalledOff를 봄. plan-revise.decideRevise와 plan-review publish가 core.runState가 cancelled면(publish는 취소 라벨만 있어도) 잇지 않음. cancelledState·core.isCancelled·main의 한도 상태 읽기는 상태에 적힌 Issue 번호가 다르면(복사한 본문) 보지 않음. 취소했던 계획을 다시 시작하는 사이 또 취소된 것은 cancelledUnderneath가 updatedAt으로 가름. 끝났던 계획의 재시작을 취소하면 옛 orch:done도 뗌(남으면 G9가 완료로 바꿈). G13은 끝난 계획의 재시작에 취소가 붙어 있으면 60분까지 표시를 떼지 않음. 취소 실행 자체가 실패하는 경우는 전과 같음(범위 밖).",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}

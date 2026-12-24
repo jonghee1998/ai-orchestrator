@@ -1319,6 +1319,9 @@ test("2.100.5 취소 경합 판정: isRunBranch·cancelledUnderneath", () => {
   assert.equal(C.cancelledUnderneath(rv, cx, { status: "finalizing" }), true, "취소 전 상태로 덮어쓰기 막음");
   assert.equal(C.cancelledUnderneath(rv, cx, { status: "cancelled" }), false, "취소 저장은 그대로");
   assert.equal(C.cancelledUnderneath(cx, cx, { status: "implementing" }), false, "취소된 계획 다시 시작은 허용");
+  const again = { status: "cancelled", updatedAt: "2026-01-02T00:00:00Z" };
+  assert.equal(C.cancelledUnderneath({ ...again, updatedAt: "2026-01-01T00:00:00Z" }, again, { status: "implementing" }), true, "취소했던 계획을 다시 시작하는 사이 또 취소됨(2.238.0)");
+  assert.equal(C.cancelledUnderneath(again, { ...again }, { status: "implementing" }), false);
   assert.equal(C.cancelledUnderneath(rv, rv, { status: "fixing" }), false);
   assert.equal(C.cancelledUnderneath(rv, null, {}), false);
 });

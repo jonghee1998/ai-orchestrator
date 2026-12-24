@@ -2,6 +2,7 @@ import "./test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 �
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as C from "./core.mjs";
+import fs from "node:fs"; import os from "node:os"; import path from "node:path"; import http from "node:http"; import { execFile } from "node:child_process"; import { fileURLToPath } from "node:url";
 import { decide, parseReview, previousReviews, reviewComment, reviewPrompt, planHash, roundCap, autoNext, MAX_ROUNDS } from "./plan-review.mjs";
 
 const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["npm test 통과"] }] };
@@ -220,4 +221,23 @@ test("2.200.0 고치며 스텝을 빼 작은 계획이 돼도, 지난 감사 때
   const last = { round: 1, verdict: "REVISE", findings: [{ severity: "medium" }], parts: planParts(mk(3)) };
   assert.equal(capAfter(mk(2), last), MAX_ROUNDS);
   assert.equal(autoNext({ review: last, round: 1, auto: true, plan: mk(2) }).final, false, "순찰(G7)도 같은 판단");
+});
+
+test("2.238.0 [순서] 감사하는 사이 취소된 계획은 감사 OK·수정 필요여도 시작하거나 고치지 않음(실제 publish), 취소되지 않았으면 전처럼 이어 감", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prev-cancel-")); let live = issue(); const posts = [];
+  const server = http.createServer((q, res) => { let b = ""; q.on("data", (x) => (b += x)); q.on("end", () => { if (q.method === "POST") posts.push(b); res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(q.method === "GET" ? live : {})); }); });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const hook = path.join(dir, "hook.mjs"), out = path.join(dir, "out"); fs.mkdirSync(path.join(dir, ".orch"));
+  fs.writeFileSync(hook, `const real = globalThis.fetch; globalThis.fetch = (u, o) => real(String(u).replace("https://api.github.com", "http://127.0.0.1:${server.address().port}"), o);`);
+  const next = (verdict) => new Promise((ok) => { fs.writeFileSync(out, ""); fs.writeFileSync(path.join(dir, ".orch/PLAN_REVIEW.json"), JSON.stringify({ verdict, summary: "s", findings: verdict === "OK" ? [] : [{ step: 1, severity: "high", body: "b" }] }));
+    execFile(process.execPath, ["--import", hook, fileURLToPath(new URL("./plan-review.mjs", import.meta.url)), "publish"], { cwd: dir, encoding: "utf8", env: { ...process.env, RUNNER_TEMP: dir, GITHUB_TOKEN: "t", GITHUB_REPOSITORY: "o/r", GITHUB_OUTPUT: out, ISSUE: "7", ROUND: "1", HASH: H, CLAUDE_RAN: "true", REVIEWER: "claude", ORCH_AUTO: "on" } }, (e, so, se) => ok(/^next(?:=|<<.*\n)(\w+)/m.exec(fs.readFileSync(out, "utf8"))?.[1] ?? so + se)); });
+  try {
+    assert.deepEqual([await next("OK"), await next("REVISE")], ["go", "revise"]);
+    live = issue({ body: C.composeBody(body(), C.parsePlan(body()).plan, { v: 1, issue: 7, status: "cancelled" }) });
+    assert.deepEqual([await next("OK"), await next("REVISE")], ["none", "none"]); assert.equal(posts.length, 4, "감사 글은 남김"); assert.doesNotMatch(posts[2], /자동 모드/); assert.match(posts[3], /취소됐거나 닫힌 계획이라 이어 가지 않습니다/); assert.doesNotMatch(posts[3], /다음 라운드 감사가 자동으로/);
+    live = { ...live, state: "closed" }; assert.deepEqual([await next("OK"), await next("REVISE")], ["none", "none"], "자동 계획은 취소하면 Issue가 닫힘"); assert.match(posts.at(-1), /취소됐거나 닫힌 계획/); live = issue({ state: "closed" }); assert.deepEqual([await next("OK"), await next("REVISE")], ["none", "none"], "그냥 닫힌 계획도");
+    // 취소 라벨만 붙고 아직 상태를 못 적은 때 · 취소된 다른 계획(#3)의 본문을 복사해 만든 새 계획
+    live = issue({ labels: [{ name: "orch:cancel" }] }); assert.deepEqual([await next("OK"), await next("REVISE")], ["none", "none"]);
+    live = issue({ body: C.composeBody(body(), C.parsePlan(body()).plan, { v: 1, issue: 3, status: "cancelled" }) }); assert.deepEqual([await next("OK"), await next("REVISE")], ["go", "revise"], "복사한 옛 상태는 이 계획의 취소가 아님");
+  } finally { server.close(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

@@ -267,6 +267,7 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
   if (!rm.ok) d3.push(`roadmap.json ${rm.err}`);
   else if (!Array.isArray(rm.v.setup)) d3.push("roadmap.json에 setup 없음");
   else if (!isHub && !Array.isArray(rm.v.phases)) d3.push("roadmap.json에 phases 없음");
+  if (rm.ok && rm.v.auto !== undefined && !["on", "hold"].includes(rm.v.auto)) d3.push('roadmap.json의 auto는 "on"·"hold"만(그 밖의 값이면 자동 모드가 로드맵 일을 시작하지 않음)');
   if (!isHub) {
     const ar = readJson(path.join(dir, "docs/architecture.json"));
     if (!ar.ok) d3.push(`architecture.json ${ar.err}`);

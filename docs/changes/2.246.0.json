@@ -1,0 +1,20 @@
+{
+  "version": "2.246.0",
+  "date": "2026-12-24",
+  "engine": true,
+  "title": "새 일은 시키신 것만 시작해요",
+  "items": [
+    "계기: 로드맵에 할 일이 남은 프로젝트에서 자동 모드가 다음 일을 스스로 골라 계속 시작했어요.",
+    "이제 모든 프로젝트에서 시키신 일만 새로 시작해요. 로드맵에 적힌 일도 저절로 시작하지 않아요.",
+    "대신 로드맵에서 다음에 할 일을 AI가 하나 골라 아이디어함에 올려 둬요. 고르시기만 하면 돼요.",
+    "이미 하던 일은 끊지 않고 끝까지 해요. 시키신 일은 지금처럼 승인 없이 끝까지 가요.",
+    "로드맵을 진행해 달라고 하시면 그 프로젝트만 차례로 이어 해요.",
+    "AI가 찾은 문제는 지금처럼 아이디어함에 적기만 해요.",
+    "재발 방지: 시키지 않은 계획이 만들어지거나 시작되면 테스트가 실패해요."
+  ],
+  "dev": "docs/roadmap.json 맨 위 auto: hold(기본, 칸 없음)·on, 그 밖은 모름. work-source.mjs roadmapAuto·readAuto(언제나 main). hold면 plan-next는 계획 대신 로드맵의 다음 할 일 하나(work-source.mjs nextStep, 제목 '로드맵 N단계: ', 열린 것 하나, 상한과 따로)와 찾은 일만 적음. on으로 바꾸면 dropNext가 닫음. startPlan과 main.mjs startWaiting은 시작 전인 로드맵 계획을 닫음(closeHeld, 12-24 퀀트 #771). hold에서 자동 계획에 붙은 orch:go는 사람이 고른 것으로 보고 자동 계획 표시를 떼어 시킨 일로 다룸(asPicked). check-projects D3이 잘못된 값을 알림. 시험: work-source.test·cli-paths.test·flow.test의 2.246.0.",
+  "docs": [
+    "docs/ORCH_MANUAL.md",
+    "docs/NEW_PROJECT.md"
+  ]
+}

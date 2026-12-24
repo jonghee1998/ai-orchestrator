@@ -58,15 +58,15 @@ const sent = (calls, method, re) => calls.filter((c) => c.method === method && r
 
 // ---------------------------------------------------------------- plan-next publish (A3·A4)
 
-/** 저장소의 docs/roadmap.json. 기본은 남은 단계 하나(계획을 쓰는 보통 경우). */
-const roadmap = (phases = [{ id: "1", title: "첫 단계", status: "doing", note: "할 일" }]) => ({ method: "GET", path: "^/contents/docs/roadmap\\.json$", body: { content: Buffer.from(JSON.stringify({ phases })).toString("base64") } });
+/** 저장소의 docs/roadmap.json. 기본은 남은 단계 하나, 사용자가 진행하기로 함(계획을 쓰는 경우). auto null = 칸 없음. */
+const roadmap = (phases = [{ id: "1", title: "첫 단계", status: "doing", note: "할 일" }], auto = "on") => ({ method: "GET", path: "^/contents/docs/roadmap\\.json$", body: { content: Buffer.from(JSON.stringify({ auto: auto ?? undefined, phases })).toString("base64") } });
 const planNextRoutes = (human = null) => [
   roadmap(),
   { method: "GET", path: "^/issues$", query: "labels=orch%3Afound", body: [] },
   { method: "GET", path: "^/issues$", body: human ? [human] : [] },
   { method: "GET", path: "^/git/ref/heads/main$", body: { object: { sha: "a".repeat(40) } } },
   { method: "POST", path: "^/labels$", status: 201 },
-  { method: "POST", path: "^/issues$", status: 201, body: { number: 900 } },
+  { method: "POST", path: "^/issues$", status: 201, body: { number: 900, state: "open" } },
   { method: "PATCH", path: "^/issues/\\d+$", body: {} },
 ];
 
@@ -79,6 +79,53 @@ test("경로 점검(12-13) A3: plan-next publish — 할 일이 없으면(NEXT_N
   assert.equal(made[0].body.title, "사람 할 일 (자동 모드)");
   assert.deepEqual(made[0].body.labels, [HUMAN_LABEL]);
   assert.match(made[0].body.body, /<!-- orch-next:v1 \{[^\n]*"none":true[^\n]*"reason":"로드맵이 모두 끝남"/);
+});
+
+// 2.246.0 재발 방지: 로드맵에 할 일이 남은 퀀트가 시키지 않은 다음 일을 계속 시작하려 했다(사용자 12-24 "지금 하던거 끝나고 새로 시작만 안하면 되는데").
+test("2.246.0 plan-next 실제 실행: 진행하기로 한 프로젝트(auto: on)가 아니면 남은 단계가 있어도 계획을 만들지 않고, 로드맵의 다음 할 일 하나와 찾은 일만 아이디어함에 적는다. 모르는 값이면 아무것도 안 함", () => {
+  const temp = fs.mkdtempSync(path.join(tmp, "auto-")), env = { ORCH_AUTO: "on", RUNNER_TEMP: temp };
+  const foundRoute = (list) => ({ method: "GET", path: "^/issues$", query: "labels=orch%3Afound&state=all", body: list });
+  const routes = (auto, found = [], human = null) => [roadmap(undefined, auto), foundRoute(found), { method: "POST", path: "^/issues/\\d+/comments$", status: 201 }, ...planNextRoutes(human)];
+  const FOUND = '[{"title":"빈 값에서 멈춤","why":"a.mjs:3","how":"막기","phase":null}]', NEXT_STEP = '{"title":"다음 일","why":"w","how":"h","phase":1}', STEP = '<!-- orch-found:v1 {"from":null,"step":"1"} -->';
+  const files = { ".orch/NEXT_PLAN.md": `[plan] 다음 단계 일\n\n${planBody(1, { phase: "1" })}`, ".orch/FOUND.json": FOUND, ".orch/NEXT_STEP.json": NEXT_STEP }, onlyFound = { ".orch/FOUND.json": FOUND, ".orch/NEXT_STEP.json": NEXT_STEP };
+  const publish = (r, f) => { const out = runCli("plan-next.mjs", ["publish"], r, { files: f, env }); assert.equal(out.status, 0, out.out); return out; };
+  const titles = (r) => sent(r.calls, "POST", /^\/issues$/).map((c) => c.body.title);
+  const prompt = () => { assert.equal(runCli("plan-next.mjs", ["claude"], [], { env }).status, 0); return fs.readFileSync(path.join(temp, "plan-next-pm.md"), "utf8"); };
+  const NEXT = "[idea] 로드맵 1단계: 다음 일", idea = (n, title, o = {}) => ({ number: n, title, state: "open", labels: [{ name: "orch:found" }], ...o });
+  for (const auto of [null, "hold"]) {
+    assert.match(runCli("plan-next.mjs", ["prepare"], routes(auto), { env }).out, /skip=false/);
+    const text = prompt(); assert.doesNotMatch(text, /NEXT_PLAN/); assert.match(text, /로드맵의 다음 할 일 하나[\s\S]*/); assert.match(text, /단계 1 "첫 단계"/);
+    const r = publish(routes(auto), files);
+    assert.deepEqual(titles(r), [NEXT, "[idea] 빈 값에서 멈춤", "사람 할 일 (자동 모드)"], "시키지 않은 계획은 만들지 않음, 다음 할 일은 하나만");
+    assert.match(sent(r.calls, "POST", /^\/issues$/)[0].body.body, /^로드맵의 다음 할 일입니다\. \*\*아직 시작하지 않았고/);
+    const st = readNextState(sent(r.calls, "POST", /^\/issues$/).at(-1).body.body);
+    assert.deepEqual([st.none, !!st.failAt, !!st.listAt], [true, false, true], "하루 쉼");
+  }
+  // 찾은 일 5개로 차 있어도 다음 할 일은 올림. 이미 열려 있으면 또 올리지 않고, 5개가 차 있으면 부르지 않음
+  const five = [1, 2, 3, 4, 5].map((n) => idea(800 + n, `[idea] 일 ${n}`)), open = idea(810, "[idea] 로드맵 1단계: 하던 이야기", { body: STEP });
+  assert.deepEqual(titles(publish(routes("hold", five), onlyFound)).slice(0, 2), [NEXT, "사람 할 일 (자동 모드)"]);
+  assert.ok(!titles(publish(routes("hold", [open]), onlyFound)).some((t) => /로드맵 1단계/.test(t)));
+  assert.match(runCli("plan-next.mjs", ["prepare"], routes("hold", [open]), { env }).out, /skip=false/); assert.doesNotMatch(prompt(), /다음 할 일 하나/);
+  assert.match(runCli("plan-next.mjs", ["prepare"], routes("hold", [...five, open]), { env }).out, /결정을 기다림/);
+  // 다음 할 일만 적어도 끝난 것 · 두 파일 중 하나가 깨져도 다른 쪽은 올라감 · 없는 단계면 이유를 남김 · 앞머리를 흉내 낸 찾은 일은 상한에 셈
+  const put = (f, found = []) => { const r = publish(routes("hold", found), f), all = sent(r.calls, "POST", /^\/issues$/), st = readNextState(all.at(-1).body.body); return [all.slice(0, -1).map((c) => c.body.title), st.none, st.reason]; };
+  assert.deepEqual(put({ ".orch/NEXT_STEP.json": NEXT_STEP }).slice(0, 2), [[NEXT], true]);
+  assert.deepEqual(put({ ".orch/NEXT_STEP.json": NEXT_STEP, ".orch/FOUND.json": "[{" }).slice(0, 2), [[NEXT], false]);
+  const torn = put({ ".orch/NEXT_STEP.json": "{", ".orch/FOUND.json": FOUND }); assert.deepEqual(torn.slice(0, 2), [["[idea] 빈 값에서 멈춤"], true]); assert.match(torn[2], /NEXT_STEP\.json\)을 읽지 못함/);
+  assert.deepEqual(put({ ".orch/FOUND.json": JSON.stringify([1, 2, 3, 4, 5].map((n) => ({ title: `로드맵 1단계: 흉내 ${n}` }))) }, [open, ...five.slice(0, 4)])[0], ["[idea] 흉내 1"]);
+  // 실제로 저장된 상태(같은 main)로 다시: 하루 안에는 쉬고, 올린 항목을 고르거나 닫으면 바로 그다음 것. 전에 '할 일 없음'으로 끝난 저장소도 첫 항목은 올림
+  const saved = sent(publish(routes("hold"), onlyFound).calls, "POST", /^\/issues$/).at(-1).body, human = { number: 7, labels: [{ name: HUMAN_LABEL }], state: "open", title: saved.title, body: saved.body };
+  const again = (found, h = human) => runCli("plan-next.mjs", ["prepare"], routes("hold", found, h), { env }).out;
+  assert.match(again([open]), /24시간에 한 번만/);
+  for (const state_reason of ["completed", "not_planned"]) assert.match(again([{ ...open, state: "closed", state_reason, closed_at: new Date(Date.now() + 1000).toISOString() }]), /skip=false/);
+  assert.match(again([], { ...human, body: human.body.replace(/"listAt":"[^"]*",?/, "") }), /skip=false/);
+  // 쓰는 사이 on으로 바뀜: 단계를 적은 항목은 찾은 일로 올리지 않음
+  assert.deepEqual(titles(publish(routes("on"), onlyFound)).slice(0, -1), ["[idea] 빈 값에서 멈춤"]);
+  // on: 계획을 만들고, 올려 둔 다음 할 일은 계획할 수 있게 목록에서 빼고 닫음(라벨도 뗌). 찾은 일은 그대로
+  runCli("plan-next.mjs", ["prepare"], routes("on", [open, five[0]]), { env }); assert.doesNotMatch(prompt(), /하던 이야기/); assert.match(prompt(), /일 1/);
+  const on = publish(routes("on", [open, five[0]]), files);
+  assert.ok(titles(on).includes("[plan] 다음 단계 일")); assert.deepEqual(sent(on.calls, "PATCH", /^\/issues\/8\d\d$/).map((c) => [c.path, c.body.state, c.body.labels]), [["/issues/810", "closed", []]]);
+  assert.match(runCli("plan-next.mjs", ["prepare"], routes("멈춤"), { env }).out, /읽지 못함/); assert.deepEqual(titles(publish(routes("멈춤"), files)), []);
 });
 
 // 2.245.0 재발 방지: 로드맵이 끝난 뒤에도 자동 모드가 검수 지적에서 일을 골라 스스로 시작했다(허브 #991, 사용자 12-24).
@@ -111,11 +158,11 @@ test("2.245.0 plan-next 실제 실행: 로드맵이 끝났으면 AI가 계획을
   const human0 = { number: 7, labels: [{ name: HUMAN_LABEL }], state: "open", title: "사람 할 일 (자동 모드)", body: "" };
   const listRun = (files, extra = []) => { const r = runCli("plan-next.mjs", ["publish"], [...extra, ...routes(human0)], { files, env }); assert.equal(r.status, 0, r.out); const st = readNextState(sent(r.calls, "PATCH", /^\/issues\/7$/).at(-1).body.body); return [st.none, !!st.failAt, !!st.listAt, st.reason]; };
   const F = (text) => ({ ".orch/FOUND.json": text }), found1 = F(wrote[".orch/FOUND.json"]), planOnly = { ".orch/NEXT_PLAN.md": wrote[".orch/NEXT_PLAN.md"] };
-  assert.deepEqual(listRun(found1), [true, false, true, "로드맵에 남은 단계 없음 — 찾은 일 1개"]);
+  assert.deepEqual(listRun(found1), [true, false, true, "저절로 할 로드맵 단계 없음 — 찾은 일 1개"]);
   for (const bad of [down, locked]) for (const files of [found1, { ...found1, ".orch/NEXT_NONE.md": "없음" }]) assert.deepEqual(listRun(files, [bad]), [false, true, false, "찾은 일을 아이디어함에 올리지 못함"]);
   assert.deepEqual(listRun(planOnly, [down]).slice(0, 3), [false, true, false], "쓴 계획을 올리지 못함");
   assert.deepEqual(listRun(planOnly).slice(0, 3), [true, false, true]);
-  assert.deepEqual(listRun(F("[]")), [true, false, true, "로드맵에 남은 단계 없음 — 찾은 일 없음"]);
+  assert.deepEqual(listRun(F("[]")), [true, false, true, "저절로 할 로드맵 단계 없음 — 찾은 일 없음"]);
   for (const files of [F("[{"), {}, { ...F("[{"), ".orch/NEXT_NONE.md": "적음" }, { ...F('{"items":[{"title":"가"}]}'), ".orch/NEXT_NONE.md": "적음" }]) assert.deepEqual(listRun(files).slice(0, 3), [false, true, false]);
   // Claude 한도에 걸려 끝났으면 찾은 일이 있어도 풀리는 시각까지 쉼(남은 단계가 있는 실행, 올리기까지 실패한 목록 실행 모두)
   const log = path.join(temp, "claude-execution-output.json"), resetsAt = Math.floor(Date.now() / 1000) + 4 * 3600;

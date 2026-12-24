@@ -203,10 +203,10 @@ jobs:
         continue-on-error: true
         env:
           CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
-          LIST: ${{ steps.prep.outputs.list }}   # 2.245.0: 로드맵이 끝나 찾은 일만 적는 실행이면 FOUND.json이 결과
+          LIST: ${{ steps.prep.outputs.list }}   # 2.245.0: 로드맵이 끝나 찾은 일만 적는 실행이면 FOUND.json·NEXT_STEP.json(2.246.0)이 결과
         run: |
           umask 077
-          if [ -f .orch/NEXT_PLAN.md ] || [ -f .orch/NEXT_NONE.md ] || { [ "$LIST" = true ] && [ -f .orch/FOUND.json ]; }; then exit 0; fi
+          if [ -f .orch/NEXT_PLAN.md ] || [ -f .orch/NEXT_NONE.md ] || { [ "$LIST" = true ] && { [ -f .orch/FOUND.json ] || [ -f .orch/NEXT_STEP.json ]; }; }; then exit 0; fi
           [ "${CODEX_LOCK:-}" != busy ] || exit 0
           [ -f ~/.orch/codex-auth.enc ] || exit 0
           mkdir -p ~/.codex
@@ -218,7 +218,7 @@ jobs:
         env:
           LIST: ${{ steps.prep.outputs.list }}
         run: |
-          if [ -f .orch/NEXT_PLAN.md ] || [ -f .orch/NEXT_NONE.md ] || { [ "$LIST" = true ] && [ -f .orch/FOUND.json ]; }; then echo "Claude 결과 있음"; exit 0; fi
+          if [ -f .orch/NEXT_PLAN.md ] || [ -f .orch/NEXT_NONE.md ] || { [ "$LIST" = true ] && { [ -f .orch/FOUND.json ] || [ -f .orch/NEXT_STEP.json ]; }; }; then echo "Claude 결과 있음"; exit 0; fi
           [ -f ~/.codex/auth.json ] || { echo "Codex 로그인 없음"; exit 0; }
           mkdir -p .orch
           codex exec -s workspace-write -c sandbox_workspace_write.network_access=true -c approval_policy=never --skip-git-repo-check -o "$RUNNER_TEMP/codex-pm.md" \
