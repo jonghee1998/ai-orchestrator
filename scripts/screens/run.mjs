@@ -302,27 +302,27 @@ try {
       if (!(await page.locator('a[href$="/issues/21"]').count())) problems.push("[briefing] 아이디어(#21) '원문 보기' 링크가 없음");
     }
     if (t.name === "agents") {
-      // AI 팀 탭 맨 위 '지금 일하는 AI' 카드(시안 2번, 사용자 12-24): 일하는 AI마다 이름·개수, 작업마다 이름 한 줄 + 작은 글 한 줄, 쉬는 AI는 한 줄로 모음.
+      // AI 팀 탭 맨 위 '지금 일하는 AI' 카드(사용자가 고른 시안, 12-24): 프로젝트마다 저장소 이름·개수, 작업마다 이름 한 줄 + 작은 글 한 줄, 쉬는 AI는 한 줄로 모음.
       const text1 = async (loc) => ((await loc.textContent()) ?? "").replace(/\s+/g, " ").trim();
       if (!(await page.getByRole("heading", { name: "지금 일하는 AI" }).count())) problems.push("[agents] '지금 일하는 AI' 제목이 없음");
-      // 작업마다 [이름, 작은 글]. 가짜 저장소는 등록부에 없어 프로젝트 이름이 저장소 이름으로 나온다.
-      for (const [id, name, works] of [
-        ["sonnet", "Sonnet", [["상황판 시험 작업", "orch-screens #11 · 구현 중 2/3"], ["의견 보내기 멈춤 고치기", "orch-second #31 · 구현 중 1/2"]]],
-        ["codex", "Codex", [["의견 보내기 멈춤 고치기", "orch-second #31 · 검수 중 2/2"], ["둘째저장소 검수 작업", "orch-second #32 · 검수 중 2/2"], ["다음 계획 쓰는 중", "orch-second · Actions"]]],
-        ["user", "나", [["승인 대기 시험 작업", "orch-screens #12 · 반영 승인 대기"], ["구조 탭 설명 글 고치기", "orch-second #33 · 반영 승인 대기"]]],
+      // 작업마다 [이름, 작은 글]. 프로젝트 이름은 줄이지 않은 저장소 이름.
+      for (const [name, works] of [
+        ["orch-screens", [["상황판 시험 작업", "Sonnet · 구현 중 2/3 · #11"], ["승인 대기 시험 작업", "나 · 반영 승인 대기 · #12"]]],
+        ["orch-second", [["의견 보내기 멈춤 고치기", "Sonnet · 구현 중 1/2 · #31"], ["의견 보내기 멈춤 고치기", "Codex · 검수 중 2/2 · #31"], ["둘째저장소 검수 작업", "Codex · 검수 중 2/2 · #32"], ["구조 탭 설명 글 고치기", "나 · 반영 승인 대기 · #33"], ["다음 계획 쓰는 중", "Codex · Actions"]]],
       ]) {
-        const row = page.getByTestId(`orch-agent-${id}`);
+        const row = page.getByTestId(`orch-agents-project-${name}`);
         const head = await text1(row.locator(":scope > div").first());
         if (head !== `${name} ${works.length}개`) problems.push(`[agents] '지금 일하는 AI' 줄 머리가 '${name} ${works.length}개' 가 아님 (${head})`);
         const got = await row.getByTestId("orch-agent-work").evaluateAll((els) => els.map((e) => [...e.querySelectorAll("summary > span")].map((x) => (x.textContent ?? "").replace(/\s+/g, " ").trim())));
-        for (const w of works) if (!got.some((g) => g.length === 2 && g[0] === w[0] && g[1] === w[1])) problems.push(`[agents] '지금 일하는 AI' ${name} 에 '${w.join(" / ")}' 두 줄이 없음 (${JSON.stringify(got)})`);
-        if (got.length !== works.length) problems.push(`[agents] '지금 일하는 AI' ${name} 작업이 ${works.length}개가 아님 (${got.length})`);
+        if (JSON.stringify(got) !== JSON.stringify(works)) problems.push(`[agents] '지금 일하는 AI' ${name} 작업이 ${JSON.stringify(works)} 가 아님 (${JSON.stringify(got)})`);
       }
-      for (const id of ["opus", "fable"]) if (await page.getByTestId(`orch-agent-${id}`).count()) problems.push(`[agents] 일하지 않는 ${id} 가 따로 한 묶음을 차지함`);
+      // 일이 없는 프로젝트도 일하는 프로젝트 아래에 '쉬는 중'으로(사용자 12-24 "보이게 하고 쉬는중 이렇게")
+      const heads = await page.locator('[data-testid^="orch-agents-project-"] > div').evaluateAll((els) => els.map((e) => (e.textContent ?? "").replace(/\s+/g, " ").trim()));
+      if (heads.join(" / ") !== "orch-screens 2개 / orch-second 5개 / orch-third 쉬는 중 / orch-fourth 쉬는 중") problems.push(`[agents] '지금 일하는 AI' 프로젝트 줄이 넷(일하는 둘, 쉬는 둘) 차례가 아님 (${heads.join(" / ")})`);
       const idle = await page.getByTestId("orch-agents-idle").locator("p").evaluateAll((els) => els.map((e) => (e.textContent ?? "").replace(/\s+/g, " ").trim()));
-      if (idle.join(" / ") !== "쉬는 중 Opus / OFF Fable") problems.push(`[agents] 쉬는 AI 줄이 '쉬는 중 Opus / OFF Fable' 이 아님 (${idle.join(" / ")})`);
+      if (idle.join(" / ") !== "쉬는 AI Opus / OFF Fable") problems.push(`[agents] 쉬는 AI 줄이 '쉬는 AI Opus / OFF Fable' 이 아님 (${idle.join(" / ")})`);
       // 긴 설명과 원문 링크는 눌렀을 때만
-      const work = page.getByTestId("orch-agent-user").getByTestId("orch-agent-work").nth(1);
+      const work = page.getByTestId("orch-agents-project-orch-second").getByTestId("orch-agent-work").nth(3);
       const goalText = work.getByText("둘째저장소 승인 작업"), issueLink = work.locator('a[href$="/issues/33"][target="_blank"]');
       if ((await goalText.isVisible()) || (await issueLink.isVisible())) problems.push("[agents] 작업 설명이 누르기 전에 보임");
       await work.locator("summary").click();

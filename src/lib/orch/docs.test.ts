@@ -235,12 +235,12 @@ test("docs K: ORCH_MANUAL 10장 AI 팀 행은 AGENT_ORDER·FLAG_KEYS 순서", ()
   const agentPart = row.slice(a, c);
   for (const w of [
     "작업마다 두 줄",
-    "이름 한 줄과 '프로젝트 #번호 · 상태 단계' 작은 글 한 줄",
+    "이름 한 줄과 '누가 · 상태 단계 · #번호' 작은 글 한 줄",
     "누르면 자세한 설명과 원문 링크",
     "스위치를 한 곳 이상 읽었고 읽은 모든 프로젝트에서 그 AI가 꺼져 있으면 'OFF'",
     "스위치를 하나도 읽지 못하면 OFF 로 표시하지 않음",
     "'나'에는 OFF 가 없음",
-    "맡은 일이 없는 AI는 맨 아래 '쉬는 중' 한 줄에 모음",
+    "맡은 일이 없는 AI는 맨 아래 '쉬는 AI' 한 줄에 모음",
     "OFF 인 AI가 맡은 일은 표시되지 않음",
   ]) assert.ok(agentPart.includes(w), w);
   for (const w of ["모두 맞추기", "n개 프로젝트에 적용", "일부 실패", "읽지 못함", "관리자 로그인"]) assert.ok(row.includes(w), w);

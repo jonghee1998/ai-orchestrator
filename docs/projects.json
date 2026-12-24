@@ -47,7 +47,6 @@
   "projects": [
     {
       "repo": "jonghee1998/ai-orchestrator",
-      "label": "허브",
       "role": "hub",
       "public": true,
       "ui": true,
@@ -62,7 +61,6 @@
     },
     {
       "repo": "jonghee1998/Personal-dashboard",
-      "label": "대시보드",
       "role": "project",
       "public": true,
       "ui": true,
@@ -79,7 +77,6 @@
     },
     {
       "repo": "jonghee1998/Quant-Auto-Trade",
-      "label": "퀀트",
       "role": "project",
       "public": true,
       "ui": true,
@@ -96,7 +93,6 @@
     },
     {
       "repo": "jonghee1998/ai-teaching",
-      "label": "티칭",
       "role": "project",
       "public": true,
       "ui": true,

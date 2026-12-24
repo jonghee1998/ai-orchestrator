@@ -168,8 +168,19 @@ export function activeAgents(runs: OrchRun[], switchesByRepo: Record<string, Swi
   return rows;
 }
 
-/** 작업 이름 아래 작은 줄 하나: '퀀트 #758 · 검수 중 2/3'. 단계는 AI가 일하는 중일 때만 붙인다(사용자 차례에는 없음). 계획 밖 작업은 '허브 · 계획 감사 중', 활동이 이름으로 쓰였으면 '허브 · Actions'. */
-export function agentMeta(it: AgentItem, project: string): string {
-  if (it.label) return `${project} · ${it.name === it.activity ? it.label : it.activity}`;
-  return `${project} #${it.number} · ${it.activity}${it.step && /중$/.test(it.activity) ? ` ${it.step}/${it.total}` : ""}`;
+export interface ProjectWork { repo: string; items: { agent: AgentId; it: AgentItem }[] }
+
+/** 지금 일하는 작업을 프로젝트별로 묶는다(사용자 12-24 "프젝별로 묶는게낫겠다"). 일이 없는 프로젝트는 빈 목록으로 뒤에 둔다. 꺼진 AI의 일은 뺀다. 같은 계획의 동시 스텝은 붙여 두고, 계획 밖 작업은 끝에. */
+export function projectWorks(rows: AgentRow[], repos: string[]): ProjectWork[] {
+  const all = rows.filter((r) => !r.off).flatMap((r) => r.items.map((it) => ({ agent: r.agent, it })));
+  const rank = (it: AgentItem) => it.number || Number.MAX_SAFE_INTEGER;
+  const order = [...new Set([...repos, ...all.map((x) => x.it.repo)])];
+  const out = order.map((repo) => ({ repo, items: all.filter((x) => x.it.repo === repo).sort((a, b) => rank(a.it) - rank(b.it)) }));
+  return [...out.filter((p) => p.items.length), ...out.filter((p) => !p.items.length)];
+}
+
+/** 작업 이름 아래 작은 줄 하나: 'Opus · 검수 중 2/3 · #758'. 단계는 AI가 일하는 중일 때만 붙인다(사용자 차례에는 없음). 계획 밖 작업은 번호가 없고, 활동이 이름으로 쓰였으면 'Opus · Actions'. */
+export function agentMeta(it: AgentItem, who: string): string {
+  if (it.label) return `${who} · ${it.name === it.activity ? it.label : it.activity}`;
+  return `${who} · ${it.activity}${it.step && /중$/.test(it.activity) ? ` ${it.step}/${it.total}` : ""} · #${it.number}`;
 }

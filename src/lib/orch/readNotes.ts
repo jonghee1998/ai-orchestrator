@@ -30,16 +30,22 @@ export function idleText(agent: AgentId, repos: R[]): string {
   return "쉬는 중";
 }
 
-/** 일하지 않는 AI를 글('쉬는 중'·'확인 불가'·'OFF')마다 한 줄로 모은다. 사용자는 할 일이 없다고 확인되면 뺀다(쉬는 AI가 아님). */
+/** 일이 없는 프로젝트의 글. 그 프로젝트의 작업을 읽지 못했으면 '쉬는 중'이라 단정하지 않는다. */
+export function idleProjectText(v: R | undefined): string {
+  return v?.runsError || v?.aiJobsError ? UNKNOWN : "쉬는 중";
+}
+
+/** 일하지 않는 AI를 글('쉬는 AI'·'확인 불가'·'OFF')마다 한 줄로 모은다. 사용자는 할 일이 없다고 확인되면 뺀다(쉬는 AI가 아님). */
 export function idleGroups(rows: AgentRow[], repos: R[]): { text: string; agents: AgentId[] }[] {
   const out = new Map<string, AgentId[]>();
   for (const r of rows) {
     if (!r.off && r.items.length) continue;
-    const text = r.off ? "OFF" : idleText(r.agent, repos);
-    if (r.agent === "user" && text !== UNKNOWN) continue;
+    const unknown = idleText(r.agent, repos) === UNKNOWN;
+    if (r.agent === "user" && !unknown) continue;
+    const text = r.off ? "OFF" : unknown ? UNKNOWN : "쉬는 AI";
     out.set(text, [...(out.get(text) ?? []), r.agent]);
   }
-  return ["쉬는 중", UNKNOWN, "OFF"].flatMap((text) => (out.has(text) ? [{ text, agents: out.get(text)! }] : []));
+  return ["쉬는 AI", UNKNOWN, "OFF"].flatMap((text) => (out.has(text) ? [{ text, agents: out.get(text)! }] : []));
 }
 
 type E = Partial<Pick<RepoView, "runsError" | "plansError" | "ideasError">>;
