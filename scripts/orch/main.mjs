@@ -926,7 +926,7 @@ async function startRun(run, sender) {
   await ensureLabels();
   // 2.226.0: orch:go를 떼고 상태를 저장하기 전에 끊기면 계획이 라벨도 상태도 없이 남아 아무도 잇지 않았다 → '시작 중' 표시를 먼저 붙인다(순찰 G13이 이어 줌).
   if (C.hasLabel(run.issue, C.LABELS.starting)) await setLabels(run.n, [], [C.LABELS.starting]);   // 앞 시작이 남긴 것 — 붙은 시각을 새로
-  await setLabels(run.n, [C.LABELS.starting], [C.LABELS.go, C.LABELS.wait]);
+  await setLabels(run.n, [C.LABELS.starting], [C.LABELS.wait, C.LABELS.go]);   // orch:go를 맨 끝에: 그 전에 끊기면 남은 시작 라벨을 보고 다시 한다
   // 2.97.0: 닫힌 계획은 시작하지 않는다. 2026-12-06 ai-teaching #190은 최종 PR로 끝나 닫힌 직후 orch:go가 다시 붙어 한 번 더 돌았고,
   // 할 일이 이미 main에 있어 '변경 사항 없이 끝남'으로 멈춘 표시가 본문에 남았다. 다시 돌리려면 Issue를 먼저 다시 연다.
   if (run.issue.state !== "open") {
@@ -1018,6 +1018,12 @@ async function startRun(run, sender) {
   // 동시 실행 run도 레인별 자리·PR을 그대로 둔다(일반 레인 재개는 열린 PR을 닫고 새로 구현하므로 그보다 먼저 본다).
   if (st?.status === "blocked" && st.blockKind === "plan" && st.planFrom) return resumePlanBlock(run);
   if (st?.status === "blocked" && isLaneRun(st)) return resumeLanes(run);
+  // 2.254.0: 모든 스텝을 합친 뒤 최종 PR을 못 열어 멈춘 계획 — 마지막 스텝을 다시 만들지 않고 최종 PR부터(실패하면 L2가 다시 한다)
+  if (st?.status === "blocked" && R.finalLeft({ ...st, status: "implementing" }, run.plan)) {
+    await save(run, { status: "implementing", reason: null, requestedAt: now(), ...pinNow() }, "▶️ 재개: 모든 단계가 통과했으므로 최종 PR을 엽니다.");
+    await markRunning(run, [C.LABELS.blocked, C.LABELS.wait]);
+    return openFinal(await loadRun(run.n));
+  }
   if (st?.status === "blocked") {
     const pr = st.pr ? await gh().get(`/pulls/${st.pr}`, { allow404: true }) : null;
     if (st.blockKind === "review" && pr?.state === "open" && st.finalPr === pr.number) {
@@ -1218,10 +1224,7 @@ async function cancel(run, sender, why, byLabel = false) {
   const drop = [...C.cancelDropLabels(), ...(C.hasLabel(run.issue, C.LABELS.done) ? [C.LABELS.done] : [])];
   if ((waiting || unstarted) && !liveState(st)) {
     await save(run, { status: "cancelled", reason: why }, waiting ? `🚫 취소: ${why} (선행 계획을 기다리던 중이라 시작하지 않았어요)` : `🚫 취소: ${why} (시작 전이라 되돌릴 것은 없어요. 다시 하려면 ${C.closeOnCancel(run.issue.body, AUTO_PLAN_MARK) ? "Issue를 다시 열고 " : ""}\`orch:go\`를 붙여 주세요)`);
-    await setLabels(run.n, [], drop);   // 저장하기 전에 떼고 뒤에 한 번 더 — 그 사이 끼어든 기다림·시작이 붙인 라벨까지
-    await closeCancelledAutoPlan(run);
-    await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
-    return stopDraft(run.n);
+    return finishCancel(run, drop, false);
   }
   // 동시 실행 run은 모든 레인 PR을 닫는다(2.23.0).
   const prs = isLaneRun(st) ? Object.values(st.lanes).map((l) => l.pr).filter(Boolean) : st.pr ? [st.pr] : [];
@@ -1230,14 +1233,19 @@ async function cancel(run, sender, why, byLabel = false) {
     if (pr?.state === "open") await gh().patch(`/pulls/${pr.number}`, { state: "closed" });
   }
   await save(run, { status: "cancelled", reason: why }, `🚫 취소: ${why}`);
-  await closeRunPrs(run.n);   // 2.100.5: 저장된 PR 번호만 닫으면 그새 열린 최종 PR이 남았다(시험장 #474 → #476)
-  await stopRunJobs(run.n);
+  return finishCancel(run, drop, true);
+}
+/** 2.254.0: 취소 상태를 저장한 뒤 할 일 — 어느 길로 취소했든 여기 하나로 온다. begun이면 라벨을 맨 끝에 뗀다: 그 전에 끊기면 남은 라벨을 순찰(G12)이 본다. 시작 전이던 계획은 멈출 것이 없어 먼저(그 사이 끼어든 기다림·시작이 붙인 라벨까지). */
+async function finishCancel({ n, issue }, drop, begun) {
+  const first = begun ? drop.filter((l) => l === C.LABELS.done) : drop;
+  await setLabels(n, [], first);   // 닫기 전에: 닫힌 계획에 옛 orch:done이 보이면 순찰(G9)이 '완료'로 바꾼다
+  if (begun) await closeRunPrs(n);   // 2.100.5: 저장된 PR 번호만 닫으면 그새 열린 최종 PR이 남았다(시험장 #474 → #476)
+  await stopDraft(n);   // 도는 구현·검수 잡과, 감사와 나란히 쓰던 초안(2.253.0)
+  await closeCancelledAutoPlan({ n, issue });
   // 2.23.5: 재개 차례를 기다리던(orch:wait) 멈춘 run도 대기열에서 뺀다.
   // 2.95.3: 멈춘(orch:blocked) run을 취소해도 blocked 라벨이 남아 자동 계획(plan-next)이 '중단된 run 이 있음'으로 영영 멈췄다(허브 #616).
-  await setLabels(run.n, [], drop);
-  await closeCancelledAutoPlan(run);
-  await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
-  await dropDraft(run.n);
+  await setLabels(n, [], drop.filter((l) => !first.includes(l)));
+  await startWaiting(n).catch((e) => log(`startWaiting failed: ${e.message}`));
 }
 
 /**
@@ -2908,6 +2916,14 @@ async function watchOne(n) {
   const base = await loadRun(n);
   if (await haltBrokenPlan(base)) return;   // 2.100.9
   if (!base?.state || !base.plan) return;
+  if (R.finalLeft(base.state, base.plan) && R.recoverMergedDue(base.state.updatedAt)) {
+    log(`patrol #${n} L2: openFinal`);
+    try { await openFinal(base); } catch (e) {   // 계속 못 열면 말없이 되풀이하지 않고 멈추고 알린다(전에는 R8이 하던 일)
+      if (RACE_ERRORS.has(e?.name) || R.minutesSince(base.state.updatedAt) <= R.TIMERS.workIdleMin) throw e;
+      return block(base, `모든 단계가 통과했지만 최종 PR을 열지 못했습니다: ${C.oneLine(e.message, 300)}`, null, "work");
+    }
+    return patrolCaught(n, "L2");
+  }
   if (!isLaneRun(base.state) || RUN_STATUSES.includes(base.state.status)) return watchRun(base, () => loadRun(n));
   // 2.23.0: 동시 실행 run은 레인마다 같은 규칙(R1~R8, R14)으로 본다. 레인이 하나도 없는데 끝나지 않았으면(L1) 이어 간다.
   const ks = Object.keys(base.state.lanes).map(Number).sort((a, b) => a - b);

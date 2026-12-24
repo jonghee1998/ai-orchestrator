@@ -78,6 +78,7 @@ export const RULES = Object.freeze([
   { id: "R14", status: "reviewing", when: `스텝 PR이 합쳐졌는데 ${TIMERS.recoverMergedMin}분째 '검수 중'`, then: "통과 마무리(다음 스텝으로)" },
   { id: "R15", status: "blocked", when: "중단 때 관문(일시정지·자동 모드)이 닫혔거나 진단할 AI가 모두 사용량 한도라(2.214.0) PM 진단을 못 불렀고 지금은 열림(중단당 한 번)", then: "PM 진단(pm-unblock) 부르기" },
   { id: "L1", status: "레인", when: "병렬 run(2.23.0)인데 진행 중인 레인이 없고 끝나지도 않음", then: "다음 스텝 시작 또는 최종 PR" },
+  { id: "L2", status: "implementing", when: `모든 스텝이 통과했는데 최종 PR이 ${TIMERS.recoverMergedMin}분째 없음(2.254.0)`, then: `최종 PR 열기, ${TIMERS.workIdleMin}분 넘게 못 열면 이유를 적고 중단` },
   { id: "P", status: "blocked", when: `중단된 지 ${TIMERS.parkMin}분`, then: "사람 판단 대기 — 다음 계획·순찰을 막지 않음" },
   { id: "G1", status: "-", when: "자동 모드, 진행 중인 run 없음 — 또는 진행 중이어도 기다리는 계획(시안·코드)이 있음(2.191.1)", then: "기다리던 계획 시작(진행 중이면 시안과, 진행 중인 run과 경로가 안 겹치고 상한 안인 코드 계획만)" },
   { id: "G2", status: "-", when: "자동 모드, 진행 중인 run과 열린 계획 없음", then: "다음 계획 쓰기(plan-next)" },
@@ -91,7 +92,7 @@ export const RULES = Object.freeze([
   { id: "G13", status: "-", when: `순찰마다, 일시정지·주간 잠금이 아니면: 열린 계획에 orch:starting('시작 중' 표시)이 ${TIMERS.missedGoMin}분째 그대로(2.226.0)`, then: `시작하다 끊긴 것 — orch:go를 다시 붙임(하루 3번까지, 그 뒤엔 이유를 적고 멈춤). 그 뒤 상태가 저장됐거나 orch:cancel·orch:go·orch:wait가 있거나 닫았다 다시 연 계획이면 표시만 뗌(끝났던 계획의 재시작에 붙은 orch:cancel은 ${TIMERS.cancelWaitMin}분까지 취소 실행에 맡김, 2.238.0)` },
   { id: "G14", status: "-", when: "순찰마다, 일시정지·주간 잠금이 아니면: 쉬는 중이 아닌 부탁(orch:ask)이 남아 있음(2.250.0)", then: "그 부탁의 계획 쓰기(plan-next)" },
   { id: "G11", status: "-", when: "순찰마다, BOT_PAT이 있으면: 지난 하루 열렸거나 반영된 PR 중 갈래가 orch/도 아니고 orch:pm 라벨도 없는 것(봇 제외)(2.141.0)", then: "[엔진 밖 작업] Issue(orch:outside) 하나에 적고, 열린 것은 orch:pm을 붙여 pm-merge 규칙(재발 방지·CI·검수·화면 시안)을 따르게 함. 적힌 PR이 모두 끝나고 3일 동안 새로 없으면 닫음(2.204.0)" },
-  { id: "G12", status: "-", when: `순찰마다: 열린 계획의 상태와 라벨이 ${TIMERS.labelRepairMin}분째 어긋남(멈춤인데 orch:blocked 없음, 도는 중인데 orch:run이 없거나 orch:blocked가 남음 — 둘은 상태가 저장된 지 ${TIMERS.labelRepairMaxMin / 60}시간 안이거나 orch:run이 남은 멈춤. 완료인데 orch:run이 남음, 취소인데 orch:run·orch:blocked가 남음 — 닫힌 계획은 orch:run이 남은 것만)(2.212.0)`, then: "라벨을 상태에 맞추고, 완료면 닫기와 다음 계획까지 마저 함" },
+  { id: "G12", status: "-", when: `순찰마다: 열린 계획의 상태와 라벨이 ${TIMERS.labelRepairMin}분째 어긋남(멈춤인데 orch:blocked 없음, 도는 중인데 orch:run이 없거나 orch:blocked·orch:done이 남음 — 둘은 상태가 저장된 지 ${TIMERS.labelRepairMaxMin / 60}시간 안이거나 orch:run이 남은 멈춤. 완료인데 orch:run이 남음, 취소인데 orch:run·orch:blocked가 남음 — 닫힌 계획은 orch:run이 남은 것만)(2.212.0)`, then: "라벨을 상태에 맞추고, 완료면 닫기와 다음 계획까지 마저 함" },
   { id: "G9", status: "-", when: "순찰마다, BOT_PAT이 있으면: 끝난 계획(닫힘·orch:done)인데 본문 진행 표시가 '완료'가 아니거나(2.97.0) 진행 칸이 빈 채(2.98.4)", then: "본문 진행 표시를 '완료'로 맞추고 남은 진행·중단 라벨을 뗌(ai-teaching #190처럼 '중단'이 남아 상황판이 멈춘 계획으로 보이던 것)" },
 ]);
 
@@ -216,6 +217,13 @@ export function laneIdle(st) {
 }
 
 /**
+ * L2(2.254.0): 모든 스텝이 통과했는데 최종 PR을 열기 전에 실행이 끊겼나. 동시 실행 계획은 레인을 비우고 '구현 중'으로 저장한 뒤 최종 PR을 연다 —
+ * 그 사이에 끊기면 R6이 이미 합친 마지막 스텝의 갈래로 PR을 또 열어 검수를 한 번 더 했다(한 자리씩 죽여 보는 시험이 찾음).
+ */
+export const finalLeft = (st, plan) => st?.status === "implementing" && !st.pr && !st.finalPr && !(st.lanes && typeof st.lanes === "object")
+  && !!plan?.steps?.length && plan.steps.every((s) => st.passed?.[s.id]);
+
+/**
  * 저장소 전체 규칙(G1·G2). active: 사람 판단 대기가 아닌 진행 중 run이 있음.
  * G2(planNext)는 G1 뒤에 열린 계획을 다시 읽어 planOpen()이 false일 때만 plan-next를 부른다.
  */
@@ -306,7 +314,7 @@ export function labelRepair(issue, owner, nowMs = Date.now()) {
   // 하루 넘게 그대로면 사람이 일부러 떼어 둔 것으로 본다. orch:run이 남은 멈춤은 예외 — 사람이 떼었다면 둘 다 없다
   if (!(minutesSince(st.updatedAt, nowMs) <= TIMERS.labelRepairMaxMin) && !(st.status === "blocked" && has("orch:run"))) return null;
   if (st.status === "blocked") return has("orch:blocked") ? null : { act: "labels", add: ["orch:blocked"], remove: [], why: "멈췄는데 orch:blocked가 없음" };
-  if (RUNNING.includes(st.status) && (!has("orch:run") || has("orch:blocked"))) return { act: "labels", add: ["orch:run"], remove: ["orch:blocked"], why: "도는 중인데 라벨이 안 맞음" };
+  if (RUNNING.includes(st.status) && (!has("orch:run") || has("orch:blocked") || has("orch:done"))) return { act: "labels", add: ["orch:run"], remove: ["orch:blocked", "orch:done"].filter(has), why: "도는 중인데 라벨이 안 맞음" };
   return null;
 }
 
