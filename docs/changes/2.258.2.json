@@ -1,5 +1,5 @@
 {
-  "version": "2.256.0",
+  "version": "2.258.2",
   "date": "2026-12-25",
   "engine": true,
   "title": "중간에 끊겨도 만든 단계를 다시 만들지 않아요",
@@ -10,7 +10,7 @@
     "검수 기준과 AI 권한은 그대로예요.",
     "재발 방지: 자리마다 끊어 보는 상황 2,600여 개를 지금 엔진과 견줬고, 끊긴 뒤 단계를 다시 만들거나 취소 라벨이 남으면 테스트가 실패해요."
   ],
-  "dev": "reconcile.finalLeft(L2, 10분 전이면 watchOne이 그냥 돌아감), main.mjs startRun·resumePlanBlock 재개는 openFinal로, onPass·schedule은 마지막 통과와 맡긴 시각을 먼저 저장, finishCancel 한 길, core.cancelDropLabels는 orch:run을 맨 끝에, start는 orch:go를 맨 끝에 뗌, labelRepair(G12)는 취소면 finishCancel을 다시 부르고 도는 계획의 orch:done을 뗌. 시험: flow.test·reconcile.test의 이름이 2.256.0인 것들.",
+  "dev": "reconcile.finalLeft(L2, 10분 전이면 watchOne이 그냥 돌아감), main.mjs startRun·resumePlanBlock 재개는 openFinal로, onPass·schedule은 마지막 통과와 맡긴 시각을 먼저 저장, finishCancel 한 길, core.cancelDropLabels는 orch:run을 맨 끝에, start는 orch:go를 맨 끝에 뗌, labelRepair(G12)는 취소면 finishCancel을 다시 부르고 도는 계획의 orch:done을 뗌. 시험: flow.test·reconcile.test의 이름이 2.258.2인 것들.",
   "docs": [
     "docs/ORCH_MANUAL.md"
   ]

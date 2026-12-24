@@ -1,0 +1,17 @@
+{
+  "version": "2.258.0",
+  "date": "2026-12-25",
+  "engine": true,
+  "title": "한 단계 계획은 PR 하나로 끝나요",
+  "items": [
+    "계기: 검수와 자동 검사를 통과한 코드로 PR을 한 번 더 열어 같은 검사를 또 기다렸어요(계획 하나에 평균 4.9분).",
+    "이제 단계가 하나인 계획은 처음부터 main으로 PR을 열고, 통과하면 바로 반영해요. 검수와 검사는 그대로예요.",
+    "그사이 main이 바뀌었거나 화면 사진 확인이 필요하면 예전처럼 최종 PR을 따로 열어요.",
+    "저장소 변수로 끌 수 있어요.",
+    "재발 방지: 하나라도 모르거나 다르면 예전 길로 가는지, 어디서 끊겨도 이어서 끝나는지 테스트가 확인해요."
+  ],
+  "dev": "one-pr.mjs(opensToMain·notToMain), main.mjs startsOnMain·landOnMain·backToRunBranch·dropRunBranch. 끄기: ORCH_ONE_PR=off, 시험장 시험 스위치 onePr. 시험: flow.test 2.258.0.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}

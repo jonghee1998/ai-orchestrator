@@ -460,7 +460,7 @@ test("2.95.3 엔진 취소가 blocked 라벨을 떼고 자동 계획을 닫음",
   const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
   const fn = main.slice(main.indexOf("async function cancel("), main.indexOf("// ---------------------------------------------------------------- review evaluation"));
   assert.match(fn, /C\.cancelDropLabels\(\)/);
-  assert.equal((fn.match(/closeCancelledAutoPlan\(\{ n, issue \}, one\)/g) ?? []).length, 1, "닫는 곳은 finishCancel 하나(2.256.0)");
+  assert.equal((fn.match(/closeCancelledAutoPlan\(\{ n, issue \}, one\)/g) ?? []).length, 1, "닫는 곳은 finishCancel 하나(2.258.2)");
   assert.equal((fn.match(/return finishCancel\(run, (?:drop|toDrop\(\)), \{ keepGo \}\)/g) ?? []).length, 3, "덜 끝난 취소 잇기·기다리던 계획 취소·진행 중 run 취소가 모두 그 길로");
   assert.match(fn, /state_reason: "not_planned"/);
 });
@@ -661,7 +661,7 @@ test("2.189.0 화면 확인 부탁 뒤 사진 기다림 한도: 딱 그 시각·
 test("2.212.0 [경계·빈 값·경로] labelRepair: 상태와 라벨이 10분째 어긋난 소유자 글만, 막 바뀐 것·읽을 수 없는 시각·남의 글·복사한 글은 그대로", () => {
   const fix = (...a) => labelRepair(marked(...a), "o", NOW);
   assert.deepEqual(fix("blocked", ["orch:run"]).add, ["orch:blocked"], "딱 10분도");
-  for (const st of ["implementing", "fixing", "reviewing", "awaiting_merge", "finalizing", "rechecking"]) { assert.deepEqual(fix(st, []).add, ["orch:run"], st); assert.deepEqual(fix(st, ["orch:run", "orch:blocked"]).remove, ["orch:blocked"], st); assert.deepEqual(fix(st, ["orch:run", "orch:done"]).remove, ["orch:done"], "다시 시작한 계획에 남은 완료 표시(2.256.0)"); }
+  for (const st of ["implementing", "fixing", "reviewing", "awaiting_merge", "finalizing", "rechecking"]) { assert.deepEqual(fix(st, []).add, ["orch:run"], st); assert.deepEqual(fix(st, ["orch:run", "orch:blocked"]).remove, ["orch:blocked"], st); assert.deepEqual(fix(st, ["orch:run", "orch:done"]).remove, ["orch:done"], "다시 시작한 계획에 남은 완료 표시(2.258.2)"); }
   assert.equal(fix("done", ["orch:run", "orch:done"]).act, "finish");
   assert.equal(fix("implementing", ["orch:run"]), null); assert.equal(fix("cancelled", ["orch:run"]).act, "cancel"); assert.equal(fix("cancelled", ["[x]", "orch:cancel", "orch:run", "orch:blocked"]).act, "cancel", "떼다 끊긴 취소"); for (const l of ["orch:go", "orch:wait", "orch:starting"]) assert.equal(fix("cancelled", [l, "orch:run", "orch:cancel"]), null, "다시 시작하려는 계획일 수 있음"); assert.equal(fix("cancelled", ["orch:cancel"])?.act, "cancel", "시작 전 계획을 취소하다 끊김"); assert.equal(fix("cancelled", []), null); assert.equal(fix("reviewing", [], { saved: ago(TIMERS.labelRepairMaxMin + 1) }), null, "하루 넘게 라벨 없이 둔 run"); assert.equal(fix("reviewing", [], { saved: "어제" }), null); assert.equal(fix("done", ["orch:done"]), null, "다시 연 계획");
   for (const l of ["orch:go", "orch:wait", "orch:cancel"]) assert.equal(fix("blocked", [l]), null, l);

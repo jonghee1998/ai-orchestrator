@@ -35,7 +35,8 @@ export async function lookAt(gh, issue) {
   const has = async (ref) => !!(await gh.get(`/git/ref/heads/${ref}`, { allow404: true }));
   if (!p.ok || !(await has(run))) return null;
   if (step) {
-    if (!(await has(step))) return { number, ref: run, missing: [] };   // 상태를 읽은 뒤 합쳐져 갈래가 지워짐
+    // 상태를 읽은 뒤 합쳐져 갈래가 지워짐. 2.258.0: 한 단계 계획은 main에 바로 들어가 통합 갈래에 새 커밋이 없다 → main을 본다(null)
+    if (!(await has(step))) return (await gh.get(`/compare/main...${run}`, { allow404: true }))?.ahead_by === 0 ? null : { number, ref: run, missing: [] };
     if ((await gh.get(`/compare/${run}...${step}`))?.behind_by === 0) return { number, ref: step, missing: [] };
   }
   const passed = C.readState(issue.body, number)?.passed ?? {};
