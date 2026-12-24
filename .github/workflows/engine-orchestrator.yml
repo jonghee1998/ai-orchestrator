@@ -105,7 +105,6 @@ jobs:
           ORCH_PARALLEL: ${{ (env.ORCH_GATE_PARALLEL || vars.ORCH_PARALLEL) }}   # 2.23.0: 경로가 안 겹치는 스텝 동시 진행(2.23.3부터 기본 2, 1이면 끔, 최대 4)
           ORCH_JOIN_STEPS: ${{ (env.ORCH_GATE_JOIN_STEPS || vars.ORCH_JOIN_STEPS) }}   # 2.249.0: 한 줄로 이어지는 작은 스텝을 한 번에(기본 켬, off면 끔)
           ORCH_ASK: ${{ (env.ORCH_GATE_ASK || vars.ORCH_ASK) }}   # 2.250.0: 부탁(orch:ask)으로 계획 쓰기(기본 켬, off면 끔)
-          ORCH_ONE_PR: ${{ (env.ORCH_GATE_ONE_PR || vars.ORCH_ONE_PR) }}   # 2.252.0: 마지막 스텝 PR을 그대로 최종 PR로(기본 켬, off면 끔)
 
   # 2.153.0: 화면 사진(폰 폭)을 이 저장소의 갈래 orch-screens에 올린다 — PM 작업 환경은 artifact(blob 주소)를 못 받지만 contents API는 읽는다.
   # 'ci'가 끝나면 그 실행의 screens artifact(자료: PNG)만 받아 엔진 screens-publish.mjs가 고르고 올린다. PR 코드는 읽기만 하고(2.217.0: 사진에 나오는 파일 목록) 돌리지 않는다.

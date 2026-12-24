@@ -923,4 +923,3 @@ jobs:
           ORCH_HAS_CODEX_KEY: ${{ secrets.CODEX_AUTH_KEY != '' && 'yes' || 'no' }}   # 2.214.0(#919 검수): 멈출 때 PM 진단 자리(pmSeatWait)가 열쇠 없는 Codex를 빼게 — 값 대신 있다/없다만
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
-          ORCH_ONE_PR: ${{ (env.ORCH_GATE_ONE_PR || vars.ORCH_ONE_PR) }}   # 2.252.0

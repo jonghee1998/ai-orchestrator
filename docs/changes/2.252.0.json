@@ -2,15 +2,14 @@
   "version": "2.252.0",
   "date": "2026-12-25",
   "engine": true,
-  "title": "마지막 확인과 계획 고치기를 한 번에 해요",
+  "title": "계획을 검수한 AI가 바로 고쳐요",
   "items": [
-    "계기: 계획이 다 끝난 뒤에도 같은 코드로 자동 검사를 한 번 더 기다렸고(평균 4.9분), 계획을 고칠 때마다 다른 AI가 같은 코드를 처음부터 다시 읽었어요(계획 46개에 138분).",
-    "마지막 단계가 통과했고 그사이 바뀐 것이 없으면, 새 PR을 열지 않고 그 PR을 그대로 반영해요. 하나라도 다르거나 모르면 예전처럼 다시 검사해요.",
-    "계획을 검수한 AI가 같은 대화에서 고치기까지 해요. 다음 검수는 전처럼 새 AI가 해요.",
-    "둘 다 저장소 변수로 따로 끌 수 있어요. 만들 때 생각을 줄이는 스위치도 꺼 둔 채 넣었고, 시험장에서 잰 뒤 켤지 정해요.",
-    "재발 방지: 덜 검사한 코드가 바로 반영되면 테스트가 실패해요."
+    "계기: 계획을 고칠 때마다 다른 AI가 같은 코드를 처음부터 다시 읽었어요(계획 46개에 138분).",
+    "계획을 검수한 AI가 같은 대화에서 고치기까지 해요. 다음 검수는 전처럼 새 AI가 해요. 못 고치면 예전처럼 따로 고쳐요.",
+    "저장소 변수로 끌 수 있어요. 만들 때 생각을 줄이는 스위치도 꺼 둔 채 넣었고, 시험장에서 잰 뒤 켤지 정해요.",
+    "재발 방지: 그사이 사람이 고친 계획을 덮어쓰거나 목표를 바꾸면 테스트가 실패해요."
   ],
-  "dev": "one-pr.mjs(조건·본문), main.mjs passAsFinal·aimAtMain·backToStep·landedOnMain·lastStepTests, doc-sync 알림 orch-doc-sync, prewrite nearlyDone. plan-review publish next=fix → plan-revise publish(auditFixText·auditFixReady, ORCH_AUDIT_FIX). core.effortArgs(ORCH_LOW_EFFORT, 기본 끔). 끄기: ORCH_ONE_PR=off, ORCH_AUDIT_FIX=off, 시험장 시험 스위치 onePr·lowEffort·auditFix. 시험: one-pr.test, audit-fix.test, prune-branches.test, model-id.test, flow.test 2.252.0 열 개.",
+  "dev": "plan-review publish next=fix → plan-revise publish(auditFixText·auditFixReady, ORCH_AUDIT_FIX). core.effortArgs(ORCH_LOW_EFFORT, 기본 끔). 끄기: ORCH_AUDIT_FIX=off, 시험장 시험 스위치 lowEffort·auditFix. 시험: audit-fix.test, model-id.test.",
   "docs": [
     "docs/ORCH_MANUAL.md"
   ]

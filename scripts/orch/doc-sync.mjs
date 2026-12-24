@@ -22,9 +22,8 @@
 // 이 파일은 scripts/orch/ 에 있어 구현 AI가 바꿀 수 없고, 모든 프로젝트에 같은 내용으로 설치된다.
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync, spawnSync } from "node:child_process";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { docsNotice, RUN_REF_RE } from "./ci-reuse.mjs";
+import { execFileSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import { changeErrors, CHANGES_DIR } from "./changes.mjs";
 import { isGlobPath, normPath, pathsOverlap } from "./core.mjs";
 import { globRe, escRe } from "./data-files.mjs";
@@ -200,7 +199,7 @@ export const ENV_IGNORE = new Set(["GITHUB_TOKEN", "GITHUB_OUTPUT", "GITHUB_STEP
  * 프로젝트 저장소 파일에는 안 보여도 엔진이 읽으므로 '안 쓰는 이름'이 아니다.
  * 재발 방지: doc-sync.test가 허브 engine-*.yml에서 뽑은 이름과 이 목록이 같은지 확인한다(엔진이 새 이름을 읽기 시작하면 여기도 같이 늘어야 함).
  */
-export const ENGINE_ENV = new Set(["BOT_PAT", "ORCH_ASK", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_AUTH_KEY", "ORCH_AUDIT_FIX", "ORCH_AUTO", "ORCH_CMD_LOCK", "ORCH_CODEX", "ORCH_CODEX_DEV", "ORCH_DAILY_PLANS", "ORCH_FABLE", "ORCH_JOIN_STEPS", "ORCH_LOW_EFFORT", "ORCH_ONE_PR", "ORCH_OPUS", "ORCH_PARALLEL", "ORCH_PAUSED", "ORCH_RUN_CATCHUP", "ORCH_SONNET"]);
+export const ENGINE_ENV = new Set(["BOT_PAT", "ORCH_ASK", "CLAUDE_CODE_OAUTH_TOKEN", "CODEX_AUTH_KEY", "ORCH_AUDIT_FIX", "ORCH_AUTO", "ORCH_CMD_LOCK", "ORCH_CODEX", "ORCH_CODEX_DEV", "ORCH_DAILY_PLANS", "ORCH_FABLE", "ORCH_JOIN_STEPS", "ORCH_LOW_EFFORT", "ORCH_OPUS", "ORCH_PARALLEL", "ORCH_PAUSED", "ORCH_RUN_CATCHUP", "ORCH_SONNET"]);
 
 /** 판정하지 않는 이름(GitHub·실행기·화면 검사 기본값). 소비 쪽에서 빼므로 '안 쓰는 이름'에서도 뺀다. */
 export const skippedEnv = (n) => ENV_IGNORE.has(n) || n.startsWith("GITHUB_") || n.startsWith("RUNNER_") || n.startsWith("SCREENS_") || n.startsWith("PW_APT_") || n.startsWith("NEXT_PHASE");
@@ -462,13 +461,6 @@ function main() {
   else if (!ev.missing.length) console.log(`✅ 환경변수: 쓰는 이름 모두 ${cfg.envDoc}에 있음`);
   if (ev.unused.length) console.log(`ℹ️ 설정표에만 있는 이름(외부 서비스용이면 envExternal에 추가): ${ev.unused.join(", ")}`);
   if (ev.exampleOnly?.length) console.log(`ℹ️ 예시 env 파일에만 있는 이름(어디서도 안 읽음): ${ev.exampleOnly.map(([n, f]) => `${n}(${f})`).join(", ")}`);
-  // 2.252.0: 스텝 PR에서는 위 규칙 몇 개가 경고뿐이다. 이 PR을 그대로 최종 PR로 써도 되는지(one-pr.mjs) 엔진이 알 수 있게, main 대상으로 다시 재 결과를 알림으로 남긴다.
-  if (!failed && RUN_REF_RE.test(process.env.GITHUB_BASE_REF ?? "")) {
-    let known = true;
-    try { git(["rev-parse", "--verify", "origin/main^{commit}"]); } catch { known = false; }   // main을 모르면 통과라고 하지 않는다
-    const r = known && spawnSync(process.execPath, [fileURLToPath(import.meta.url), "origin/main"], { cwd: root, encoding: "utf8", env: { ...process.env, GITHUB_BASE_REF: "main" }, maxBuffer: 64 * 1024 * 1024 });
-    console.log(docsNotice(known && r.status === 0));
-  }
   process.exit(failed ? 1 : 0);
 }
 

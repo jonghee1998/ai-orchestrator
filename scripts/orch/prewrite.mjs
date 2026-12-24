@@ -18,8 +18,7 @@ export function nearlyDone(issue, nowMs = Date.now()) {
   const p = C.parsePlan(issue.body), st = C.readState(issue.body, issue.number);
   if (!p.ok || !st) return null;
   const left = p.plan.steps.filter((s) => !st.passed?.[s.id]);
-  // 2.252.0: 마지막 스텝 PR을 그대로 최종 PR로 쓰는 중이면(최종 PR이 곧 그 스텝의 PR) 그 스텝은 통합 갈래에 없다 → 스텝 갈래를 본다.
-  if (!left.length) return { number: issue.number, branch: st.finalPr && st.finalPr === st.passed[p.plan.steps.at(-1).id] ? C.stepBranch(issue.number, p.plan.steps.at(-1).id, st.attempt ?? 1) : null };
+  if (!left.length) return { number: issue.number, branch: null };
   const at = st.lanes ? st.lanes[left[0].id] : st.step === left[0].id ? st : null;
   return left.length === 1 && Number.isInteger(at?.pr) && ["reviewing", "fixing"].includes(at.status) ? { number: issue.number, branch: C.stepBranch(issue.number, left[0].id, at.attempt ?? 1) } : null;
 }
@@ -35,14 +34,12 @@ export async function lookAt(gh, issue) {
   const number = issue.number, run = C.runBranch(number), step = nearlyDone(issue)?.branch, p = C.parsePlan(issue.body);
   const has = async (ref) => !!(await gh.get(`/git/ref/heads/${ref}`, { allow404: true }));
   if (!p.ok || !(await has(run))) return null;
-  // 2.252.0: 마지막 스텝 PR이 곧 최종 PR이면 그 스텝은 통합 갈래에 들어가지 않는다 — 스텝 갈래를 못 볼 때는 빠졌다고 알린다
-  const st = C.readState(issue.body, number), passed = st?.passed ?? {}, last = p.plan.steps.at(-1), asFinal = !!st?.finalPr && st.finalPr === passed[last.id];
   if (step) {
-    const there = await has(step);
-    if (!there && !asFinal) return { number, ref: run, missing: [] };   // 상태를 읽은 뒤 합쳐져 갈래가 지워짐
-    if (there && (await gh.get(`/compare/${run}...${step}`))?.behind_by === 0) return { number, ref: step, missing: [] };
+    if (!(await has(step))) return { number, ref: run, missing: [] };   // 상태를 읽은 뒤 합쳐져 갈래가 지워짐
+    if ((await gh.get(`/compare/${run}...${step}`))?.behind_by === 0) return { number, ref: step, missing: [] };
   }
-  return { number, ref: run, missing: p.plan.steps.filter((s) => !passed[s.id] || (asFinal && s === last)) };
+  const passed = C.readState(issue.body, number)?.passed ?? {};
+  return { number, ref: run, missing: p.plan.steps.filter((s) => !passed[s.id]) };
 }
 
 /**

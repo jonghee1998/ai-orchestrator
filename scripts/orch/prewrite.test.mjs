@@ -50,11 +50,6 @@ test("2.221.0 lookAt·planBase: 앞 계획의 결과가 모두 든 갈래를 고
   assert.deepEqual(await pick({ "/git/ref/heads/orch/run-7": {} }), ["orch/run-7", []], "그사이 합쳐져 스텝 갈래가 지워짐");
   assert.deepEqual(await pick(at, one({ ...st, passed: { 1: 10, 2: 20 }, status: "finalizing" })), ["orch/run-7", []]);
   assert.deepEqual(await pick(at, one({ ...st, status: "implementing", pr: null })), ["orch/run-7", [2]], "마지막 스텝을 다시 만드는 중");
-  // 2.252.0: 마지막 스텝 PR이 곧 최종 PR이면 그 스텝은 통합 갈래에 없다
-  const fin = one({ ...st, passed: { 1: 10, 2: 20 }, status: "finalizing", finalPr: 20 });
-  assert.deepEqual(await pick(at, fin), [step, []]);
-  assert.deepEqual(await pick({ "/git/ref/heads/orch/run-7": {} }, fin), ["orch/run-7", [2]], "main에 합쳐져 스텝 갈래가 지워짐");
-  assert.deepEqual(await pick({ ...at, [`/compare/orch/run-7...${step}`]: { behind_by: 1 } }, fin), ["orch/run-7", [2]], "통합 갈래가 앞서감");
   assert.equal(await pick({ [`/git/ref/heads/${step}`]: {} }), null, "통합 갈래가 없음");
   const asked = [];
   await lookAt({ get: async (p) => { asked.push(p); return at[p] ?? null; } }, a);

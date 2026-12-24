@@ -43,8 +43,6 @@ export const DEFAULT_MAX_RETRIES = 3;
 export const runBranch = (n) => `orch/run-${n}`;
 export const stepBranch = (n, step, attempt = 1) =>
   `orch/run-${n}-step-${step}${attempt > 1 ? `-a${attempt}` : ""}`;
-/** 스텝 PR 제목. */
-export const stepPrTitle = (n, step) => `[run #${n}] Step ${step.id}: ${step.title}`;
 /** 2.100.5: 이 run의 갈래(통합 브랜치 orch/run-N 또는 스텝 갈래 orch/run-N-step-…)인가 — 취소 때 열린 PR을 빠짐없이 닫으려고. */
 export { HUMAN_BLOCK_KINDS } from "./reconcile.mjs";
 /** 2.100.6: 통합 브랜치가 없을 때 — 합쳐진 스텝이 없으면 null(main에서 다시 만들면 됨), 있으면 사람이 볼 중단 이유. */
@@ -400,6 +398,7 @@ export function effortArgs({ model, mode, risky = false, env = {} }) {
   const models = v === "all" ? [MODEL_LIGHT, MODEL_HEAVY] : ["on", "true", "1"].includes(v) ? [MODEL_LIGHT] : [];
   return mode === "implement" && !risky && models.includes(model) ? "--effort low" : "";
 }
+
 /** After this many failed reviews on one step, a light model is escalated to the heavy one. */
 export const ESCALATE_AFTER = 2;
 /**
@@ -1684,7 +1683,6 @@ export const IMPL_TOOL_RULE = "- **도구 규칙(필수, 엔진이 실행 기록
  * 전체 명령은 엔진 훅이 막는다고 미리 알린다(ci-shape.fullSuiteCommand·tool-time guard).
  */
 export const IMPL_TOOL_RULE_CI = "- **도구 규칙(필수, 엔진이 실행 기록으로 확인)**: ① 끝내기 전에 검증 명령(타입 검사가 있으면 그것과, 바꾼 코드의 관련 테스트 파일을 이름으로 — 예 `python3 -m pytest -q tests/test_x.py`·`node --test tests/x.test.mjs`)을 실행한다. 이 저장소는 전체 테스트(`npm test`·인자 없는 `pytest`·`node --test`)를 CI가 나눠 돌리므로, 계획·맥락·완료 기준이 'npm test 통과'를 말해도 그 확인은 CI가 하고 엔진이 이 작업에서 전체 테스트 명령을 막는다. `.claude/skills/verification-loop`가 있으면 Skill 도구로 그 절차를 따르되 전체 테스트 단계는 위 관련 테스트로 바꾼다. ② 화면 파일(`docs/impact-map.json`의 `uiPaths`)을 바꾸면 먼저 `.claude/skills/impeccable/SKILL.md`를 읽고(또는 Skill 도구) 따른다. 빠지면 커밋에 '도구 규칙 위반'이 붙고 검수에서 FAIL된다.";
-
 
 /** 2.169.0: 지시 속 테스트 규칙 줄을 저장소 CI 모양에 맞게 바꾼다. fullInCi가 아니거나 규칙 줄이 없으면 그대로. 2.171.0: CI 실패 고치기 줄도. 2.173.0: 충돌 풀기 테스트 줄도. 2.192.0: 도구 규칙 줄도. */
 export function testsRule(prompt, { fullInCi = false } = {}) {

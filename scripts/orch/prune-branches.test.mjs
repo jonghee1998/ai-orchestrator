@@ -6,7 +6,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
-import { prunable, readTsv, landedRuns } from "./prune-branches.mjs";
+import { prunable, readTsv } from "./prune-branches.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const T = (h) => `2026-12-10T${String(h).padStart(2, "0")}:00:00Z`;
@@ -50,33 +50,21 @@ test("작업 묶음(run)에 합쳐진 스텝 갈래는 그 묶음이 나중에 m
   assert.equal(r.kept["합친 뒤 새 커밋·main에 안 닿음"], 2);
 });
 
-test("2.252.0 마지막 스텝 PR이 그대로 main에 들어간 계획: 통합 갈래가 그 PR 안에 다 있으면 통합 갈래와 앞 스텝 갈래도 지우고, 아니거나 못 읽으면 남김", async () => {
-  const branches = [br("orch/run-7", "r7"), br("orch/run-7-step-1", "s1"), br("orch/run-7-step-2-a2", "s2")];
-  const prs = [pr(1, "orch/run-7-step-1", "s1", "orch/run-7", T(1)), pr(2, "orch/run-7-step-2-a2", "s2", "main", T(3))];
-  const asked = [], go = async (n, b = branches, p = prs, keep = []) => { const inside = await landedRuns({ branches: b, prs: p, ahead: async (...a) => { asked.push(a); if (n === "x") throw new Error("404"); return n; } }); return names(prunable({ branches: b, prs: p, keep, inside })); };
-  assert.deepEqual(await go(0), ["orch/run-7", "orch/run-7-step-1", "orch/run-7-step-2-a2"]);
-  assert.deepEqual(asked, [["s2", "orch/run-7"]]);
-  for (const n of [1, null, "x"]) assert.deepEqual(await go(n), ["orch/run-7-step-2-a2"], String(n));
-  assert.deepEqual(await go(0, branches, prs, branches.map((b) => b.name)), [], "진행 중인 계획은 남김");
-  assert.deepEqual(await go(0, branches, [...prs, pr(3, "orch/run-7-step-3", "s3", "orch/run-7", T(5))].concat(pr(4, "orch/run-7-step-1", "s1", "orch/run-7", null, "open"))), ["orch/run-7-step-2-a2"], "열린 PR이 쓰는 갈래는 남김");
-  assert.deepEqual(await go(0, [br("orch/run-8", "r8")], [pr(5, "orch/run-8-step-1", "z", "orch/run-8", T(1))]), [], "main에 안 들어감");
-});
-
 test("readTsv: 빈 줄을 건너뛰고 탭으로 나눔", () => {
   assert.deepEqual(readTsv("a\t1\ttrue\n\nb\t2\tfalse\n"), [["a", "1", "true"], ["b", "2", "false"]]);
 });
 
 test("명령줄: 지울 갈래만 출력하고 요약에 남긴 이유별 수를 적음", () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "prune-"));
-  fs.writeFileSync(path.join(d, "b.tsv"), "main\tm\ttrue\na\t1\tfalse\nc\t3\tfalse\norch/run-7\tr\tfalse\n");
-  fs.writeFileSync(path.join(d, "p.tsv"), "1\tclosed\ta\t1\tmain\t2026-12-10T01:00:00Z\n2\tclosed\torch/run-7-step-1\ts\tmain\t2026-12-10T01:00:00Z\n");
+  fs.writeFileSync(path.join(d, "b.tsv"), "main\tm\ttrue\na\t1\tfalse\nc\t3\tfalse\n");
+  fs.writeFileSync(path.join(d, "p.tsv"), "1\tclosed\ta\t1\tmain\t2026-12-10T01:00:00Z\n");
   fs.writeFileSync(path.join(d, "k.txt"), "main\nengine-stable\n");
   const sum = path.join(d, "sum.md");
-  const out = execFileSync("node", [path.join(HUB, "scripts/orch/prune-branches.mjs"), ...["b.tsv", "p.tsv", "k.txt"].map((f) => path.join(d, f))], { encoding: "utf8", env: { ...process.env, GH_TOKEN: "", GITHUB_STEP_SUMMARY: sum } });
+  const out = execFileSync("node", [path.join(HUB, "scripts/orch/prune-branches.mjs"), ...["b.tsv", "p.tsv", "k.txt"].map((f) => path.join(d, f))], { encoding: "utf8", env: { ...process.env, GITHUB_STEP_SUMMARY: sum } });
   assert.equal(out, "a\n");
   const s = fs.readFileSync(sum, "utf8");
-  assert.match(s, /지울 갈래\(이미 main에 합쳐짐\) 1개 · 남길 갈래 3개/);
-  assert.match(s, /남김\(안 합쳐짐\) 2개/);
+  assert.match(s, /지울 갈래\(이미 main에 합쳐짐\) 1개 · 남길 갈래 2개/);
+  assert.match(s, /남김\(안 합쳐짐\) 1개/);
 });
 
 test("워크플로: 기본은 시험 모드, 지우기는 이 스크립트가 고른 목록만, 시험 모드면 지우기 전에 끝남", () => {

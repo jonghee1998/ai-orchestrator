@@ -17,12 +17,7 @@
 import { writeMarker, readMarker } from "./markers.mjs";
 
 export const NOTICE_TITLE = "orch-tests-needed";
-/** 통합 갈래 이름(스텝 갈래는 아님). */
-export const RUN_REF_RE = /^orch\/run-\d+$/;
 export const MARKER_KIND = "ci-reuse";
-/** 2.252.0: doc-sync가 스텝 PR에서 남기는 알림 제목 — main 대상으로 재도 통과인지. 읽는 곳은 one-pr.docsPassMain. */
-export const DOCS_NOTICE = "orch-doc-sync";
-export const docsNotice = (main) => `::notice title=${DOCS_NOTICE}::${JSON.stringify({ v: 1, main: main === true })}`;
 /** 커밋 SHA 전체 · 앞부분(7~40자) · 그림 지문(sha256). */
 export const SHA_RE = /^[0-9a-f]{40}$/, SHA_PART_RE = /^[0-9a-f]{7,40}$/i, HEX64_RE = /^[0-9a-f]{64}$/;
 
@@ -80,7 +75,7 @@ export function reuseFromEvent({ event, tree, repo, owner }) {
   const base = event?.repository?.default_branch;
   if (!base || pr.base?.ref !== base) return { ok: false, why: "기본 갈래 대상이 아님" };
   if (!repo || pr.head?.repo?.full_name !== repo) return { ok: false, why: "다른 저장소의 갈래" };
-  if (!RUN_REF_RE.test(String(pr.head?.ref ?? ""))) return { ok: false, why: "엔진 최종 PR이 아님" };
+  if (!/^orch\/run-\d+$/.test(String(pr.head?.ref ?? ""))) return { ok: false, why: "엔진 최종 PR이 아님" };
   if (!owner || pr.user?.login !== owner) return { ok: false, why: "저장소 소유자가 연 PR이 아님" };
   const m = readMarker(pr.body ?? "", MARKER_KIND, { last: true });
   if (!m) return { ok: false, why: "재사용 표식 없음" };
