@@ -1,5 +1,5 @@
-// 2.244.0: 계획의 짧은 이름 칸(plain) — 상황판이 작업 이름으로 보여 주는 글. 규칙(core)·쓰기(plan-next)·고치기(plan-revise)·이어받기(pm-unblock이 쓰는 replacePlan)를 함께 본다.
 import "./test-env.mjs";
+// 2.244.0: 계획의 짧은 이름 칸(plain) — 상황판이 작업 이름으로 보여 주는 글. 규칙(core)·쓰기(plan-next)·고치기(plan-revise)·이어받기(pm-unblock이 쓰는 replacePlan)를 함께 본다.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
@@ -27,7 +27,7 @@ test("2.244.0 [없음·경계·모양] plainProblem: 짧은 이름이 없거나 
   assert.match(C.plainProblem("첫 줄\n둘째 줄"), /줄바꿈/);
   assert.match(C.plainProblem("Fix the page"), /한국어/);
   for (const v of ["`goal`을 고쳐요", "adj_factor를 채워요", "OrchPanels.tsx를 고쳐요", "#758을 고쳐요", "data.json을 바꿔요", "replacePlan을 고쳐요", "run()을 고쳐요", "src/lib/orch 폴더를 고쳐요", ".github/abc 를 고쳐요", "globals.css를 고쳐요", "index.html을 고쳐요", "run.sh를 고쳐요", "PR 986번을 고쳐요", "986번을 고쳐요", "GH-986을 고쳐요"]) assert.match(C.plainProblem(v), /코드 이름/, v);
-  for (const v of ["가짜 급락 표시 고치기", "화면 1.5배 빨리 열기", "iPhone ON/OFF 고치기", "ETF 가격 하루 20번 받기"]) assert.equal(C.plainProblem(v), null, v);
+  for (const v of ["가짜 급락 표시 고치기", "화면 1.5배 빨리 열기", "GitHub 로그인 고치기", "ChatGPT 답 기다리기", "YouTube 영상 바로 보기", "OpenAI 한도 보여 주기", "macOS 글꼴 맞추기", "하루 100번 새로 받기", "가격 1000번까지 기록", "PR 3개 한꺼번에 보기", "PR 12개까지 보기", "바람 km/h로 보기", "iPhone ON/OFF 고치기", "ETF 가격 하루 20번 받기"]) assert.equal(C.plainProblem(v), null, v);
   // 지시에 적은 좋은 예는 통과하고 나쁜 예는 걸린다
   const [, good, bad] = /좋은 예: "([^"]+)"\. 나쁜 예: "([^"]+)"/.exec(C.PLAN_PLAIN_RULE);
   assert.equal(C.plainProblem(good), null); assert.match(C.plainProblem(bad), /코드 이름/);
@@ -52,10 +52,10 @@ test("2.244.0 [경로] 계획 쓰기·고치기 지시가 짧은 이름(plain)�
 test("2.244.0 [없음·이어받음] 고칠 때 짧은 이름(plain)이 없으면 채우라고 하고, 있으면 남기고, AI가 빠뜨리거나 비우면 지금 값을 이어받는다", () => {
   const ask = (plan) => revisePrompt({ plan, review: { round: 1, findings: [] }, final: false });
   assert.ok(ask(PLAN).includes(C.PLAN_PLAIN_RULE)); assert.match(ask(PLAN), /지금 계획의 `plain`: 없음\. 지적에 없어도 이번에 쓰거나 고친다/);
-  assert.match(ask({ ...PLAN, plain: "쉬운 말이에요" }), /`plain`은 되도록 그대로 둔다/);
+  for (const plain of ["쉬운 말이에요", "GitHub 로그인 고치기"]) assert.match(ask({ ...PLAN, plain }), /`plain`은 되도록 그대로 둔다/);
   const d = decideRevise({ issue: issue({ body: body({ plain: "쉬운 말이에요", phase: "2", ...PLAN }) }), comments: [review(1, "REVISE")], auto: true });
   assert.deepEqual([d.plan.plain, d.plan.phase], ["쉬운 말이에요", "2"]);
-  for (const phase of [null, "", undefined]) assert.equal(checkRevised(JSON.stringify({ ...PLAN, phase }), d.plan, { final: false, whole: false }).plan.phase, "2", "로드맵 단계도 비우면 이어받음");
+  for (const phase of [null, "", undefined, " ", [], {}]) assert.equal(checkRevised(JSON.stringify({ ...PLAN, phase }), d.plan, { final: false, whole: false }).plan.phase, "2", "로드맵 단계도 비우면 이어받음");
   assert.ok(!("phase" in checkRevised(JSON.stringify({ ...PLAN, phase: "" }), PLAN, { final: false, whole: false }).plan));
   for (const out of [{ ...PLAN, goal: "새 목표" }, { ...PLAN, plain: "" }, { ...PLAN, plain: null }, { ...PLAN, plain: 3 }, { partial: true, context: "새" }]) {
     assert.equal(checkRevised(JSON.stringify(out), d.plan, { final: false, whole: false }).plan.plain, "쉬운 말이에요", JSON.stringify(out));

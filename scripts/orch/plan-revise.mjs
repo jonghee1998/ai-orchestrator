@@ -213,7 +213,7 @@ export function checkRevised(text, oldPlan, { final = true, whole = true } = {})
   }
   if (raw && typeof raw === "object") {
     for (const k of ["partial", "edits", "remove"]) delete raw[k];   // 적는 법에만 쓰는 칸
-    if (raw.phase === undefined || raw.phase === null || raw.phase === "") { delete raw.phase; if (oldPlan.phase !== undefined) raw.phase = oldPlan.phase; }   // AI가 빠뜨리거나 비워도 단계를 이어받음
+    if (!(typeof raw.phase === "string" ? raw.phase.trim() : typeof raw.phase === "number")) { delete raw.phase; if (oldPlan.phase !== undefined) raw.phase = oldPlan.phase; }   // AI가 빠뜨리거나 비워도 단계를 이어받음
     if (typeof raw.plain !== "string" || !raw.plain.trim()) { delete raw.plain; if (oldPlan.plain !== undefined) raw.plain = oldPlan.plain; }   // 짧은 이름도(2.244.0)
   }
   normalizeModels(raw);

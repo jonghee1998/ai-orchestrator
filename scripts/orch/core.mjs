@@ -158,8 +158,10 @@ export function plainProblem(v) {
   if (/[\r\n]/.test(t)) return "한 줄이 아님(줄바꿈)";
   if (n > PLAIN_MAX) return `너무 김(${n}자)`;
   if (!/[가-힣]/.test(t)) return "한국어가 아님";
-  // 코드 표시·번호(#1, PR 12, GH-12, 세 자리부터 'N번')·밑줄 이름·파일(이름.확장자)·소문자로 시작하는 경로·이어 쓴 영문 이름(aB)·호출 괄호. 'iPhone'·'ON/OFF'·'1.5배'는 괜찮다
-  return /`|#\d|\b(?:PR|GH)[ -]?#?\d|\d{3,}번|\w_\w|[\w-]\.(?:mjs|cjs|jsx?|tsx?|py|sql|md|json|ya?ml|css|html?|sh|toml|txt|csv)(?![A-Za-z])|(?<![A-Za-z])\.?[a-z][\w.-]*\/[\w-]|[a-z]{2}[A-Z]|[A-Za-z]\(\)/.test(t) ? "코드 이름이나 번호가 들어감" : null;
+  // 확실한 것만 잡는다(잘못 걸리면 멀쩡한 이름을 고치라고 지시하게 됨): 코드 표시, 이슈 번호(#1·GH-12·'PR 986번을'·'986번을 고쳐'), 밑줄 이름, 파일(이름.확장자),
+  // 소문자로 시작하는 경로와 이어 쓴 이름(replacePlan), 호출 괄호. 서비스 이름(GitHub·iPhone·macOS)·횟수(100번)·개수(PR 3개)·단위(km/h)는 괜찮다
+  return [/`|#\d|\w_\w|[A-Za-z]\(\)/, /\b(?:PR|GH)[ -]?(?:\d+(?!\d| ?(?:개|건|번|분|시간|배|%))|\d{2,}번[을의])|\d{3,}번을 (?:고치|고쳐|수정)/,
+    /[\w-]\.(?:mjs|cjs|jsx?|tsx?|py|sql|md|json|ya?ml|css|html?|sh|toml|txt|csv)(?![A-Za-z])/, /(?<![A-Za-z])\.?[a-z][\w.-]*\/[\w-]{3}/, /(?<![A-Za-z])(?!macOS)[a-z]{2,}[A-Z]/].some((re) => re.test(t)) ? "코드 이름이나 번호가 들어감" : null;
 }
 
 const isStr = (v) => typeof v === "string" && v.trim().length > 0;
