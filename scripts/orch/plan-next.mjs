@@ -69,7 +69,8 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
     if (base) return { skip: true, reason: `진행 중인 run 이 있음 (#${blocker.number}) — 로드맵에 남은 단계가 없어 미리 쓸 것이 없음` };
     if (found === null) return { skip: true, reason: "아이디어함의 찾은 일을 읽지 못함" };
     if (found >= FOUND_MAX) return { skip: true, reason: `로드맵에 남은 단계가 없고, 찾은 일 ${found}개가 아이디어함에서 결정을 기다림` };
-    if (nowMs - Date.parse(st?.listAt ?? "") < LIST_REST_H * 3600_000) return { skip: true, reason: `로드맵에 남은 단계가 없음 — 찾은 일은 ${LIST_REST_H}시간에 한 번만 살펴봄` };
+    const since = nowMs - Date.parse(st?.listAt ?? "");   // 기록이 없거나 깨졌거나(NaN) 앞날이면 쉬지 않음
+    if (since >= 0 && since < LIST_REST_H * 3600_000) return { skip: true, reason: `로드맵에 남은 단계가 없음 — 찾은 일은 ${LIST_REST_H}시간에 한 번만 살펴봄` };
   }
   const today = kstDay(nowMs);
   const made = real.filter((i) => (i.body ?? "").includes(PLAN_MARK) && i.created_at && kstDay(Date.parse(i.created_at)) === today).length;

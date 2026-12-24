@@ -455,7 +455,9 @@ test("2.245.0 [없음·경계·실패] 로드맵에 남은 단계가 없으면 �
   assert.equal(gate({ ...base, phases: [], found: FOUND_MAX - 1 }).skip, false);
   assert.match(gate({ ...base, phases: [], found: FOUND_MAX }).reason, /결정을 기다림/);
   assert.match(gate({ ...base, phases: [], human: human(LIST_REST_H - 0.01) }).reason, /24시간에 한 번만/);
-  assert.equal(gate({ ...base, phases: [], human: human(LIST_REST_H) }).skip, false);
+  // 딱 24시간·이미 지난 시각·앞날(시계 어긋남)·깨진 기록이면 살펴봄
+  for (const h of [LIST_REST_H, LIST_REST_H * 40, -1]) assert.equal(gate({ ...base, phases: [], human: human(h) }).skip, false, String(h));
+  assert.equal(gate({ ...base, phases: [], human: { body: humanBody("", { state: { none: true, at: "2026-11-20T00:00:00Z", mainSha: "old", listAt: "깨짐" } }) } }).skip, false);
   // 남은 단계가 있으면 목록 쪽 제한은 계획 쓰기를 막지 않음
   assert.equal(gate({ ...base, found: FOUND_MAX, human: human(1) }).skip, false);
   assert.equal(gate({ ...base, found: null }).skip, false);
