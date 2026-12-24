@@ -145,7 +145,7 @@ test("2.252.0 [잘림] 고친 계획은 넣었는데 댓글을 못 달면 실행
     const at = Date.parse(db.comments[0].created_at), t = (min) => new Date(at + min * 60_000).toISOString(), now = at + 40 * 60_000;
     const go = (runs, o = {}) => stalePlan({ auto: true, issue: { ...db.issue, updated_at: t(1) }, owner: "o", autoMark: "<!-- 자동 -->", reviews: [{ round: 1, hash: planHash(PLAN), verdict: "REVISE" }], hash: planHash(parsed(db.issue.body)), roundsLeft: false, reviewAt: t(0), runs, nowMs: now, ...o });
     const cut = { display_title: "plan-review #7", status: "completed", conclusion: "failure", created_at: t(-6), updated_at: t(1) }, skipped = { ...cut, conclusion: "success", created_at: t(1), updated_at: t(2) };
-    assert.equal(go([cut, skipped])?.act, "quickCap"); assert.match(go([cut, skipped]).reason, /orch:go/); assert.equal(go([cut, skipped], { quickCapNoted: true }), null, "한 번만");
+    assert.equal(go([cut, skipped])?.act, "quickCap"); for (const edge of [{ updated_at: t(0) }, { created_at: t(0) }]) assert.equal(go([{ ...cut, ...edge }, skipped])?.act, "quickCap", "딱 그 시각"); assert.match(go([cut, skipped]).reason, /orch:go/); assert.equal(go([cut, skipped], { quickCapNoted: true }), null, "한 번만");
     for (const runs of [[{ ...cut, conclusion: "success" }, skipped], [{ ...skipped, conclusion: "failure" }], [{ ...cut, updated_at: t(-1) }], [{ ...cut, display_title: "plan-review #77" }], []]) assert.equal(go(runs), null, JSON.stringify(runs));
   });
 });
