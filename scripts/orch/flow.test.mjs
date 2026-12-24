@@ -14,7 +14,7 @@ import * as R from "./reconcile.mjs";
 const { TIMERS } = R;
 process.env.ORCH_JOIN_STEPS = "off";   // 2.249.0: 여기 계획들은 한 스텝씩(또는 나란히) 도는 길을 본다. 스텝 합치기는 '2.249.0' 시험이 켜고 본다
 
-// 2.257.0: one-queue-flow-*.test.mjs가 이 파일을 한 줄(ORCH_ONE_QUEUE=on)로 한 번 더 돌린다 — 파일 하나의 시간 상한 때문에 FLOW_PART="몇째/몇 묶음"으로 나눠서.
+// 2.258.0: one-queue-flow-*.test.mjs가 이 파일을 한 줄(ORCH_ONE_QUEUE=on)로 한 번 더 돌린다 — 파일 하나의 시간 상한 때문에 FLOW_PART="몇째/몇 묶음"으로 나눠서.
 const PART = process.env.FLOW_PART?.split("/").map(Number); let nth = 0;
 const test = Object.assign((...a) => (process.env.FLOW_KILL ? undefined : !PART || nth++ % PART[1] === PART[0] ? nodeTest(...a) : undefined), { beforeEach: nodeTest.beforeEach });
 /** 실행을 자리마다 죽여 보는 긴 시험 — one-queue-kill.test.mjs가 따로 돌린다(여기서 바로 보려면 FLOW_KILL=on). */
@@ -254,7 +254,7 @@ function fakeGitHub() {
       const status = u.searchParams.get("status");
       return json(200, { workflow_runs: page > 1 ? [] : (db.reviewRuns ?? []).filter((w) => !status || w.status === status) });
     }
-    if (p === "/actions/workflows/orchestrator.yml/runs") return json(200, { workflow_runs: db.patrolRuns ?? [{ event: "repository_dispatch", created_at: new Date().toISOString() }] });   // 2.257.0
+    if (p === "/actions/workflows/orchestrator.yml/runs") return json(200, { workflow_runs: db.patrolRuns ?? [{ event: "repository_dispatch", created_at: new Date().toISOString() }] });   // 2.258.0
     if (p === "/actions/workflows/plan-next.yml/runs") return json(200, { workflow_runs: page > 1 ? [] : db.nextRuns ?? [] });   // 2.106.0
     if ((m = /^\/actions\/workflows\/(plan-review|plan-revise)\.yml\/runs$/.exec(p))) {   // 2.156.0: G7 빠른 다시 부르기
       if (db.planRunsFail) return json(500, { message: "Server Error" });
@@ -297,7 +297,7 @@ async function fire(name, payload) {
   if (process.env.ORCH_ONE_QUEUE === "on") leaveTraces(name, payload);
   await commands.event();
 }
-/** 2.257.0 한 줄: 이벤트 내용은 엔진이 보지 않으므로, 진짜 GitHub처럼 그 일이 지금 모습(라벨 기록·닫은 사람·실행 목록)에 남게 한다. */
+/** 2.258.0 한 줄: 이벤트 내용은 엔진이 보지 않으므로, 진짜 GitHub처럼 그 일이 지금 모습(라벨 기록·닫은 사람·실행 목록)에 남게 한다. */
 function leaveTraces(name, ev) {
   const at = new Date().toISOString(), it = db.issues[ev.issue?.number];
   if (name === "issues" && it && ev.action === "labeled") {
@@ -7614,8 +7614,9 @@ test("2.187.0 [버그] 재개: 마지막 스텝 경합 뒤 이미 열린 최종 
     await publish(n, "implement", 1);
     const pr = state(n).pr;
     ciPass(H("dd"));
-    raceOnMerge(pr, n, (st) => ({ ...st, status: "blocked", reason: "다른 줄이 멈춤" }));
-    await codexSays(pr, H("dd"), "completed", false).catch((e) => assert.equal(e.name, "HaltedRace", e.message));
+    // 2.256.0: 마지막 통과를 먼저 저장하므로, 최종 PR을 만드는 요청과 그 번호를 저장하는 사이에 다른 줄이 멈춘 경우로 본다
+    db.outage = { left: Infinity, hit: (m, p) => { if (m === "POST" && p === "/pulls") { db.outage = null; db.issues[n].body = C.composeBody(db.issues[n].body, C.parsePlan(db.issues[n].body).plan, { ...state(n), status: "blocked", blockKind: "work", reason: "다른 줄이 멈춤", updatedAt: new Date(Date.now() + 5).toISOString() }); } return false; } };
+    await codexSays(pr, H("dd"), "completed", false).catch((e) => assert.equal(e.name, "HaltedRace", e.message)); assert.equal(state(n).status, "blocked");
     const finals = () => Object.values(db.issues).filter((i) => i.pull_request && i.state === "open" && i.head?.ref === C.runBranch(n));
     assert.equal(finals().length, 1, "경합 전 처리에서 최종 PR이 이미 열림");
     const first = finals()[0].number;
@@ -7623,7 +7624,7 @@ test("2.187.0 [버그] 재개: 마지막 스텝 경합 뒤 이미 열린 최종 
     await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
     assert.deepEqual(finals().map((p) => p.number), [first], "최종 PR을 새로 만들지 않음");
     assert.equal(state(n).finalPr, first);
-    assert.match(db.issues[first].body, /확인 못 함 \(판정 없이 합쳐짐/, "본문은 새로 씀(재개 기록 반영)");
+    assert.ok(state(n).passed[1] && !/판정 없이 합쳐짐/.test(db.issues[first].body), "통과가 이미 저장돼 다시 검수할 것이 없음");
   });
 });
 
@@ -8972,12 +8973,28 @@ test("2.256.0 [실패] 동시 실행 계획의 마지막 스텝을 합치고 최
   const p = C.parsePlan(plan(2)).plan, st = { status: "implementing", pr: null, lanes: null, passed: { 1: 5, 2: 6 } };
   assert.ok(R.finalLeft(st, p));
   for (const x of [{ status: "fixing" }, { pr: 7 }, { finalPr: 8 }, { lanes: {} }, { passed: { 1: 5 } }]) assert.ok(!R.finalLeft({ ...st, ...x }, p), JSON.stringify(x));
-  for (const [min, want] of [[TIMERS.recoverMergedMin - 1, ONE ? "finalizing" : "implementing"], [TIMERS.recoverMergedMin + 1, "finalizing"]]) {
-    const i = db.newIssue(plan(1), OWNER, { labels: [{ name: "orch:run" }] }), n = i.number, pr = db.newIssue("스텝", OWNER, { pull_request: {}, state: "closed", merged_at: new Date().toISOString(), head: { ref: C.stepBranch(n, 1), sha: sha("a") }, base: { ref: C.runBranch(n) } }).number;
-    Object.assign(db.refs, { [C.runBranch(n)]: sha("b"), [C.stepBranch(n, 1)]: sha("a") }); const at = new Date(Date.now() - min * 60_000).toISOString(), prs = () => Object.values(db.issues).filter((x) => x.pull_request && x.head?.ref === C.stepBranch(n, 1)).length;
-    i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: n, status: "implementing", step: 1, attempt: 1, retries: 0, pr: null, finalPr: null, lanes: null, passed: { 1: pr }, stepInfo: {}, requestedAt: at, updatedAt: at });
-    await fire("schedule", {}); assert.equal(state(n).status, want, `${min}분`); assert.equal(prs(), 1); closeAll();
-  }
+  // 실제 흐름으로 마지막 스텝까지 통과시키고 최종 PR을 열기 시작하는 순간 끊는다(차례로 도는 계획·동시 실행 계획). 맡긴 시각은 만들기·검수 시간만큼 더 오래됐다
+  const back = (min) => new Date(Date.now() - min * 60_000).toISOString(), broken = (b) => b.replace('"steps"', '"steps" 깨짐');
+  for (const [body, on, last] of [[plan(1), {}, 1], [plan(2), {}, 2], [lanePlan(), { ORCH_PARALLEL: "2" }, 3]]) for (const asked of [5, 30, 80]) for (const branch of [true, false]) await withSwitches(on, async () => {
+    closeAll(); const i = db.newIssue(body, OWNER, { title: "[plan] 끊김" }), n = i.number, why = `${last}단계 계획, 맡긴 지 ${asked}분, 갈래 ${branch}`; let w = db.dispatches.length; await goOn(i);
+    const stepPrs = () => Object.values(db.issues).filter((x) => x.pull_request && x.head?.ref?.startsWith(C.stepBranch(n, 1).slice(0, -1))).length, set = (patch) => { i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { ...state(n), ...patch }); };
+    while (w < db.dispatches.length) {
+      const step = Number(db.dispatches[w++].step), sh = sha("abcdef"[step]); db.refs[C.stepBranch(n, step)] = sh; await publish(n, "implement", step); ciPass(sh);
+      const pr = Object.values(db.issues).find((x) => x.pull_request && x.head?.ref === C.stepBranch(n, step)).number;
+      if (step === last) db.outage = { left: Infinity, hit: (m, u) => u.startsWith("/compare/main...") };
+      await codexSays(pr, sh, "completed", false).catch(() => {});
+    }
+    db.outage = null; assert.ok(R.finalLeft(state(n), C.parsePlan(i.body).plan), `${why}: ${JSON.stringify(state(n))}`);
+    const works = db.dispatches.length, had = stepPrs(); assert.equal(had, last); if (!branch) delete db.refs[C.stepBranch(n, last)];
+    const same = (at) => { assert.equal(db.dispatches.length, works, `${why}, ${at}: 합친 스텝을 다시 맡기지 않음`); assert.equal(stepPrs(), had, `${why}, ${at}: 스텝 PR을 또 열지 않음`); };
+    set({ requestedAt: back(asked), updatedAt: back(3) }); await fire("schedule", {}); assert.equal(state(n).status, ONE ? "finalizing" : "implementing", why); same("끊긴 지 3분");   // 한 줄은 겹치는 실행이 없어 바로 연다
+    if (ONE) return;
+    if (asked === 30) {   // 그 사이 계획 글이 깨져 멈췄다가 고쳐 재개
+      i.body = broken(i.body); await fire("schedule", {}); assert.equal(state(n).blockKind, "plan", why); i.body = i.body.replace('"steps" 깨짐', '"steps"'); await goOn(i);
+    } else { set({ requestedAt: back(asked), updatedAt: back(TIMERS.recoverMergedMin + 1) }); await fire("schedule", {}); }
+    assert.equal(state(n).status, "finalizing", why); same("이어 간 뒤");
+  });
+  closeAll();
 });
 
 test("2.256.0 [실패] 기다리던 계획을 시작하다 orch:wait를 떼는 순간 끊겨도 orch:go가 남아 순찰이 이어서 시작한다", async () => {
@@ -8989,20 +9006,24 @@ test("2.256.0 [실패] 기다리던 계획을 시작하다 orch:wait를 떼는 �
   closeAll();
 });
 
-test("2.256.0 [실패·순서] 도는 자동 계획을 취소하다 라벨을 떼기 전에 끊겨도 계획은 닫혀 있고, 남은 라벨은 순찰이 뗀다. 끊기지 않으면 PR·AI·초안·계획·라벨이 모두 정리된다", async () => {
-  for (const cut of [false, true]) {
-    closeAll(); const i = outagePlan(), n = i.number; await goOn(i); i.body += `\n${AUTO_PLAN}`; db.refs[`orch/draft-${n}`] = sha("d"); i.labels.push({ name: "orch:cancel" });
+test("2.256.0 [실패·순서] 자동 계획(도는 중·기다림·시작 전)을 취소하다 라벨을 떼기 전에 끊겨도 계획은 닫혀 있고, 취소를 저장한 직후 끊겨도 순찰이 남은 일을 다 한다. 끊기지 않으면 PR·AI·초안·계획·라벨이 모두 정리된다", async () => {
+  for (const from of ["도는 중", "기다림", "시작 전"]) for (const cut of ["", "라벨", "모두"]) {
+    closeAll(); const i = outagePlan(1, { labels: from === "기다림" ? [{ name: "orch:wait" }] : [] }), n = i.number, why = `${from} ${cut}`; if (from === "도는 중") await goOn(i); i.body += `\n${AUTO_PLAN}`; db.refs[`orch/draft-${n}`] = sha("d"); i.labels.push({ name: "orch:cancel" });
     db.cancelledRuns = []; db.workRuns = [{ id: 9700, status: "in_progress", display_title: `claude-work #${n} implement step 1`, created_at: new Date().toISOString() }];
-    if (cut) db.outage = { left: Infinity, hit: (m, p) => m === "DELETE" && p.includes(`/issues/${n}/labels/`) && state(n)?.status === "cancelled" };   // 취소를 저장한 뒤의 라벨 떼기부터 실패
+    const pr = db.newIssue("스텝", OWNER, { pull_request: {}, head: { ref: C.stepBranch(n, 1), sha: sha("a") }, base: { ref: C.runBranch(n) } }), left = () => labels(n).length;
+    const tidy = () => { assert.equal(state(n).status, "cancelled", why); assert.equal(i.state, "closed", why); assert.equal(pr.state, "closed", why); assert.deepEqual([...new Set(db.cancelledRuns)], [9700], why); assert.equal(db.refs[`orch/draft-${n}`], undefined, why); };
+    if (cut) db.outage = { left: Infinity, hit: (m, p) => state(n)?.status === "cancelled" && (cut === "모두" || (m === "DELETE" && p.includes(`/issues/${n}/labels/`))) };   // 취소를 저장한 뒤의 모든 요청 또는 라벨 떼기부터 실패
     await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: i }).catch(() => {}); db.outage = null;
-    assert.equal(state(n).status, "cancelled"); assert.equal(i.state, "closed"); assert.deepEqual(ONE ? [...new Set(db.cancelledRuns)] : db.cancelledRuns, [9700]);   // 한 줄은 덜 끝난 취소를 같은 실행에서 다시 해, 아직 도는 것으로 보이는 실행을 한 번 더 멈춘다
-    assert.equal(db.refs[`orch/draft-${n}`], undefined);
-    assert.equal(labels(n).length > 0, cut, String(labels(n))); i.updated_at = new Date(Date.now() - 15 * 60_000).toISOString(); await fire("schedule", {}); assert.deepEqual(labels(n), []);
+    if (cut !== "모두") tidy(); else assert.equal(i.state, "open", why);
+    assert.equal(left() > 0, !!cut, `${why}: ${labels(n)}`); i.updated_at = new Date(Date.now() - 15 * 60_000).toISOString(); await fire("schedule", {}); tidy(); assert.equal(left(), 0, `${why}: ${labels(n)}`);
   }
+  // 덜 뗀 orch:cancel은 다시 시작할 때 뗀다 — 남으면 나중에 붙여도 이벤트가 안 와 취소할 수 없다
+  const i = outagePlan(1, { labels: [{ name: "orch:cancel" }] }); i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: i.number, status: "cancelled", updatedAt: new Date().toISOString() });
+  await goOn(i); assert.equal(state(i.number).status, "implementing"); assert.deepEqual(labels(i.number), ["orch:run"]);
   db.workRuns = []; closeAll();
 });
 
-// ---------------------------------------------------------------- 2.257.0 한 줄(ORCH_ONE_QUEUE)
+// ---------------------------------------------------------------- 2.258.0 한 줄(ORCH_ONE_QUEUE)
 /**
  * 계획을 처음부터 끝까지 도는 작은 세상: 맡긴 AI 일(만들기·고치기·검수)을 끝내 주고, 그때마다 이벤트로 엔진을 깨운다. rnd로 이벤트를 잃거나(lose) 두 번
  * 보내거나(dup) 판단하는 die.wake번째 실행이 GitHub를 die.call번 부른 뒤 죽게 한다. 스텝마다 첫 검수는 FAIL, 다음은 PASS. 돌려주는 값 = 맡긴 AI 일(이름 → 횟수).
@@ -9058,7 +9079,7 @@ const aged = (ns, min) => {
 };
 const seeded = (n) => () => ((n = (n * 1103515245 + 12345) % 2147483648) / 2147483648);
 
-test("2.257.0 한 줄 [놓침·겹침]: 깨우는 신호를 잃거나 같은 신호가 두 번 와도 계획 둘이 끝까지 가고, AI는 신호가 온전할 때와 똑같은 횟수만 부른다", async () => {
+test("2.258.0 한 줄 [놓침·겹침]: 깨우는 신호를 잃거나 같은 신호가 두 번 와도 계획 둘이 끝까지 가고, AI는 신호가 온전할 때와 똑같은 횟수만 부른다", async () => {
   const bodies = [plan(2), lanePlan()], base = await oneQueueWorld(bodies);
   assert.deepEqual(base.status, ["done", "done"], JSON.stringify(base));
   let lost = 0, twice = 0;
@@ -9069,7 +9090,7 @@ test("2.257.0 한 줄 [놓침·겹침]: 깨우는 신호를 잃거나 같은 신
   assert.ok(lost > 20 && twice > 20, `${lost} ${twice}`);
 });
 
-killTest("2.257.0 한 줄 [실패·되풀이]: 판단하는 실행이 중간에 죽어도(취소·시간 초과·GitHub 장애) 다음에 깬 실행이 이어서 끝까지 가고, AI를 더 부르지 않는다", async () => {
+killTest("2.258.0 한 줄 [실패·되풀이]: 판단하는 실행이 중간에 죽어도(취소·시간 초과·GitHub 장애) 다음에 깬 실행이 이어서 끝까지 가고, AI를 더 부르지 않는다", async () => {
   // 한 번에 한 자리씩 죽인다. 여기서는 고르게 뽑은 자리만(모든 자리 812곳은 KILL_EVERY=1로 — 12-25에 모두 통과).
   const bodies = [plan(2), lanePlan()], base = await oneQueueWorld(bodies), sorted = (o) => Object.entries(o).sort(), every = Number(process.env.KILL_EVERY ?? 41);
   let died = 0;
@@ -9082,7 +9103,7 @@ killTest("2.257.0 한 줄 [실패·되풀이]: 판단하는 실행이 중간에 
   assert.ok(died > 12, `${died}`);
 });
 
-test("2.257.0 한 줄 [놓침]: 순찰이 뒤에 온 이벤트에 밀려 오래 못 돌았으면 다음 실행이 저장소 규칙까지 본다(순찰이 돌았으면 안 봄)", async () => {
+test("2.258.0 한 줄 [놓침]: 순찰이 뒤에 온 이벤트에 밀려 오래 못 돌았으면 다음 실행이 저장소 규칙까지 본다(순찰이 돌았으면 안 봄)", async () => {
   const old = process.env.ORCH_ONE_QUEUE; process.env.ORCH_ONE_QUEUE = "on"; closeAll();
   const at = (min) => [{ event: "repository_dispatch", created_at: new Date(Date.now() - min * 60_000).toISOString() }, { event: "workflow_run", created_at: new Date().toISOString() }];
   try {
@@ -9093,7 +9114,7 @@ test("2.257.0 한 줄 [놓침]: 순찰이 뒤에 온 이벤트에 밀려 오래 
   } finally { db.patrolRuns = undefined; if (old === undefined) delete process.env.ORCH_ONE_QUEUE; else process.env.ORCH_ONE_QUEUE = old; closeAll(); }
 });
 
-test("2.257.0 한 줄 [겹침]: 실행 목록을 읽는 사이 AI 작업이 끝나 결과가 올라오면, 옛 모습으로 실패 처리하지 않고 검수도 한 번만", async () => {
+test("2.258.0 한 줄 [겹침]: 실행 목록을 읽는 사이 AI 작업이 끝나 결과가 올라오면, 옛 모습으로 실패 처리하지 않고 검수도 한 번만", async () => {
   const old = process.env.ORCH_ONE_QUEUE; process.env.ORCH_ONE_QUEUE = "on"; closeAll();
   try {
     const i = outagePlan(), n = i.number; await goOn(i); assert.equal(state(n).status, "implementing"); db.refs[C.stepBranch(n, 1)] = sha("a"); await later();
@@ -9105,7 +9126,7 @@ test("2.257.0 한 줄 [겹침]: 실행 목록을 읽는 사이 AI 작업이 끝�
   } finally { db.outage = null; db.workRuns = []; if (old === undefined) delete process.env.ORCH_ONE_QUEUE; else process.env.ORCH_ONE_QUEUE = old; closeAll(); }
 });
 
-test("2.257.0 한 줄 [순서]: 취소를 붙이고 닫은(또는 닫고 취소를 붙인) 반영 직전 계획은 합치지 않고 취소, 도는 계획에 취소·시작을 잇달아 붙이면 취소하고 새로 시작", async () => {
+test("2.258.0 한 줄 [순서]: 취소를 붙이고 닫은(또는 닫고 취소를 붙인) 반영 직전 계획은 합치지 않고 취소, 도는 계획에 취소·시작을 잇달아 붙이면 취소하고 새로 시작", async () => {
   const old = process.env.ORCH_ONE_QUEUE; process.env.ORCH_ONE_QUEUE = "on"; closeAll();
   const mark = (n, name, min) => { const i = db.issues[n]; if (!i.labels.some((l) => l.name === name)) i.labels.push({ name }); ((db.events ??= {})[n] ??= []).push({ event: "labeled", label: { name }, actor: { login: "o" }, created_at: new Date(Date.now() - min * 60_000).toISOString() }); };
   try {
@@ -9119,7 +9140,7 @@ test("2.257.0 한 줄 [순서]: 취소를 붙이고 닫은(또는 닫고 취소�
   } finally { if (old === undefined) delete process.env.ORCH_ONE_QUEUE; else process.env.ORCH_ONE_QUEUE = old; closeAll(); }
 });
 
-test("2.257.0 한 줄 [실패]: 시작 전에 닫은 계획의 초안 AI를 멈추지 못했으면(GitHub 오류 한 번) 갈래를 남겨 다음 실행이 다시 멈춘다", async () => {
+test("2.258.0 한 줄 [실패]: 시작 전에 닫은 계획의 초안 AI를 멈추지 못했으면(GitHub 오류 한 번) 갈래를 남겨 다음 실행이 다시 멈춘다", async () => {
   const old = process.env.ORCH_ONE_QUEUE; process.env.ORCH_ONE_QUEUE = "on"; closeAll();
   try {
     for (const [method, path] of [["GET", /claude-work\.yml\/runs$/], ["POST", /\/runs\/9800\/cancel$/]]) {
@@ -9132,7 +9153,7 @@ test("2.257.0 한 줄 [실패]: 시작 전에 닫은 계획의 초안 AI를 멈�
 });
 
 /**
- * 2.257.0 상태마다 돌려 보기(AI 없이) — 계획이 있을 수 있는 상태마다 신호를 주고, 처리하던 실행을 GitHub를 부르는 자리마다 죽인 뒤 다음 실행(이벤트·순찰 번갈아)이 같은 끝을 내는지 본다.
+ * 2.258.0 상태마다 돌려 보기(AI 없이) — 계획이 있을 수 있는 상태마다 신호를 주고, 처리하던 실행을 GitHub를 부르는 자리마다 죽인 뒤 다음 실행(이벤트·순찰 번갈아)이 같은 끝을 내는지 본다.
  * 시작·취소·닫기·재개·라벨·상태를 쓰는 엔진 고침이면 killTest 안에서 부른다: await sweepStates({ signals: { 이름: ["orch:cancel", "닫기", (issue) => …] }, want: (상태 이름, 신호 이름, 자동 계획인가) => 끝 모양 정규식 }).
  * 끝 모양 = "상태 | open/closed | 남은 라벨 | PR들(open·closed·합침) | 돌던 AI가 안 멈췄으면 글". 이 계획을 기다리는 뒤 계획도 하나 두고, 앞이 끝났을 때만 시작했는지 같이 본다. one: false면 스위치를 끈 엔진(신호마다 이벤트), states로 상태를 고르거나 더한다. 돌려준 값은 죽여 본 횟수.
  */
@@ -9200,7 +9221,7 @@ async function sweepStates({ signals, want, states = SWEEP_STATES, one = true })
   } finally { db.outage = null; db.onCancel = null; for (const k of ["issues", "reviewRuns", "workRuns", "cancelledRuns", "events", "comments"]) db[k] = keep[k]; for (const [k, v] of [["ORCH_ONE_QUEUE", old.q], ["ORCH_CLOCK_SKEW_MS", old.s]]) if (v === undefined) delete process.env[k]; else process.env[k] = v; }
 }
 
-killTest("2.257.0 한 줄 [순서·실패]: 계획이 어떤 상태든 취소·취소 뒤 시작·닫기·취소하고 닫기는 정해진 끝으로 가고, 처리하던 실행이 어느 자리에서 죽고 다음을 무엇이 깨우든 끝이 같다", async () => {
+killTest("2.258.0 한 줄 [순서·실패]: 계획이 어떤 상태든 취소·취소 뒤 시작·닫기·취소하고 닫기는 정해진 끝으로 가고, 처리하던 실행이 어느 자리에서 죽고 다음을 무엇이 깨우든 끝이 같다", async () => {
   const died = await sweepStates({
     signals: { 취소: ["orch:cancel"], "취소 뒤 시작": ["orch:cancel", "orch:go"], 닫기: ["닫기"], "취소하고 닫기": ["orch:cancel", "닫기"] },
     want: (s, sign, auto) => (sign === "취소 뒤 시작" ? /^implementing \| open \| orch:run \| (closed)?(,closed)* \| $/
