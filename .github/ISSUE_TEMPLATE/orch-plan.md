@@ -9,6 +9,7 @@ labels: []
 
 ```json
 {
+  "plain": "가짜 급락 표시 고치기 (상황판의 작업 이름, 쉬운 말로 20자 안)",
   "goal": "한 줄 목표",
   "context": "기술 스택, 제약 등 (선택)",
   "max_retries": 2,
@@ -31,6 +32,7 @@ labels: []
 ```json
 {
   "kind": "mockup",
+  "plain": "실험실 화면 시안 그리기",
   "goal": "실험실 화면 시안",
   "steps": [
     { "id": 1, "title": "실험실 화면 시안", "task": "고정 글로 카드 3개를 그린다", "done_when": ["npm run typecheck 통과"], "paths": ["app/lab/"] }
