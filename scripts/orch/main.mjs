@@ -1224,8 +1224,9 @@ async function cancel(run, sender, why, byLabel = false) {
   if (!waiting && !unstarted && (!st || R.ENDED.includes(st.status))) return;
   // 2.238.0: 기다림·시작 라벨은 취소 상태를 저장하기 전에 뗀다 — 'cancelled + orch:wait'가 잠깐이라도 보이면 그 사이 순찰이 '취소 뒤 다시 orch:go'로 읽고 시작한다.
   // 뗀 뒤 다시 읽는다: 떼기 전에 순찰이 이미 시작했으면 진행 중인 run으로 취소한다.
-  // 2.258.2: Issue를 닫아 취소하는 기다리던 계획에는 남을 라벨이 없다 → orch:cancel을 표시로 붙여 두고 finishCancel이 맨 끝에 뗀다. 그 사이 끊기면 순찰(G12)이 마저 한다
-  await setLabels(run.n, byLabel || !waiting ? [] : [C.LABELS.cancel], [C.LABELS.wait, C.LABELS.go, C.LABELS.starting]);
+  // 2.258.2: Issue를 닫아 취소하는 계획에 orch:run이 없으면(기다림, 첫 단계 전에 멈춤) 끝까지 남을 라벨이 없다 → orch:run을 표시로 붙여 두고 finishCancel이 맨 끝에 뗀다. 그 사이 끊기면 순찰(G12)이 마저 한다.
+  // orch:cancel을 붙이면 안 된다: 그 라벨은 엔진을 또 깨워, 바로 다시 열고 붙인 orch:go를 밀어내거나 다시 취소한다
+  await setLabels(run.n, byLabel || C.hasLabel(run.issue, C.LABELS.run) ? [] : [C.LABELS.run], [C.LABELS.wait, C.LABELS.go, C.LABELS.starting]);
   const seen = st?.updatedAt;
   run = (await loadRun(run.n)) ?? run;
   st = run.state;
@@ -1253,7 +1254,7 @@ async function cancel(run, sender, why, byLabel = false) {
 async function finishCancel({ n, issue, state }, drop, again = false) {
   const steps = [
     () => closeRunPrs(n),   // 2.100.5: 저장된 PR 번호만 닫으면 그새 열린 최종 PR이 남았다(시험장 #474 → #476)
-    () => stopDraft(n, again ? Date.parse(state.updatedAt) + 60_000 : undefined),   // 도는 구현·검수 잡과, 감사와 나란히 쓰던 초안(2.253.0)
+    () => stopDraft(n, again ? Date.parse(state?.updatedAt ?? issue.closed_at) + 60_000 : undefined),   // 도는 구현·검수 잡과, 감사와 나란히 쓰던 초안(2.253.0)
     () => setLabels(n, [], drop.filter((l) => l === C.LABELS.done)),   // 닫기 전에: 닫힌 계획에 옛 orch:done이 보이면 순찰(G9)이 '완료'로 바꾼다
     () => closeCancelledAutoPlan({ n, issue }),
     // 2.23.5: 재개 차례를 기다리던(orch:wait) 멈춘 run도 대기열에서 뺀다.
@@ -1262,7 +1263,7 @@ async function finishCancel({ n, issue, state }, drop, again = false) {
   ];
   for (const step of steps) {
     const live = again ? await loadRun(n) : null;
-    if (live && (live.state?.updatedAt !== state.updatedAt || (live.issue.state === "open" && R.restarting(live.issue)))) return log(`#${n} restarted while its cancel was being finished; leaving it`);
+    if (live && (live.state?.updatedAt !== state?.updatedAt || (live.issue.state === "open" && R.restarting(live.issue)))) return log(`#${n} restarted while its cancel was being finished; leaving it`);
     await step();
   }
   await startWaiting(n).catch((e) => log(`startWaiting failed: ${e.message}`));
