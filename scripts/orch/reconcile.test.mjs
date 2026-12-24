@@ -296,6 +296,14 @@ function cut(over = {}, { labels = [], at = 11, idle = 11, user = "o", actor = "
   return { owner: "o", nowMs: NOW, comments: [], events: [{ event: "labeled", label: { name: "orch:starting" }, actor: { login: actor }, created_at: ago(at) }],
     issue: { number: 1, title: "[plan] x", state: "open", user: { login: user }, labels: ["orch:starting", ...labels], updated_at: ago(idle) }, ...over };
 }
+test("2.257.0 한 줄 [순서] 취소하고 바로 새로 시작하다 끊긴 계획: 저장 시각이 시작 표시보다 늦게 보여도(러너 시계·초 단위 라벨 시각) 라벨을 붙인 차례로 다시 시작한다. 시작 뒤에 취소를 붙였으면 표시만 뗀다", () => {
+  const t = (s) => new Date(Date.UTC(2026, 11, 25, 0, 0, 0) + s * 1000).toISOString(), ev = (name, s) => ({ event: "labeled", label: { name }, actor: { login: "o" }, created_at: t(s) });
+  const run = (events, one, updatedAt = t(10.9)) => cutStart({ issue: { state: "open", user: { login: "o" }, updated_at: t(11), labels: [{ name: "orch:starting" }] }, state: { status: "cancelled", updatedAt }, events, comments: [], owner: "o", nowMs: Date.parse(t(3600)), one });
+  const again = [ev("orch:cancel", 5), ev("orch:go", 6), ev("orch:starting", 10)], stop = [ev("orch:go", 5), ev("orch:starting", 6), ev("orch:cancel", 7)];
+  assert.equal(run(again, true), "again"); assert.equal(run(stop, true), "clear"); assert.equal(run(stop, true, t(5)), "clear");
+  assert.equal(run([ev("orch:starting", 10)], true), "clear", "취소 라벨 없이 취소된 계획은 시각으로"); assert.equal(run(again, false), "clear", "끄면 전처럼 시각으로");
+});
+
 test("2.226.0 [경계·없음·순서] 시작하다 끊긴 계획(G13): 10분 전·모르는 시각은 기다리고, 저장됐거나 남이 붙였거나 취소·닫기가 뒤에 온 것은 표시만 떼고, 하루 3번 뒤엔 멈춤", () => {
   const is = (want, ...a) => assert.equal(cutStart(cut(...a)), want, JSON.stringify(a));
   is("again"); is("again", {}, { idle: TIMERS.missedGoMin }); is(null, {}, { idle: TIMERS.missedGoMin - 1 });
@@ -688,12 +696,4 @@ test("2.207.0 [경계·빈 값] alertSettled: 마지막 반복 시각이 없거�
 test("2.212.0 [경계] 맡긴 시각이 없거나 깨졌거나 먼 앞날이면 다시 맡기지 않음(R7), 모르는 시각은 R8만", () => {
   for (const requestedAt of [undefined, "", "어제", "+275760-09-13T00:00:00.000Z", "-271821-04-20T00:00:00.000Z"]) assert.ok(!needs({ status: "fixing", requestedAt }, NOW).includes("workEnded"), String(requestedAt));
   assert.ok(needs({ status: "fixing", requestedAt: "0001-01-01T00:00:00Z" }, NOW).includes("workEnded"), "아주 옛 시각은 읽을 수 있어 실행이 있는지 셈");
-});
-
-test("2.257.0 한 줄 [순서] 취소하고 바로 새로 시작하다 끊긴 계획: 저장 시각이 시작 표시보다 늦게 보여도(러너 시계·초 단위 라벨 시각) 라벨을 붙인 차례로 다시 시작한다. 시작 뒤에 취소를 붙였으면 표시만 뗀다", () => {
-  const t = (s) => new Date(Date.UTC(2026, 11, 25, 0, 0, 0) + s * 1000).toISOString(), ev = (name, s) => ({ event: "labeled", label: { name }, actor: { login: "o" }, created_at: t(s) });
-  const run = (events, one, updatedAt = t(10.9)) => cutStart({ issue: { state: "open", user: { login: "o" }, updated_at: t(11), labels: [{ name: "orch:starting" }] }, state: { status: "cancelled", updatedAt }, events, comments: [], owner: "o", nowMs: Date.parse(t(3600)), one });
-  const again = [ev("orch:cancel", 5), ev("orch:go", 6), ev("orch:starting", 10)], stop = [ev("orch:go", 5), ev("orch:starting", 6), ev("orch:cancel", 7)];
-  assert.equal(run(again, true), "again"); assert.equal(run(stop, true), "clear"); assert.equal(run(stop, true, t(5)), "clear");
-  assert.equal(run([ev("orch:starting", 10)], true), "clear", "취소 라벨 없이 취소된 계획은 시각으로"); assert.equal(run(again, false), "clear", "끄면 전처럼 시각으로");
 });

@@ -2765,7 +2765,9 @@ async function settleClosed(n, names) {
   const quit = has(C.LABELS.cancel) && Q.labelAct(run.issue, events, OWNER, st) === "cancel";
   if (live && !quit && (R.MERGING.includes(st.status) || landing(run))) {
     if (!landing(run)) await save(run, { landing: closedAt });
-    return st.status !== "blocked" ? watchOne(n) : has(C.LABELS.go) ? start(run, OWNER) : undefined;
+    if (st.status !== "blocked") return watchOne(n);
+    if (!has(C.LABELS.blocked)) await setLabels(n, [C.LABELS.blocked], []);   // 멈춤을 저장하고 라벨을 붙이기 전에 죽음(순찰 G12는 열린 계획만 고친다)
+    return has(C.LABELS.go) ? start(run, OWNER) : undefined;
   }
   if (live) return quit ? cancel(run, OWNER, "orch:cancel 라벨", true) : run.issue.closed_by?.login && cancel(run, run.issue.closed_by.login, "Issue가 닫힘");   // 취소하고 닫은 계획을 합치지 않는다
   if (st?.status === "cancelled" && (has(C.LABELS.run) || has(C.LABELS.cancel))) return cancel(run, OWNER, "Issue가 닫힘");   // 취소하던 실행이 끝을 못 냄
