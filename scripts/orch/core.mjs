@@ -3,7 +3,7 @@
 // Model
 // - Run = one GitHub Issue. The issue body holds the plan (first ```json block),
 //   a human-readable board, and a machine state marker <!-- orch-state:v1 {...} -->.
-// - Each step = one PR from orch/run-<n>-step-<k> into orch/run-<n>.
+// - Each step = one PR from orch/run-<n>-step-<k> into orch/run-<n> (a one-step plan: straight into main, 2.258.0 one-pr.mjs).
 // - Verdict = trusted Codex review-state on the exact PR head SHA + CI check runs.
 
 import { changedPaths } from "./changed-paths.mjs";
@@ -2127,7 +2127,7 @@ export function mergePrompt(plan, stepId, files) {
   ].join("\n\n");
 }
 
-export function prBody(n, plan, stepId, summary, tools = "", model = "") {
+export function prBody(n, plan, stepId, summary, tools = "", model = "", { toMain = false } = {}) {
   const step = plan.steps.find((s) => s.id === stepId);
   return [
     prMarker(n, stepId),
@@ -2140,7 +2140,7 @@ export function prBody(n, plan, stepId, summary, tools = "", model = "") {
     "---",
     `완료 기준:\n${step.done_when.map((x) => `- ${x}`).join("\n")}`,
     "",
-    `_orchestrator가 생성한 스텝 PR입니다. Codex 검증과 CI를 통과하면 \`${runBranch(n)}\`에 자동으로 합쳐집니다._`,
+    `_orchestrator가 생성한 스텝 PR입니다. Codex 검증과 CI를 통과하면 ${toMain ? "`main`에 바로" : `\`${runBranch(n)}\`에 자동으로`} 합쳐집니다._`,
   ].join("\n");
 }
 
@@ -2256,10 +2256,22 @@ export function usedModelOf(prBody, comments = []) {
   return out.join(" → ");
 }
 
-export function finalReport({ n, plan, steps, risk, autoMerge, auto = false }) {
+/**
+ * landed(2.258.0): 한 단계 계획의 스텝 PR이 main에 바로 들어간 뒤 그 PR 댓글로 쓰는 글. 최종 PR 표식은 넣지 않는다.
+ * by: 누가 합쳤나("engine"·"person"·모르면 null), known: 합쳐진 커밋이 검수와 CI를 통과한 것을 확인했나, provisional: Codex가 만들고 Codex가 검수한 임시 통과인가.
+ */
+export function finalReport({ n, plan, steps, risk, autoMerge, auto = false, landed = null }) {
   // 2.100.1: 자동 모드가 위험·auto_merge:false를 넘어 자동 반영할 때 "위험 낮음"이라 적지 않는다.
   const overridden = autoMerge && auto && (risk.level !== "low" || plan.auto_merge === false);
-  const verdict = overridden
+  const who = { engine: "엔진이 main에 합친 PR입니다.", person: "사람이 main에 직접 합친 PR입니다." }[landed?.by] ?? "이미 main에 합쳐진 PR입니다.";
+  const heed = `${plan.auto_merge === false ? " 계획에서 자동 반영을 꺼 둔 계획입니다(`auto_merge: false`)." : ""}${risk.level === "low" ? "" : " 확인이 필요한 변경이 있으니 아래 '주의할 점'을 봐 주세요."}`;   // 🟠를 고른 까닭
+  const verdict = landed && !landed.known
+    ? `⚪ **${who}** ${landed.by === "engine" ? "그런데 합친 커밋에 지적이나 CI 실패가 남아 있거나 결과를 읽지 못해, 통과했는지 다시 확인하지 못했습니다." : "검수와 CI를 통과했는지는 엔진이 확인하지 못했습니다."}${heed}`
+    : landed && (landed.by !== "engine" || landed.provisional)
+    ? `${risk.level === "low" && plan.auto_merge !== false && !landed.provisional ? "🟢" : "🟠"} **${who}** 엔진 검수와 CI는 통과했습니다.${landed.provisional ? " 다만 Codex가 만들고 Codex가 검수한 임시 통과이고, Claude 재검수는 받지 않았습니다." : ""}${heed}`
+    : landed
+    ? `${risk.level !== "low" ? "🟠 **확인 필요 항목이 있지만 자동 모드" : plan.auto_merge === false ? "🟠 **계획에서 자동 반영을 꺼 두었지만(`auto_merge: false`) 자동 모드" : "🟢 **위험 낮음"} → 검수와 CI를 통과해 main에 바로 반영했습니다.** 아래 ${risk.level !== "low" ? "'주의할 점'을 확인해 주세요." : "'확인 방법'으로 써볼 수 있습니다."}`   // 합친 뒤에 쓰는 글이라 지금의 자동 모드 스위치(overridden)를 보지 않는다
+    : overridden
     ? `🟠 **${risk.level !== "low" ? "확인 필요 항목이 있지만" : "계획에서 자동 반영을 꺼 두었지만(`auto_merge: false`)"} 자동 모드라 최종 CI 통과 시 main에 자동 반영됩니다.** 아래 '주의할 점'을 확인해 주세요.`
     : autoMerge
     ? "🟢 **위험 낮음 → 최종 CI 통과 시 main에 자동 반영됩니다.** 확인할 필요는 없지만, 아래 '확인 방법'으로 써볼 수 있습니다."
@@ -2276,7 +2288,7 @@ export function finalReport({ n, plan, steps, risk, autoMerge, auto = false }) {
     : "- 없음 (DB·로그인·결제·권한·배포 설정·외부 패키지 변경 없음)";
   const unmet = steps.flatMap((s) => s.unmet.map((u) => `- Step ${s.id}: ${u}`));
   return [
-    finalMarker(n),
+    ...(landed ? [] : [finalMarker(n)]),
     `## 완공 보고서 — ${plan.goal}`,
     "",
     verdict,
@@ -2292,8 +2304,7 @@ export function finalReport({ n, plan, steps, risk, autoMerge, auto = false }) {
     "| --- | --- | --- | --- | --- | --- |",
     ...checks,
     "",
-    "모든 스텝이 독립 검사와 CI(`npm test`)를 통과했습니다.",
-    "",
+    ...(landed && (!landed.known || landed.provisional) ? [] : ["모든 스텝이 독립 검사와 CI(`npm test`)를 통과했습니다.", ""]),
     "### 주의할 점",
     cautions,
     "",
