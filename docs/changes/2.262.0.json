@@ -1,0 +1,16 @@
+{
+  "version": "2.262.0",
+  "date": "2026-12-25",
+  "engine": true,
+  "title": "큰 단계는 코드와 테스트를 동시에 쓸 수 있어요 (아직 꺼 둠)",
+  "items": [
+    "계기: 계획 시간에서 가장 큰 몫이 AI 하나가 차례로 글을 쓰는 시간이에요. 두 단계 계획 39분 중 15분이고, 쓰는 글의 73%가 테스트예요.",
+    "큰 단계를 만들 때 테스트는 다른 AI에게 맡기고 코드를 동시에 써요. 끝나면 함께 돌려 맞춰요.",
+    "시험장에서 시간과 토큰을 재기 전까지는 꺼 둬요. 검수와 자동 검사는 그대로예요.",
+    "재발 방지: 켜지 않으면 지시가 글자까지 예전과 같은지, AI의 권한이 늘지 않는지 테스트가 확인해요."
+  ],
+  "dev": "split-write.mjs(splitOn·splitStep·SPLIT_RULE), main.mjs prepare·prepareDraft가 지시에 붙임. 켜기: ORCH_SPLIT_WRITE=on, 시험장 시험 스위치 split. 시험: split-write.test, flow.test 2.262.0.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}

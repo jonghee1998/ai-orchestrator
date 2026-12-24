@@ -20,7 +20,7 @@ export const TEST_FILE = ".github/orch-test-switches.json";
 export const MAX_HOURS = 6;
 export const SWITCH_ENV = {
   sonnet: "ORCH_SONNET", opus: "ORCH_OPUS", fable: "ORCH_FABLE", codex: "ORCH_CODEX", codexDev: "ORCH_CODEX_DEV",
-  paused: "ORCH_PAUSED", auto: "ORCH_AUTO", parallel: "ORCH_PARALLEL", join: "ORCH_JOIN_STEPS", ask: "ORCH_ASK", onePr: "ORCH_ONE_PR", gather: "ORCH_GATHER", lowEffort: "ORCH_LOW_EFFORT", draft: "ORCH_DRAFT", auditFix: "ORCH_AUDIT_FIX",   // 2.104.0: 작업 시간대(window) 없앰
+  paused: "ORCH_PAUSED", auto: "ORCH_AUTO", parallel: "ORCH_PARALLEL", join: "ORCH_JOIN_STEPS", ask: "ORCH_ASK", onePr: "ORCH_ONE_PR", gather: "ORCH_GATHER", split: "ORCH_SPLIT_WRITE", lowEffort: "ORCH_LOW_EFFORT", draft: "ORCH_DRAFT", auditFix: "ORCH_AUDIT_FIX",   // 2.104.0: 작업 시간대(window) 없앰
 };
 const VALUE_RE = /^[\w:.\- ]{0,20}$/;
 // 2.147.0: 모델 바꿔 시험 — 엔진이 쓰는 이름(core.mjs MODEL_LIGHT/HEAVY/FABLE)에서 계열로.
@@ -112,3 +112,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1] && pro
   if (lines.length && process.env.GITHUB_ENV) appendFileSync(process.env.GITHUB_ENV, lines.join("\n") + "\n");
   console.log(lines.length ? `단계 조건용 시험 스위치: ${lines.join(", ")}` : "단계 조건용 시험 스위치 없음");
 }
+
+/** 기본이 끔인 스위치: on·true·1일 때만 켬(비었거나 모르는 값은 끔). */
+export const onlyOn = (e, name) => /^(on|true|1)$/i.test(String(withTestSwitches(e)[name] ?? "").trim());

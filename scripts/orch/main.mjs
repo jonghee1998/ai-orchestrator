@@ -43,6 +43,7 @@ import { outputWriter } from "./gh-output.mjs";
 import { screenCiFailReason, verifyFailText } from "./log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
 import { onePrOn, opensToMain, notToMain } from "./one-pr.mjs";   // 2.258.0 한 단계 계획은 처음부터 main으로
 import { gatherOn, gatherPlan, gathered, everGathered, groupView, coversPlan } from "./gather.mjs";   // 2.259.0 검수·CI는 모아서 한 번
+import { splitOn, splitStep, SPLIT_RULE } from "./split-write.mjs";   // 2.262.0 큰 스텝은 코드와 테스트를 동시에
 import { noticeFrom, stepCoversFinal, reuseMarker, passedPrNumbers, SHA_RE } from "./ci-reuse.mjs";   // 2.162.0 최종 PR 검사 재사용
 
 const env = process.env;
@@ -3421,6 +3422,7 @@ async function prepare() {
       : catchUpRunBranch({ git, runBranch: C.runBranch(n), pushUrl: pushUrl(), log }).sha;
     moveStaleStepBranch(branch);
     git("checkout", "-B", branch, from);
+    let drafted = false;
     prompt = C.implementPrompt(run.plan, step, run.lane != null
       ? { passed: Object.keys(st.passed ?? {}).map(Number), concurrent: Object.keys(st.lanes ?? {}).map(Number).filter((k) => k !== step) }
       : null, { prior: (st.attempt ?? 1) > 1 ? await priorFindingsFor(n, step, st.attempt, null, run.state?.startedAt) : [] });   // 2.190.0 다시 만들기: 앞 시도 지적
@@ -3431,7 +3433,10 @@ async function prepare() {
     if (draftOn(env) && (st.attempt ?? 1) === 1 && step === run.plan.steps[0].id && !isMockup(run.plan)) {
       const d = await takeDraft({ n, step: run.plan.steps[0], git, pushTo: pushUrl(), log });
       if (d) prompt = `${d.note}\n\n${prompt}`;
+      drafted = !!d;
     }
+    // 2.262.0 [시간]: 이어 쓸 초안이 없으면 코드와 테스트를 동시에 쓰게 한다(Codex는 하위 AI를 부르지 못해 직접 쓴다 — 지시에 있음)
+    if (!drafted && !isMockup(run.plan) && splitStep(run.plan.steps.find((s) => s.id === step), { on: splitOn(env), attempt: st.attempt ?? 1 })) prompt += `\n\n${SPLIT_RULE}`;
   } else if (st.mergeMain) {
     // 최종 PR 충돌 해결: run 브랜치에 main을 합쳐 두고(충돌 표시 남김) Claude가 푼다. 패치노트 충돌은 기존 규칙으로 먼저 정리.
     const pr = await gh().get(`/pulls/${st.pr}`);
@@ -3573,7 +3578,7 @@ async function prepareDraft(n) {
   if (other) return skip(other);
   setOutput("skip", "false");
   setOutput("start_sha", git("rev-parse", "HEAD"));
-  const prompt = `${testsPrompt(withToolGuide(C.implementPrompt(f.plan, f.step.id), f.plan, f.step.id, "implement", []))}\n\n${DRAFT_RULE}`;
+  const prompt = `${testsPrompt(withToolGuide(C.implementPrompt(f.plan, f.step.id), f.plan, f.step.id, "implement", []))}${splitStep(f.step, { on: splitOn(env) }) ? `\n\n${SPLIT_RULE}` : ""}\n\n${DRAFT_RULE}`;
   setOutput("impl", "claude");
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "work-prompt.md"), prompt);
   setModel(f.plan, f.step.id, "implement");

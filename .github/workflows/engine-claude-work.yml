@@ -97,6 +97,7 @@ jobs:
           ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
           ORCH_JOIN_STEPS: ${{ (env.ORCH_GATE_JOIN_STEPS || vars.ORCH_JOIN_STEPS) }}   # 2.253.0: 초안의 첫 스텝도 시작할 때와 같게 합침
           ORCH_DRAFT: ${{ (env.ORCH_GATE_DRAFT || vars.ORCH_DRAFT) }}   # 2.253.0: on이면 감사받는 동안 쓴 초안을 이어 씀(기본 끔)
+          ORCH_SPLIT_WRITE: ${{ (env.ORCH_GATE_SPLIT_WRITE || vars.ORCH_SPLIT_WRITE) }}   # 2.262.0: on이면 큰 스텝은 코드와 테스트를 동시에 씀(기본 끔)
           ORCH_LOW_EFFORT: ${{ (env.ORCH_GATE_LOW_EFFORT || vars.ORCH_LOW_EFFORT) }}   # 2.252.0: on이면 가벼운 모델, all이면 무거운 모델도 처음 만들 때 생각을 줄임(기본 끔)
           ORCH_RUN_CATCHUP: ${{ vars.ORCH_RUN_CATCHUP }}   # 2.82.0: off면 스텝 시작 전 main 따라잡기를 끔
           ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
