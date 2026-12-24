@@ -226,6 +226,19 @@ test("2.141.0 검수 지적: main.mjs가 issues 라벨 이벤트로 처리하는
   }
 });
 
+/** 잡 조건(if)을 그 이벤트로 계산한다. 이 조건이 쓰는 함수만 안다(contains 라벨·startsWith·==). */
+function jobRuns(yml, event) {
+  const cond = /\n    if: >-\n((?: {6,}.*\n)+)/.exec(yml)[1];
+  const get = (p) => p.split(".").reduce((o, k) => o?.[k.replace(/\[0\]$/, "")], { event_name: event.name, event, repository: "o/r" });
+  const js = cond.replace(/contains\(github\.event\.issue\.labels\.\*\.name, ('[^']*')\)/g, "labels.includes($1)").replace(/startsWith\(([^,]+), ('[^']*')\)/g, "String($1 ?? '').startsWith($2)").replace(/github\.([\w.]+)/g, (_, p) => `get("${p}")`);
+  return !!new Function("get", "labels", `return ${js.replace(/\n/g, " ")}`)(get, (event.issue?.labels ?? []).map((l) => l.name));
+}
+test("2.253.0 [경로·없음] 감사 중이거나 차례를 기다리는 계획의 닫힘도 엔진 잡 조건을 통과한다(도는 초안을 멈추게), 계획이 아닌 Issue의 닫힘은 아니다", () => {
+  const yml = fs.readFileSync(path.join(ROOT, ".github/workflows/engine-orchestrator.yml"), "utf8"), closed = (title, ...labels) => jobRuns(yml, { name: "issues", action: "closed", issue: { title, labels: labels.map((name) => ({ name })) } });
+  assert.equal(closed("[plan] 일", "orch:plan"), true); assert.equal(closed("[plan] 일"), true); assert.equal(closed("[plan] 일", "orch:wait"), true); assert.equal(closed("이름 바꿈", "orch:run"), true);
+  assert.equal(closed("버그 제보"), false); assert.equal(jobRuns(yml, { name: "issues", action: "labeled", label: { name: "x" }, issue: { title: "[plan] 일", labels: [] } }), false);
+});
+
 test("2.141.0 검수 지적: if 블록 문자열(>- 또는 세로줄) 안에 # 주석이 없다 — 있으면 워크플로 전체가 무효", () => {
   const bad = "jobs:\n  a:\n    if: >-\n      (x == 'a') ||   # 설명\n      y\n    runs-on: u\n";
   assert.deepEqual(blockIfHashes(bad).map((h) => h.line), [4]);

@@ -662,3 +662,25 @@ test("2.250.0 부탁의 plan-next publish 실제 실행: 자동 모드와 무관
     assert.equal(next.length, waiting.length); if (waiting.length) assert.match(next[0].auth, /ro$/);
   }
 });
+
+test("2.253.0 [경로·설정] plan-review 준비 실제 실행: 켜져 있고 시킨 일이면(부탁으로 엔진이 쓴 계획도) 첫 감사에서 초안을 쓰게 하고, 도는 계획·모름·자동 계획·2라운드·끔이면 안 쓴다. 사람을 기다리는 계획은 막지 않는다", () => {
+  const plan = "```json\n" + JSON.stringify({ goal: "g", steps: [{ id: 1, title: "t", task: "src/a.mjs를 만든다", done_when: ["있다"] }] }) + "\n```";
+  const issue = (body = plan) => ({ number: 5, state: "open", title: "[plan] x", user: { login: "o" }, labels: [], body });
+  const other = (labels, at = new Date().toISOString()) => ({ number: 9, state: "open", labels: ["orch:run", ...labels].map((name) => ({ name })), body: C.composeBody(plan, C.parsePlan(plan).plan, { v: 1, issue: 9, status: labels.length ? "blocked" : "implementing", step: 1, passed: {}, blockedAt: at, updatedAt: at }) });
+  const review = (hash) => ({ id: 1, user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, created_at: new Date().toISOString(), body: writeMarker("plan-review", { round: 1, hash, verdict: "REVISE", reviewer: "claude", findings: [{ step: 1, severity: "high", body: "x" }] }) });
+  const go = ({ it = issue(), runs = [], status = 200, comments = [], env = {} } = {}) => {
+    const r = runCli("plan-review.mjs", ["prepare"], [{ method: "GET", path: "^/issues/5$", body: it }, { method: "GET", path: "^/issues/5/comments$", body: comments }, { method: "GET", path: "^/issues$", query: "labels=orch%3Arun", status, body: runs }, roadmap()],
+      { env: { ISSUE: "5", GITHUB_TOKEN: "ro", CLAUDE_CODE_OAUTH_TOKEN: "x", ORCH_AUTO: "on", ORCH_CODEX: "off", ORCH_DRAFT: "on", ...env } });
+    assert.equal(r.status, 0, r.out); assert.match(r.out, /skip=false/, r.out);
+    return /^(?:.*\s)?draft=(\w+)/m.exec(r.out)?.[1] ?? null;
+  };
+  assert.equal(go(), "true");
+  assert.equal(go({ it: issue(`${askedMark({ number: 3, title: "부탁", body: "b" })}\n${plan}`) }), "true", "부탁으로 엔진이 쓴 계획");
+  assert.equal(go({ runs: [issue()] }), "true", "자기 자신은 세지 않음");
+  assert.equal(go({ runs: [other(["orch:blocked"], "2026-12-01T00:00:00Z")] }), "true", "오래 멈춰 사람을 기다림");
+  assert.equal(go({ runs: [other([])] }), "false"); assert.equal(go({ runs: [other(["orch:blocked"])] }), "false", "막 멈춤");
+  assert.equal(go({ status: 500 }), "false", "못 읽음");
+  assert.equal(go({ it: issue(`${PLAN_MARK}\n${plan}`) }), "false", "자동 계획");
+  assert.equal(go({ comments: [review("다른글")] }), "false", "2라운드");
+  assert.equal(go({ env: { ORCH_AUTO: "off" } }), "false"); assert.equal(go({ env: { ORCH_DRAFT: "" } }), null, "끄면 묻지도 않음");
+});

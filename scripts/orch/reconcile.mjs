@@ -20,6 +20,9 @@ export const TIMERS = Object.freeze({
   workPushedMin: 10,      // R6·R7: 구현을 맡긴 뒤 실행이 없음 → 올린 작업 회수, 결과 없이 끝났으면 한 번 더
   workIdleMin: 75,        // R8: 구현·수정 결과가 없음 → 회수 또는 중단
   finalSyncMin: 15,       // R11: 최종 PR main 합치기 결과가 없음 → Claude가 풀거나 중단
+  draftWaitMin: 20,       // 2.253.0: 구현 준비가 아직 쓰는 중인 초안을 기다리는 시간(draft.mjs) — 남은 시간은 처음부터 다시 쓰는 시간보다 언제나 짧다
+  draftStaleMin: 25,      // 2.253.0: 이보다 오래된 '쓰는 중' 초안은 끊긴 것
+  draftKeepMin: 180,      // 2.253.0: 다 쓴 초안을 이어 쓸 수 있는 시간 — 넘으면 취소하고 다시 쓴 계획 등이 옛 초안을 줍지 않게 버림
   parkMin: 30,            // P: 중단된 run이 이만큼 지나면 사람 판단 대기 — 다른 일을 막지 않음
   pmCodexWaitMin: 30,     // pm-merge: PM PR 새 커밋에 @codex review를 부른 뒤 답이 없으면 Claude 대체 검수 (2.22.0에 표로)
   pmCodexSilentMin: 10,   // pm-merge(2.119.0): Codex 앱이 이 PR에 글을 한 번도 안 남겼으면(PR 알림을 못 받음) 30분 대신 이만큼 뒤 Claude 대체 검수

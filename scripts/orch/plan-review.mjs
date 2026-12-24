@@ -21,6 +21,7 @@ import { planBase, baseNote } from "./prewrite.mjs";
 import { auditFixOn, auditFixReady, auditFixText, rememberPlain } from "./plan-revise.mjs";
 import { selfWritten, readPhases, roadmapCheck, startPlan } from "./work-source.mjs";
 import { askedBy } from "./ask.mjs";
+import { draftOn, draftWhyNot } from "./draft.mjs";
 
 export const MAX_ROUNDS = 3;
 
@@ -253,6 +254,12 @@ async function prepare() {
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-review-prompt.md"), prompt);
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-review-schema.json"), JSON.stringify(reviewSchema(own)));
   for (const [k, v] of Object.entries({ skip: "false", round: d.round, reviewer: d.reviewer, hash: d.hash, prompt: claudePrompt })) setOutput(k, v);
+  // 2.253.0: 첫 감사와 나란히 첫 스텝의 초안을 쓰게 할까(워크플로가 claude-work를 스텝 draft로 부름). 확인하지 못하면 쓰지 않는다.
+  if (!draftOn(env)) return;
+  const running = await gh.get(`/issues?labels=${encodeURIComponent(C.LABELS.run)}&state=open&per_page=5`).then((l) => l.filter((i) => i.number !== n && ["running", "blocked", "waiting"].includes(C.runState(i))).length, () => null);   // 사람 판단을 기다리는(parked) 계획은 차례를 막지 않음
+  const why = draftWhyNot({ on: true, auto: C.readSwitches(env).auto, issue, round: d.round, running, e: env });
+  console.log(`[plan-review] draft #${n}: ${why ?? "씀"}`);
+  setOutput("draft", why ? "false" : "true");
 }
 
 /** Cheap pre-check in its own job (no orch-usage slot): engine state edits and unchanged plans never queue a review. */

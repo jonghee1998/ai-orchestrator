@@ -137,6 +137,8 @@ jobs:
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
           ORCH_AUDIT_FIX: ${{ (env.ORCH_GATE_AUDIT_FIX || vars.ORCH_AUDIT_FIX) }}   # 2.252.0: 감사한 AI가 이어서 고침(기본 켬, off면 따로 고침)
+          ORCH_DRAFT: ${{ (env.ORCH_GATE_DRAFT || vars.ORCH_DRAFT) }}   # 2.253.0: on이면 감사받는 동안 첫 스텝 초안을 미리 씀(기본 끔)
+          ORCH_JOIN_STEPS: ${{ (env.ORCH_GATE_JOIN_STEPS || vars.ORCH_JOIN_STEPS) }}
       - name: Look at the branch of the plan that is finishing (2.221.0, prewrite.mjs)
         id: base
         if: steps.prep.outputs.base_ref != ''
@@ -144,6 +146,14 @@ jobs:
         with:
           ref: ${{ steps.prep.outputs.base_ref }}
           persist-credentials: false
+
+      - name: Draft the first step meanwhile (2.253.0, draft.mjs)
+        if: steps.prep.outputs.draft == 'true'
+        continue-on-error: true   # 못 부르면 초안 없이 예전처럼
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ inputs.issue || github.event.issue.number }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/claude-work.yml/dispatches" -f ref=main -f "inputs[issue]=$ISSUE" -f "inputs[mode]=implement" -f "inputs[step]=draft"
 
       # ---- Codex (read-only sandbox)
       - name: codex CLI 0.177.1 (cache)

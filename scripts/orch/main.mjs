@@ -29,6 +29,7 @@ import { ASK_LABEL, askRefusal, nextAsk, askOn, refuseAsk } from "./ask.mjs";
 import { startPlan, selfWritten, readAuto, closeHeld, asPicked, readFound, nextUpText } from "./work-source.mjs";   // 2.245.0 저절로 시작해도 되는 일인지 한 곳
 import { nearlyDone, prewritten, baseLost } from "./prewrite.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
+import { draftBranch, draftOn, takeDraft, startDraft, firstStep, isDraftTitle, DRAFT_STEP, DRAFT_RULE } from "./draft.mjs";   // 2.253.0 감사받는 동안 쓴 초안
 import { joinOn, joinBody, joinedText } from "./join-steps.mjs";   // 2.249.0 이어지는 스텝을 한 번에
 import { previousReviews, planHash, autoNext, capAfter, MAX_ROUNDS } from "./plan-review.mjs";
 import { readTestSwitches, withTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
@@ -1201,8 +1202,10 @@ async function cancel(run, sender, why, byLabel = false) {
   if (unstarted && !run.plan) {
     await setLabels(run.n, [], [C.LABELS.go, C.LABELS.starting, C.LABELS.cancel]);   // 순찰(G10·G13)이 다시 시작하지 않게 시작 라벨도
     await tell(run.n, `ℹ️ 계획을 읽을 수 없어 취소 표시를 남기지 못했어요(${run.planError}). 그만두려면 Issue를 닫아 주세요.`);
-    return;
+    return stopDraft(run.n);
   }
+  // 2.253.0: 시작 전에 닫은 계획에는 저장할 상태가 없지만, 감사와 나란히 쓰던 초안은 멈춘다.
+  if (!waiting && !unstarted && !st && run.issue.state === "closed" && C.isPlanIssue(run.issue)) return stopDraft(run.n);
   if (!waiting && !unstarted && (!st || R.ENDED.includes(st.status))) return;
   // 2.238.0: 기다림·시작 라벨은 취소 상태를 저장하기 전에 뗀다 — 'cancelled + orch:wait'가 잠깐이라도 보이면 그 사이 순찰이 '취소 뒤 다시 orch:go'로 읽고 시작한다.
   // 뗀 뒤 다시 읽는다: 떼기 전에 순찰이 이미 시작했으면 진행 중인 run으로 취소한다.
@@ -1218,7 +1221,7 @@ async function cancel(run, sender, why, byLabel = false) {
     await setLabels(run.n, [], drop);   // 저장하기 전에 떼고 뒤에 한 번 더 — 그 사이 끼어든 기다림·시작이 붙인 라벨까지
     await closeCancelledAutoPlan(run);
     await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
-    return;
+    return stopDraft(run.n);
   }
   // 동시 실행 run은 모든 레인 PR을 닫는다(2.23.0).
   const prs = isLaneRun(st) ? Object.values(st.lanes).map((l) => l.pr).filter(Boolean) : st.pr ? [st.pr] : [];
@@ -1234,6 +1237,7 @@ async function cancel(run, sender, why, byLabel = false) {
   await setLabels(run.n, [], drop);
   await closeCancelledAutoPlan(run);
   await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
+  await dropDraft(run.n);
 }
 
 /**
@@ -1249,6 +1253,17 @@ async function stopRunJobs(n) {
       }
     }
   }
+}
+
+/** 2.253.0: 시작 전에 취소·닫힌 계획에 도는 작업은 감사와 나란히 쓰던 초안뿐이다 — 멈추고 갈래도 지운다. */
+async function stopDraft(n) {
+  await stopRunJobs(n);
+  await dropDraft(n);
+}
+/** 2.253.0: 취소·닫힘이면 초안 갈래를 지운다 — 이미 끝나 가던 초안이 올라가거나(draft.save) 다음 시작이 줍지 않게. */
+async function dropDraft(n) {
+  const ref = `/heads/${encodeURIComponent(draftBranch(n))}`;
+  try { if (await gh().get(`/git/ref${ref}`, { allow404: true })) await gh().del(`/git/refs${ref}`); } catch (e) { log(`draft branch of #${n} not deleted: ${e.message}`); }
 }
 
 /** 2.95.3: 자동 모드가 쓴 계획을 소유자가 취소하면 닫는다(not_planned) — 열어 두면 다음 자동 계획을 막거나 순찰(G7)이 다시 살렸다. 사람이 쓴 계획은 그대로 둔다. */
@@ -2873,7 +2888,7 @@ async function patrolFacts(run, need) {
     facts.workBusy = [
       ...(await ro().all("/actions/workflows/claude-work.yml/runs?status=in_progress")),
       ...(await ro().all("/actions/workflows/claude-work.yml/runs?status=queued")),
-    ].some((w) => mine(w.display_title ?? ""));
+    ].some((w) => mine(w.display_title ?? "") && !isDraftTitle(w.display_title));
   }
   if (need.includes("workEnded") && !facts.workBusy) {
     // 2.212.0: 실행이 아예 없는 것(시작 요청이 실패함)도 따로 본다. 줄 선 실행(pending·waiting)이 있으면 도는 중
@@ -3044,7 +3059,7 @@ async function onEvent() {
     if (wf === "claude-work") {
       // The publish job handles normal results. This only catches a run cancelled before publish could act.
       const m = /#(\d+) (?:(?:implement|fix) step (\d+))?/.exec(wr.display_title ?? "");
-      if (!m || wr.conclusion === "success") return;
+      if (!m || wr.conclusion === "success" || isDraftTitle(wr.display_title)) return;   // 2.253.0: 초안 쓰기가 실패해도 계획은 그대로
       const loaded = await loadRun(m[1]);
       // 동시 실행 run: 제목의 스텝 레인으로 본다(스텝 번호를 못 읽으면 판단하지 않음 — 순찰이 레인마다 회수).
       if (isLaneRun(loaded?.state) && !m[2]) return;
@@ -3097,7 +3112,34 @@ async function loadRunExpecting(n, ok, client, tries = Number(env.ORCH_READ_RETR
   return run;
 }
 
+/** 구현 지시의 테스트 규칙을 이 저장소의 CI에 맞춘다. */
+function testsPrompt(prompt) {
+  // 2.169.0: CI가 전체 테스트를 여러 갈래로 나눠 돌리는 저장소는 구현 AI가 끝내기 전에 전체를 다시 돌리지 않게(ci-shape·core.testsRule).
+  const shardFile = shardedFullTests(".");
+  if (shardFile) { prompt = C.testsRule(prompt, { fullInCi: true }); log(`CI가 전체 테스트를 나눠 돌림(${shardFile}) — 구현 지시: 끝내기 전 전체 테스트는 CI에 맡김`); }
+  return pytestRule(prompt, splitsPytest("."), C.PYTEST_TEXTS);   // 2.227.0
+}
+
+/** 만들기 단계가 쓸 모델·생각 깊이를 낸다. */
+function setModel(plan, step, mode, { retries = 0, attempt = 1 } = {}) {
+  const picked = C.pickModel(plan, step, retries);
+  const resolved = C.resolveModel(picked, SW());
+  const pick = resolved.hold ? picked : resolved;
+  log(`model: ${pick.model} (${pick.why})`);
+  // Fable may be unavailable/overloaded: the CLI falls back to Opus instead of failing the step.
+  // 2.147.0: 시험장 모델 바꿔 시험(test-switches.mjs models) — 다른 저장소는 그대로.
+  const swapped = swapModel(pick.model, env);
+  if (swapped !== pick.model) log(`시험장 시험: 모델 ${pick.model} → ${swapped}`);
+  // 2.148.0: 실제로 부를 이름으로(opus → claude-opus-5-6, core.mjs MODEL_IDS) — 시험장 바꿔 시험 다음.
+  const modelArgs = C.modelIdArgs(swapModelArgs(pick.model === C.MODEL_FABLE ? `--model ${pick.model} --fallback-model ${C.MODEL_HEAVY}` : `--model ${pick.model}`, env));
+  const shown = C.modelId(swapped);
+  setOutput("model_args", modelArgs);
+  setOutput("effort_args", C.effortArgs({ model: pick.model, mode, attempt, risky: !!C.riskOf(plan.steps.find((s) => s.id === step) ?? {}), env: withTestSwitches(env) }));   // 2.252.0: 만들기 단계 하나에만 붙는다
+  setOutput("model", `${shown} (${pick.why})`);
+}
+
 async function prepare() {
+  if (env.STEP === DRAFT_STEP) return prepareDraft(Number(env.ISSUE));
   const n = Number(env.ISSUE), mode = env.MODE, step = Number(env.STEP);
   // 2.100.9: 계획 형식이 깨진 것은 기다려도 안 고쳐진다 — 상태만 맞으면 바로 멈춤 이유를 넘긴다(전에는 15초 기다린 뒤 조용히 건너뜀).
   const ok = (v) => v?.state?.status === expectedStatus(mode) && v.state.step === step;
@@ -3137,6 +3179,11 @@ async function prepare() {
     prompt = C.implementPrompt(run.plan, step, run.lane != null
       ? { passed: Object.keys(st.passed ?? {}).map(Number), concurrent: Object.keys(st.lanes ?? {}).map(Number).filter((k) => k !== step) }
       : null, { prior: (st.attempt ?? 1) > 1 ? await priorFindingsFor(n, step, st.attempt, null, run.state?.startedAt) : [] });   // 2.190.0 다시 만들기: 앞 시도 지적
+    // 2.253.0 [시간]: 감사받는 동안 미리 쓴 초안이 있으면 풀어 놓고 이어 쓰게 한다(draft.mjs). 첫 스텝의 첫 시도만.
+    if (draftOn(env) && (st.attempt ?? 1) === 1 && step === run.plan.steps[0].id && !isMockup(run.plan)) {
+      const d = await takeDraft({ n, step: run.plan.steps[0], git, pushTo: pushUrl(), log });
+      if (d) prompt = `${d.note}\n\n${prompt}`;
+    }
   } else if (st.mergeMain) {
     // 최종 PR 충돌 해결: run 브랜치에 main을 합쳐 두고(충돌 표시 남김) Claude가 푼다. 패치노트 충돌은 기존 규칙으로 먼저 정리.
     const pr = await gh().get(`/pulls/${st.pr}`);
@@ -3226,10 +3273,7 @@ async function prepare() {
     try { prompt = await applyHandoff(prompt, run, st, step, mode, ownPr); }
     catch (e) { log(`시험 스위치 handoff: 적용 못 함(전 양식 그대로): ${e.message}`); }
   }
-  // 2.169.0: CI가 전체 테스트를 여러 갈래로 나눠 돌리는 저장소는 구현 AI가 끝내기 전에 전체를 다시 돌리지 않게(ci-shape·core.testsRule).
-  const shardFile = shardedFullTests(".");
-  if (shardFile) { prompt = C.testsRule(prompt, { fullInCi: true }); log(`CI가 전체 테스트를 나눠 돌림(${shardFile}) — 구현 지시: 끝내기 전 전체 테스트는 CI에 맡김`); }
-  prompt = pytestRule(prompt, splitsPytest("."), C.PYTEST_TEXTS);   // 2.227.0
+  prompt = testsPrompt(prompt);
   const impl = env.IMPL === "codex" ? "codex" : "claude";
   setOutput("impl", impl);
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "work-prompt.md"), prompt);
@@ -3257,20 +3301,34 @@ async function prepare() {
     fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json"), fakeLimitTranscript(fakeUntil));
   }
   // Already dispatched: switches turned off since then do not stop it (drain); only swap a model that is OFF.
-  const picked = C.pickModel(run.plan, step, mode === "implement" ? 0 : st.retries ?? 0);
-  const resolved = C.resolveModel(picked, SW());
-  const pick = resolved.hold ? picked : resolved;
-  log(`model: ${pick.model} (${pick.why})`);
-  // Fable may be unavailable/overloaded: the CLI falls back to Opus instead of failing the step.
-  // 2.147.0: 시험장 모델 바꿔 시험(test-switches.mjs models) — 다른 저장소는 그대로.
-  const swapped = swapModel(pick.model, env);
-  if (swapped !== pick.model) log(`시험장 시험: 모델 ${pick.model} → ${swapped}`);
-  // 2.148.0: 실제로 부를 이름으로(opus → claude-opus-5-6, core.mjs MODEL_IDS) — 시험장 바꿔 시험 다음.
-  const modelArgs = C.modelIdArgs(swapModelArgs(pick.model === C.MODEL_FABLE ? `--model ${pick.model} --fallback-model ${C.MODEL_HEAVY}` : `--model ${pick.model}`, env));
-  const shown = C.modelId(swapped);
-  setOutput("model_args", modelArgs);
-  setOutput("effort_args", C.effortArgs({ model: pick.model, mode, attempt: st.attempt ?? 1, risky: !!C.riskOf(run.plan.steps.find((s) => s.id === step) ?? {}), env: withTestSwitches(env) }));   // 2.252.0: 만들기 단계 하나에만 붙는다
-  setOutput("model", `${shown} (${pick.why})`);
+  setModel(run.plan, step, mode, { retries: mode === "implement" ? 0 : st.retries ?? 0, attempt: st.attempt ?? 1 });
+  setOutput("prompt", prompt);
+}
+
+/**
+ * 2.253.0 초안(draft.mjs): 감사받는 동안 첫 스텝을 미리 쓰는 작업의 준비. 엔진 상태는 바꾸지 않는다(시작했거나 취소됐는지만 읽음. 결과는 갈래 orch/draft-N에만).
+ * 계획을 못 읽거나 쓸 모델이 꺼져 있으면 건너뛴다 — 그러면 예전처럼 시작할 때 처음부터 쓴다.
+ */
+async function prepareDraft(n) {
+  const skip = (why) => { log(`초안 안 씀: ${why}`); setOutput("skip", "true"); };
+  if (!draftOn(env)) return skip("스위치 꺼짐");
+  const issue = await gh().get(`/issues/${n}`);
+  const f = issue.state === "open" ? firstStep(issue.body, env) : null;
+  if (!f) return skip("계획을 못 읽음");
+  // 이 실행이 줄 서 있는 사이 취소됐거나, 감사가 끝나 진짜 구현이 시작했으면(그 뒤 멈췄거나 끝났어도) 쓰지 않는다. 감사 중인 계획에는 상태가 없다.
+  if (C.isCalledOff(issue)) return skip("취소된 계획");
+  if (C.readState(issue.body, n)?.status) return skip("구현이 이미 시작됨");
+  const gate = C.gateReason(SW());
+  if (gate) return skip(gate);
+  if (C.resolveModel(C.pickModel(f.plan, f.step.id), SW()).hold) return skip("쓸 모델이 꺼져 있음");
+  const other = startDraft(f.step);
+  if (other) return skip(other);
+  setOutput("skip", "false");
+  setOutput("start_sha", git("rev-parse", "HEAD"));
+  const prompt = `${testsPrompt(withToolGuide(C.implementPrompt(f.plan, f.step.id), f.plan, f.step.id, "implement", []))}\n\n${DRAFT_RULE}`;
+  setOutput("impl", "claude");
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "work-prompt.md"), prompt);
+  setModel(f.plan, f.step.id, "implement");
   setOutput("prompt", prompt);
 }
 
@@ -3452,9 +3510,10 @@ async function commitAndPush() {
   else if (env.MODE === "fix" && summary) git("commit", "--allow-empty", "-m", message);
 
   const newCommits = Number(git("rev-list", "--count", `${startSha}..HEAD`) || 0);
-  const changedFiles = git("diff", "--name-only", "--no-renames", `${startSha}..HEAD`).split("\n").filter(Boolean);
+  const names = (...range) => git("diff", "--name-only", "--no-renames", "-z", ...range).split("\0").filter(Boolean);   // 2.253.0 -z: 한글이 든 이름을 git이 따옴표로 감싸 보호 경로 검사를 비켜 가지 않게
+  const changedFiles = names(`${startSha}..HEAD`);
   // 병합이면 main에서 들어온 보호 경로 변경은 정상: main과 달라진 파일만 본다(구현 AI가 보호 경로를 바꿨는지).
-  const prot = C.touchesProtected(merging ? git("diff", "--name-only", "--no-renames", "origin/main", "HEAD").split("\n").filter(Boolean) : changedFiles);
+  const prot = C.touchesProtected(merging ? names("origin/main", "HEAD") : changedFiles);
   if (prot.length) {
     setOutput("blocked", `보호 경로를 수정해 푸시하지 않았습니다: ${prot.join(", ")}`);
     setOutput("changed", "false");
@@ -3546,6 +3605,7 @@ async function recoverPushedWork(run) {
 
 async function publish() {
   if (env.SKIP === "true") return log("prepare skipped; nothing to publish");
+  if (env.STEP === DRAFT_STEP) return log(`초안 쓰기 ${env.WORK_RESULT} — 엔진 상태는 바꾸지 않음`);   // 2.253.0
   const n = Number(env.ISSUE), mode = env.MODE, step = Number(env.STEP);
   const run = stepView(await loadRun(n), step);
   const st = run?.state;

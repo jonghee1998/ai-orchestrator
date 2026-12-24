@@ -17,7 +17,7 @@ test("2.252.0 [설정] 생각 줄이기는 켰을 때 만들기에만 붙고, �
   for (const model of [C.MODEL_LIGHT, C.MODEL_HEAVY]) assert.equal(C.effortArgs({ model, mode: "implement", env: all }), "--effort low", model);
   for (const x of [{ risky: true }, { mode: "fix" }, { model: C.MODEL_FABLE }]) assert.equal(C.effortArgs({ model: C.MODEL_HEAVY, mode: "implement", env: all, ...x }), "", JSON.stringify(x));
   assert.equal(C.effortArgs({ model: C.MODEL_LIGHT, mode: "implement", risky: true, env: on }), "", "위험 작업");
-  assert.match(fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8"), /effortArgs\(\{[^\n]*attempt: st\.attempt \?\? 1, risky: !!C\.riskOf\(/);
+  assert.match(fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8"), /effortArgs\(\{[^\n]*attempt, risky: !!C\.riskOf\(/); assert.match(fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8"), /setModel\(run\.plan, step, mode, \{[^\n]*attempt: st\.attempt \?\? 1 \}\)/);
   const wf = fs.readFileSync(new URL("../../.github/workflows/engine-claude-work.yml", import.meta.url), "utf8");
   assert.equal(wf.split("outputs.effort_args").length, 2, "만들기 단계 한 곳에만");
 });
