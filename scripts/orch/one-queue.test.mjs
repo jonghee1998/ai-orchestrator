@@ -47,6 +47,12 @@ test("한 줄 [경계] 신호를 볼 Issue: 소유자가 쓴 것만, PR은 아�
   assert.ok(!Q.hasSignal({ ...issue("orch:go"), pull_request: {} }, "o")); assert.ok(!Q.hasSignal(null, "o"));
 });
 
+test("한 줄 [겹침] 부탁을 닫고 라벨을 떼는 사이에 깨어도 다시 부탁한 것으로 보지 않는다: 닫은 뒤에 붙인 라벨만", () => {
+  const at = (min, events) => Q.labeledAfterClose({ closed_at: min == null ? null : T(min) }, events, "orch:ask");
+  assert.equal(at(5, [ev("orch:ask", 1)]), false, "plan-next가 닫고 아직 라벨을 못 뗌"); assert.equal(at(5, [ev("orch:ask", 1), ev("orch:ask", 6)]), true, "다시 붙임");
+  assert.equal(at(5, [ev("orch:ask", 5)]), false); assert.equal(at(null, [ev("orch:ask", 6)]), false); assert.equal(at(5, []), false); assert.equal(at(5, null), false);
+});
+
 test("한 줄 [놓침] 순찰이 오래 안 돌았나", () => {
   const now = Date.parse(T(100)), run = (min, event = "schedule") => ({ event, created_at: T(min) });
   assert.equal(Q.patrolLate([run(90)], now), false); assert.equal(Q.patrolLate([run(10), run(99, "workflow_run"), run(99, "workflow_dispatch")], now), true);

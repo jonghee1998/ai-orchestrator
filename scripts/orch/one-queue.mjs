@@ -14,6 +14,9 @@ export function lastLabeled(events, name, who) {
   return e ? { at: Date.parse(e.created_at), by: who } : null;
 }
 
+/** 닫힌 Issue에 닫은 뒤(같은 초는 아님) 이 라벨을 붙였나. 닫은 때나 붙인 기록을 모르면 아니다. */
+export const labeledAfterClose = (issue, events, name) => Date.parse((events ?? []).findLast((x) => x?.event === "labeled" && x.label?.name === name)?.created_at) > Date.parse(issue?.closed_at ?? "");
+
 /** 이벤트 목록까지 읽어 볼 Issue인가: 시작·취소 라벨이 붙은 Issue(소유자가 쓴 것만 — 공개 저장소). 닫힌 것은 부른 쪽이 orch:go가 남은 것만 넘긴다. */
 export function hasSignal(issue, owner) {
   if (!issue || issue.pull_request || !owner || issue.user?.login !== owner) return false;

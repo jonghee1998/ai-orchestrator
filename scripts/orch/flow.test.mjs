@@ -295,6 +295,7 @@ function leaveTraces(name, ev) {
   if (name === "issues" && it && ev.action === "labeled") {
     if (!it.labels.some((l) => l.name === ev.label.name)) it.labels.push({ name: ev.label.name });
     const seen = ((db.events ??= {})[it.number] ??= []);
+    if (it.state === "closed") it.closed_at ??= new Date(0).toISOString();   // 이미 닫혀 있던 Issue에 라벨을 붙임
     if (ev.label.name === "orch:go" && it.labels.some((l) => l.name === "orch:cancel") && !seen.some((e) => e.label?.name === "orch:cancel")) seen.push({ event: "labeled", label: { name: "orch:cancel" }, actor: ev.sender, created_at: new Date(0).toISOString() });   // 시험이 처음부터 붙여 둔 옛 취소
     if (/^orch:(go|cancel)$/.test(ev.label.name) || !seen.some((e) => e.label?.name === ev.label.name)) seen.push({ event: "labeled", label: ev.label, actor: ev.sender, created_at: at });
   }
@@ -8970,6 +8971,7 @@ test("2.221.0 미리 쓴 계획: 앞 계획이 끝난 뒤 다른 계획과 겹�
 test("2.250.0 부탁 라벨(orch:ask): 열린 것·닫힌 것은 계획 쓰기를 한 번 부르고, 받을 수 없는 것(꺼짐·남이 쓴 글·계획)은 이유를 적고 라벨을 뗀다. PR과 놓친 것은 순찰이 돌려보낸다", async () => {
   const ask = (o = {}) => db.newIssue("환율이 며칠 전 값이다", OWNER, { title: "[idea] 환율", author_association: "OWNER", labels: [{ name: "orch:ask" }, { name: "orch:found" }], ...o });
   const put = async (issue, vars = {}) => {
+    if (ONE) for (const i of Object.values(db.issues)) if (i !== issue) i.labels = i.labels.filter((l) => l.name !== "orch:ask");   // 한 줄은 남아 있는 다른 부탁도 이때 부른다
     const before = db.nexts ?? 0;
     await withSwitches({ ORCH_AUTO: "off", ORCH_ASK: "", ...vars }, () => fire("issues", { action: "labeled", label: { name: "orch:ask" }, sender: { login: "o" }, issue }));
     return { calls: (db.nexts ?? 0) - before, note: db.comments[issue.number].at(-1)?.body ?? "", labels: db.issues[issue.number].labels.map((l) => l.name ?? l).sort(), state: db.issues[issue.number].state };

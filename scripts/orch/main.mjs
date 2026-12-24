@@ -2735,11 +2735,9 @@ async function settleSignals(patrol) {
     if (act === "restart") return start(await loadRun(n), OWNER);
     if (act === "start") return start(run, OWNER);
   });
-  // 부탁(orch:ask, 2.250.0): 받을 수 없거나 닫힌 것에 다시 붙인 것은 하나씩, 받을 것은 순찰 G14와 같은 길로(순찰이면 거기서 한다)
-  const asks = [...open.filter((i) => C.hasLabel(i, ASK_LABEL)), ...await gh().get(`/issues?labels=${encodeURIComponent(ASK_LABEL)}&state=closed&per_page=100`)], ready = asks.filter((i) => askOn(env) && isAsk(i));
-  for (const i of asks.filter((x) => !ready.includes(x))) await each(i.number, () => takeAsk(i.number));
-  const again = asks.some((i) => i.state !== "open" && askOn(env) && isAsk({ ...i, state: "open" }));   // takeAsk가 이미 계획 쓰기를 불렀다
-  if (ready.length && !again && !patrol && !C.gateReason(SW())) await each(ready[0].number, async () => { const a = await nextAsk(gh()); if (a) await dispatchNextPlan(`부탁 #${a.issue.number}`, { ifIdle: true, asked: true }); });
+  // 부탁(orch:ask): 열린 것은 순찰 G14와 같은 길(nextAsk, 순찰이면 watchRepo가 한다). 닫힌 것은 닫은 뒤 라벨을 다시 붙였을 때만 — plan-next는 부탁을 닫고 나서 라벨을 뗀다
+  if (!patrol && !C.gateReason(SW()) && open.some((i) => C.hasLabel(i, ASK_LABEL))) await each("부탁", async () => { const a = await nextAsk(gh(), { on: askOn(env) }); if (a) await dispatchNextPlan(`부탁 #${a.issue.number}`, { ifIdle: true, asked: true }); });
+  for (const i of await gh().get(`/issues?labels=${encodeURIComponent(ASK_LABEL)}&state=closed&per_page=100`)) await each(i.number, async () => { if (Q.labeledAfterClose(i, await gh().all(`/issues/${i.number}/events`), ASK_LABEL)) await takeAsk(i.number); });
   const closed = await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.run)}&state=closed&per_page=100`);
   for (const { number: n } of closed.filter((i) => !i.pull_request && !R.ENDED.includes(C.readState(i.body)?.status))) await each(n, async () => {
     const events = await gh().all(`/issues/${n}/events`), run = await loadRun(n);
