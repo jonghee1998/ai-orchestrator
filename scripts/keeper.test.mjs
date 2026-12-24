@@ -53,7 +53,8 @@ test("호출 파일이 지킴이의 깨우기를 받고, 엔진이 그 이벤트
   const eng = fs.readFileSync(new URL("../.github/workflows/engine-orchestrator.yml", import.meta.url), "utf8");
   assert.match(eng, /github\.event_name == 'repository_dispatch'/, "엔진 잡이 건너뛰지 않음");
   const main = fs.readFileSync(new URL("./orch/main.mjs", import.meta.url), "utf8");
-  assert.match(main, /"repository_dispatch"\]\.includes\(name\)\) return watchdog\(\)/);
+  assert.match(main, /PATROL_EVENTS = \[[^\]]*"repository_dispatch"\]/); assert.match(main, /const patrol = PATROL_EVENTS\.includes\(name\)/);
+  assert.match(main, /if \(Q\.oneQueue\(env\)\) return conduct\(patrol\);[\s\S]*\n  if \(patrol\) return watchdog\(\);/, "한 줄(2.260.0)이든 아니든 순찰");
 });
 
 test("지킴이 워크플로: 매시 다시 띄우기, 6시간 안 잡 한도, 일시정지면 쉼, 허브 전용", () => {

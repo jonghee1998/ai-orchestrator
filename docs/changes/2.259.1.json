@@ -1,0 +1,17 @@
+{
+  "version": "2.259.1",
+  "date": "2026-12-25",
+  "engine": true,
+  "title": "중간에 끊겨도 만든 단계를 다시 만들지 않아요",
+  "items": [
+    "계기: 마지막 단계를 합친 직후 실행이 끊기면 같은 단계 PR을 또 열어 검수를 한 번 더 했어요. 최종 PR을 못 열어 멈춘 계획은 재개하면 이미 합친 단계를 AI가 다시 만들었어요.",
+    "이제 모든 단계가 통과했으면 바로 최종 PR을 열어요. 75분 넘게 못 열면 이유를 적고 멈추고, 재개하면 최종 PR부터 이어 가요. 그 사이 계획에 단계를 더했으면 더한 단계부터 만들어요.",
+    "취소한 뒤에 하는 일을 한 곳으로 모았어요. 취소하다 끊겨도 순찰이 PR 닫기, AI 멈추기, 라벨 떼기까지 마저 하고, 그 위에 다시 시작하다 끊겨도 이어서 시작해요.",
+    "검수 기준과 AI 권한은 그대로예요.",
+    "재발 방지: 자리마다 끊어 보는 상황 2,600여 개를 지금 엔진과 견줬고, 끊긴 뒤 단계를 다시 만들거나 취소 라벨이 남으면 테스트가 실패해요."
+  ],
+  "dev": "reconcile.passedNext·main.mjs afterPassed(L2, 10분 전이면 watchOne이 그냥 돌아감), main.mjs startRun·resumePlanBlock 재개도 같은 길로, onPass·schedule은 마지막 통과와 맡긴 시각을 먼저 저장, finishCancel 한 길, core.cancelDropLabels는 orch:run을 맨 끝에, start는 orch:go를 맨 끝에 뗌, labelRepair(G12)는 취소면 finishCancel을 다시 부르고 도는 계획의 orch:done을 뗌. 시험: flow.test·reconcile.test의 이름이 2.259.1인 것들.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}

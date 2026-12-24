@@ -75,7 +75,7 @@ export function cancelledUnderneath(loaded, fresh, patch) {
 
 /**
  * 2.184.0 검수 #875: 이 이벤트가 메모리에서만 바꾼(아직 저장 안 한) 값 — 저장 기준을 다시 읽은 상태로 바꿔도 잃지 않게 얹는다.
- * 예: 한 스텝씩 도는 run의 onPass는 마지막 스텝 통과 기록(passed·stepInfo)을 run.state에만 넣고 openFinal 저장 patch에는 안 넣음.
+ * 예: 이미 합쳐진 스텝 PR의 재개는 status·reason·engineSha를 run.state에만 고쳐 두고 onPass 저장에 함께 싣는다.
  * current·persisted: 지금 메모리 상태와 마지막으로 읽거나 저장한 상태. 키마다 JSON으로 비교해 다른 키만 돌려준다(지운 키는 null).
  */
 export function localDelta(current, persisted) {
@@ -960,9 +960,9 @@ export function blockedMinutes(issue, nowMs = Date.now()) {
   return minutesSince(st?.blockedAt ?? st?.updatedAt ?? issue?.updated_at, nowMs);
 }
 
-/** 2.95.3: 취소 때 떼는 라벨 — 멈춘(blocked) 표시도 뗀다. 취소된 run은 멈춘 게 아니다. */
+/** 2.95.3: 취소 때 떼는 라벨 — 멈춘(blocked) 표시도 뗀다. 취소된 run은 멈춘 게 아니다. orch:run은 맨 끝(2.259.1): 떼다가 끊기면 그 라벨을 보고 순찰(G12)이 나머지를 마저 뗀다. */
 export function cancelDropLabels() {
-  return [LABELS.run, LABELS.go, LABELS.starting, LABELS.cancel, LABELS.wait, LABELS.blocked];
+  return [LABELS.go, LABELS.starting, LABELS.cancel, LABELS.wait, LABELS.blocked, LABELS.run];
 }
 
 /** 2.95.3: 취소된 계획을 닫을까 — 자동 모드가 쓴 계획만(표시 autoMark가 본문에 있음). */
