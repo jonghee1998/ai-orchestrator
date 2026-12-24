@@ -3,7 +3,8 @@
 // 인수인계·실패 알림에서 일을 골라 계속 시작했다(허브 #991). 승인은 자동으로 두고, 저절로 시작하는 일을 둘로 줄인다:
 //   (1) 시킨 일 — 사람이나 사람 대신 PM 대화가 쓴 계획(자동 계획 표시 PLAN_MARK가 없음)
 //   (2) 로드맵 일 — 자동 모드가 쓴 계획 중, 적힌 단계(phase)가 docs/roadmap.json에 아직 남아 있고(엔진이 직접 읽음) 감사도 그 단계의 일이라고 본 것
-//   로드맵 일도 사용자가 그 프로젝트를 멈춰 두었으면(docs/roadmap.json 맨 위 "auto": "hold", 2.246.0) 새로 쓰지 않고, 이미 쓴 것은 시작하지 않고 닫는다(풀면 새로 씀).
+//   2.246.0(사용자 12-24 "지금 하던거 끝나고 새로 시작만 안하면 되는데"): (2)는 사용자가 진행하기로 한 프로젝트만(docs/roadmap.json 맨 위 "auto": "on"). 기본은 꺼짐이라
+//   로드맵 일도 새로 쓰지 않고, 시작 전인 것은 닫는다. 이미 시작한 계획은 끝까지 간다.
 // 그 밖의 일은 시작하지 않고 아이디어함([idea] Issue, 라벨 orch:found)에 목록으로만 남긴다. 사용자가 고르면 PM이 계획을 새로 써 (1)이 된다.
 // 엔진이 계획에 시작 라벨을 붙이는 곳(감사 뒤·수정 뒤·순찰 G7)은 모두 startPlan을 거친다(work-source.test가 다른 길이 생기면 실패).
 // 사람이 직접 붙인 orch:go는 고른 것이므로 여기서 보지 않는다.
@@ -26,14 +27,14 @@ async function readText(gh, ref) {   // 파일이 없으면 null
   return f && Buffer.from(f.content, "base64").toString("utf8");
 }
 const parseRoadmap = (text) => { try { const j = JSON.parse(text); return j && typeof j === "object" && !Array.isArray(j) ? j : null; } catch { return null; } };
-/** 이 프로젝트의 로드맵 일을 저절로 해도 되나(맨 위 `auto` 칸): "on"(칸이 없어도) · "hold"(사용자가 멈춰 둠) · null(깨졌거나 모르는 값). */
+/** 이 프로젝트의 로드맵 일을 저절로 해도 되나(맨 위 `auto` 칸): "on"(사용자가 진행하기로 함) · "hold"(칸이 없어도) · null(깨졌거나 모르는 값). */
 export function roadmapAuto(text) {
   const raw = parseRoadmap(text);
-  return !raw ? null : raw.auto === undefined ? "on" : ["on", "hold"].includes(raw.auto) ? raw.auto : null;
+  return !raw ? null : raw.auto === undefined ? "hold" : ["on", "hold"].includes(raw.auto) ? raw.auto : null;
 }
-/** 멈춤 값을 GitHub에서: "on" · "hold" · null(못 읽음·모르는 값). 언제나 main의 것 — 앞 계획의 갈래는 멈추기 전에 갈라졌을 수 있다. 파일이 없으면 "on". */
+/** 그 값을 GitHub에서: "on" · "hold" · null(못 읽음·모르는 값). 언제나 main의 것 — 앞 계획의 갈래는 값을 바꾸기 전에 갈라졌을 수 있다. 파일이 없으면 "hold". */
 export async function readAuto(gh) {
-  try { const text = await readText(gh, "main"); return text === null ? "on" : roadmapAuto(text); } catch { return null; }
+  try { const text = await readText(gh, "main"); return text === null ? "hold" : roadmapAuto(text); } catch { return null; }
 }
 /** 로드맵 글에서 남은 단계(status가 doing·todo). phases가 없으면 [](남은 단계 없음), 글이 깨졌거나 모양이 다르면 null(모름). */
 export function openPhases(text) {
@@ -77,16 +78,16 @@ export function mayStart(issue, phases, review = null) {
   return { ok: true, why: `로드맵 단계 ${phase.id} ${phase.title}` };
 }
 
-/** 멈춰 둔 프로젝트의 로드맵 계획은 시작하지 않고 닫는다. 멈춤을 풀면 자동 모드가 그때의 코드와 로드맵으로 새로 쓴다(오래 기다린 계획이 이미 끝난 단계를 다시 하지 않게). */
+/** 로드맵 일을 저절로 하지 않는 프로젝트(hold)의 로드맵 계획은 시작하지 않고 닫는다. 켜면 자동 모드가 그때의 코드와 로드맵으로 새로 쓴다(오래 기다린 계획이 이미 끝난 단계를 다시 하지 않게). */
 export async function closeHeld(gh, n) {
-  await gh.post(`/issues/${n}/comments`, { body: "⏸ 이 프로젝트의 로드맵 일을 멈춰 두어 시작하지 않고 닫습니다. 멈춤을 풀면 자동 모드가 그때 코드로 다음 계획을 새로 씁니다. 이 계획만 지금 하시려면 다시 열고 `orch:go`를 붙여 주세요." });
+  await gh.post(`/issues/${n}/comments`, { body: "⏸ 로드맵 일은 시키셔야 시작하므로 이 계획은 시작하지 않고 닫습니다. 하시려면 PM에게 말씀해 주시거나, 다시 열고 `orch:go`를 붙여 주세요." });
   await gh.patch(`/issues/${n}`, { state: "closed", state_reason: "not_planned" });
 }
 const PICKED = "<!-- orch-picked -->";
-/** 멈춘 동안 붙은 orch:go는 사람이 고른 것이다(엔진은 멈췄거나 모르면 붙이지 않는다) → 기록해 두고, 차례를 기다리게 되어도 시작한다. 못 적으면 던진다(순찰 G13이 다시). */
+/** hold인 동안 자동 계획에 붙은 orch:go는 사람이 고른 것이다(엔진은 hold거나 모르면 붙이지 않는다) → 기록해 두고, 차례를 기다리게 되어도 시작한다. 못 적으면 던진다(순찰 G13이 다시). */
 export async function notePicked(gh, issue) {
   if (!selfWritten(issue) || (await readAuto(gh)) === "on" || (await wasPicked(gh, issue.number))) return;
-  await gh.post(`/issues/${issue.number}/comments`, { body: `▶️ 고르신 계획이라 로드맵 멈춤과 상관없이 진행합니다.\n${PICKED}` });
+  await gh.post(`/issues/${issue.number}/comments`, { body: `▶️ 고르신 계획이라 시킨 일로 보고 끝까지 진행합니다.\n${PICKED}` });
 }
 export const wasPicked = async (gh, n) => (await gh.all(`/issues/${n}/comments`)).some((c) => String(c.body ?? "").includes(PICKED));
 
@@ -94,7 +95,7 @@ export const wasPicked = async (gh, n) => (await gh.all(`/issues/${n}/comments`)
  * 엔진이 계획을 시작시키는 유일한 길: 시작해도 되면 orch:go를 붙이고, 아니면 아이디어함에 옮기고 계획을 닫는다.
  * 모르면(로드맵 못 읽음) 던진다 — 실행이 실패로 남아 순찰 G7이 다시 부른다. 조용히 시작하거나 조용히 멈추지 않는다.
  * @param gh 소유자 토큰 client(엔진은 소유자의 라벨로만 시작)
- * @returns {Promise<"started"|"listed"|"held"|"closed">} held = 그새 사람이 시작·취소·닫음, closed = 로드맵을 멈춰 둬서 닫음
+ * @returns {Promise<"started"|"listed"|"held"|"closed">} held = 그새 사람이 시작·취소·닫음, closed = 로드맵 일을 저절로 하지 않는 프로젝트라 닫음
  */
 export async function startPlan(gh, issue, review = null) {
   const n = issue.number;
@@ -107,14 +108,14 @@ export async function startPlan(gh, issue, review = null) {
       const now = await gh.get(`/issues/${n}`);
       if (now.state !== "open" || C.planStopLabel(now)) return "held";
       const idea = await fileFound(gh, planIdea({ title: issue.title, plan: p.ok ? p.plan : null, why: j.why, from: n }));
-      await gh.post(`/issues/${n}/comments`, { body: `📋 시작하지 않고 아이디어함으로 옮겼습니다(#${idea}): ${j.why}. 자동 모드는 시키신 일과 로드맵에 남은 일만 저절로 시작합니다.\n\n하시려면 PM에게 말씀해 주세요. 이 계획 그대로면 Issue를 다시 열고 \`orch:go\`를 붙여도 됩니다.` });
+      await gh.post(`/issues/${n}/comments`, { body: `📋 시작하지 않고 아이디어함으로 옮겼습니다(#${idea}): ${j.why}. 자동 모드는 시키신 일만 시작합니다(로드맵 일은 진행하기로 하신 프로젝트만).\n\n하시려면 PM에게 말씀해 주세요. 이 계획 그대로면 Issue를 다시 열고 \`orch:go\`를 붙여도 됩니다.` });
       await gh.patch(`/issues/${n}`, { state: "closed", state_reason: "not_planned" });
       console.log(`[work-source] #${n}: ${j.why} → #${idea}`);
       return "listed";
     }
     console.log(`[work-source] #${n}: ${j.why}`);
     const auto = await readAuto(gh);
-    if (auto === null) throw new Error(`#${n}: ${ROADMAP}의 auto(로드맵 멈춤)를 읽지 못함 — 시작하지 않음`);
+    if (auto === null) throw new Error(`#${n}: ${ROADMAP}의 auto를 읽지 못함 — 시작하지 않음`);
     if (auto === "hold") {
       const now = await gh.get(`/issues/${n}`);
       if (now.state !== "open" || C.planStopLabel(now)) return "held";

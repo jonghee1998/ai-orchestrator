@@ -204,7 +204,7 @@ function fakeGitHub() {
       return json(200, c);
     }
     if (p === "/contents/scripts/screens/run.mjs") return db.screensRun ? json(200, { sha: "screens-run", content: "" }) : json(404, {});   // 2.141.0 화면 시안
-    if (p === "/contents/docs/roadmap.json") return db.roadmap === "fail" ? json(500, {}) : db.roadmap ? json(200, { content: Buffer.from(JSON.stringify({ auto: db.roadmapAuto, phases: db.roadmap })).toString("base64") }) : json(404, {});   // 2.245.0
+    if (p === "/contents/docs/roadmap.json") return db.roadmap === "fail" ? json(500, {}) : db.roadmap ? json(200, { content: Buffer.from(JSON.stringify({ auto: db.roadmapAuto ?? "on", phases: db.roadmap })).toString("base64") }) : json(404, {});   // 2.245.0
     if (p === "/contents/docs/impact-map.json" && db.impactFail) return json(500, {});
     if (p === "/contents/docs/impact-map.json") return db.impactMap ? json(200, { content: Buffer.from(JSON.stringify(db.impactMap)).toString("base64") }) : json(404, {});   // 2.120.0
     if (p === "/contents/package.json") {
@@ -8487,7 +8487,7 @@ test("2.214.0 [시간] Claude 대체 검수가 사용량 한도로 판정 없이
 });
 
 // 재발 방지: 12-24 퀀트 #771은 미리 써 두고 #766을 기다리다, 멈추라고 하신 뒤 #766이 끝나는 순간 시작했다(#1003 검수 지적).
-test("2.246.0 로드맵 멈춤: 기다리던 자동 계획은 멈춘 동안 시작하지 않고 닫는다(못 읽으면 그대로 기다림). 시킨 계획·이미 시작한 계획·멈춘 동안 고른 계획은 차례가 오면 시작", async (t) => {
+test("2.246.0 시키신 일만 시작(hold): 기다리던 자동 계획은 시작하지 않고 닫는다(못 읽으면 그대로 기다림). 시킨 계획·이미 시작한 계획·사람이 고른 계획은 차례가 오면 시작", async (t) => {
   t.after(() => { db.roadmap = null; db.roadmapAuto = undefined; });
   await withSwitches({ ORCH_AUTO: "on" }, async () => {
     const wait = (body) => { closeOthers(); const p = db.newIssue(body); p.labels.push({ name: "orch:wait" }); return p; };

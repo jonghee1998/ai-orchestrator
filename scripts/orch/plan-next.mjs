@@ -40,10 +40,10 @@ export const DEFAULT_DAILY_CAP = 8;
  * @param human    the orch:human Issue or null
  * @param mainSha  current main HEAD
  * @param codex Codex가 지금 대신 쓸 수 있나(codex-memo.codexOpen과 스위치 codexDev를 함께 본 값)
- * @param phases 로드맵에 남은 단계(work-source.readPhases). []이면 계획을 쓰지 않고 찾은 일만 목록에 적는다(결과 list: true). null = 못 읽음 → 쓰지 않음
+ * @param phases 저절로 할 로드맵 단계(work-source.readPhases). 남은 단계가 없거나 사용자가 진행하기로 한 프로젝트가 아니면(readAuto hold, 2.246.0) []이고, 계획을 쓰지 않고 찾은 일만 목록에 적는다(결과 list: true). null = 못 읽음 → 쓰지 않음
  * @param found 아이디어함에 열려 있는 찾은 일 수(null = 못 읽음)
  */
-export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCap = DEFAULT_DAILY_CAP, switches = null, source = null, codex = false, phases = null, found = null, roadmap = "on" }) {
+export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCap = DEFAULT_DAILY_CAP, switches = null, source = null, codex = false, phases = null, found = null }) {
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
   // 2.98.0: 일시정지·모델 스위치도 엔진 스텝과 같이 따른다(switches 없으면 예전처럼 자동 모드만).
   const w = switches ? writerGate("plan-write", switches, nowMs, codex) : { skip: false, claude: true };
@@ -63,16 +63,14 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
     if (st === "running") return { skip: true, reason: `진행 중인 run 이 있음 (#${blocker.number})` };
     return { skip: true, reason: `열린 계획이 있음 (#${blocker.number})` };
   }
-  // 2.246.0: 사용자가 이 프로젝트를 멈춰 두었으면 계획도 찾은 일도 쓰지 않는다(토큰도 쓰지 않음). 멈췄는지 모르면(null) 역시 쓰지 않는다
-  if (roadmap === "hold") return { skip: true, reason: "이 프로젝트의 로드맵 일을 멈춰 둠(docs/roadmap.json의 auto: hold)" };
-  if (roadmap !== "on" || !Array.isArray(phases)) return { skip: true, reason: "docs/roadmap.json을 읽지 못함 — 로드맵에 남은 일인지 확인할 수 없어 쓰지 않음" };
+  if (!Array.isArray(phases)) return { skip: true, reason: "docs/roadmap.json을 읽지 못함 — 로드맵에 남은 일인지 확인할 수 없어 쓰지 않음" };
   const list = !phases.length, st = readNextState(human?.body);
   if (list) {   // 2.245.0: 로드맵이 끝난 저장소 — 저절로 할 일이 없다. 찾은 일을 하루 한 번, 목록이 찰 때까지만 적는다
-    if (base) return { skip: true, reason: `진행 중인 run 이 있음 (#${blocker.number}) — 로드맵에 남은 단계가 없어 미리 쓸 것이 없음` };
+    if (base) return { skip: true, reason: `진행 중인 run 이 있음 (#${blocker.number}) — 저절로 할 로드맵 단계가 없어 미리 쓸 것이 없음` };
     if (found === null) return { skip: true, reason: "아이디어함의 찾은 일을 읽지 못함" };
-    if (found >= FOUND_MAX) return { skip: true, reason: `로드맵에 남은 단계가 없고, 찾은 일 ${found}개가 아이디어함에서 결정을 기다림` };
+    if (found >= FOUND_MAX) return { skip: true, reason: `저절로 할 로드맵 단계가 없고, 찾은 일 ${found}개가 아이디어함에서 결정을 기다림` };
     const since = nowMs - Date.parse(st?.listAt ?? "");   // 기록이 없거나 깨졌거나(NaN) 앞날이면 쉬지 않음
-    if (since >= 0 && since < LIST_REST_H * 3600_000) return { skip: true, reason: `로드맵에 남은 단계가 없음 — 찾은 일은 ${LIST_REST_H}시간에 한 번만 살펴봄` };
+    if (since >= 0 && since < LIST_REST_H * 3600_000) return { skip: true, reason: `저절로 할 로드맵 단계가 없음 — 찾은 일은 ${LIST_REST_H}시간에 한 번만 살펴봄` };
   }
   const today = kstDay(nowMs);
   const made = real.filter((i) => (i.body ?? "").includes(PLAN_MARK) && i.created_at && kstDay(Date.parse(i.created_at)) === today).length;
@@ -260,7 +258,7 @@ export function codexPrompt({ repo, phases = [], found = [], failures = [], done
     `## 읽을 것\n${CONTEXT_FILES}, 그리고 관련 소스·테스트.`,
     "## 정리할 것 (마크다운, 3000자 안팎)",
     phases.length ? "1. 지금 진행 중인 단계(아래 '로드맵에 남은 단계'의 첫 단계)와, 그 단계에서 아직 안 끝난 일 목록(완료 근거가 된 PR·파일을 함께)."
-      : "1. 로드맵에 남은 단계가 없다. 자동 모드는 새 계획을 쓰지 않고, 찾은 일을 목록으로만 사용자에게 보여 준다.",
+      : "1. 저절로 할 로드맵 단계가 없다(모두 끝났거나, 사용자가 시켜야 하는 프로젝트). 자동 모드는 새 계획을 쓰지 않고, 찾은 일을 목록으로만 사용자에게 보여 준다.",
     "2. 다음에 할 만한 일 1~3개 후보: 각각 관련 파일·함수·줄 번호, 기존 테스트 파일과 바뀔 기대값, 재사용할 수 있는 기존 코드, 영향 범위, 위험(DB·인증·배포·외부 서비스). 후보마다 로드맵 남은 단계의 일인지(어느 단계, 근거가 된 문장), 아니면 그 밖(인수인계 '다음 할 일'·검수 지적·실패 알림)에서 본 일인지 적는다.",
     "   후보마다 **이미 된 일인지** 먼저 확인한다(2.72.0): 같은 기능의 파일·함수·워크플로가 이미 있는지, `docs/changes/`(변경 기록 파일)·`src/lib/patchnotes.ts`(있으면)·최근 머지된 PR에 같은 일이 있는지. 이미 됐으면 후보에서 빼고 '이미 됨: 인수인계 N번 — 근거(파일·패치노트 버전)'로 따로 적는다.",
     "3. 사람이 해야 하는 일(운영 배포, 비밀값·환경변수 설정, 외부 콘솔 작업, 사용자 확인)이 섞여 있으면 따로 표시.",
@@ -280,7 +278,7 @@ export function codexPrompt({ repo, phases = [], found = [], failures = [], done
 export function claudePrompt({ repo, facts, phases = [], found = [], parked = [], todos = [], prs = [], failures = [], done = [], handoff = "", codex = false, base = null }) {
   const room = Math.max(0, FOUND_MAX - openFound(found).length), list = !phases.length;
   return [
-    list ? `너는 ${repo} 의 PM(Claude)이다. 로드맵에 남은 단계가 없어 **새 계획을 쓰지 않는다**. 저장소를 살펴 고칠 만한 실제 문제를 찾아 목록으로만 적는다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일만 쓴다).`
+    list ? `너는 ${repo} 의 PM(Claude)이다. 저절로 할 로드맵 단계가 없어(모두 끝났거나, 사용자가 시켜야 하는 프로젝트) **새 계획을 쓰지 않는다**. 저장소를 살펴 고칠 만한 실제 문제를 찾아 목록으로만 적는다. 로드맵에 이미 적힌 일은 사용자가 보고 있으니 적지 않는다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일만 쓴다).`
       : `너는 ${repo} 의 PM(Claude)이다. 자동 모드라 사람 없이 다음 계획을 쓴다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일만 쓴다).`,
     `## 읽을 것\n${CONTEXT_FILES}. 아래 Codex 사전 분석을 참고하되, 계획에 쓰는 파일·함수·줄 번호는 직접 열어 확인한다.`,
     "## Codex 사전 분석",
@@ -469,10 +467,11 @@ async function context() {
   const mainSha = main.object.sha;
   let source = null;   // 못 읽으면 null → 예전처럼 main이 바뀌면 다시 본다
   try { const docs = await gh.get(`/git/trees/${mainSha}:docs`); source = docs?.truncated || !ok ? null : sourceKey(docs?.tree, issues); } catch (e) { console.log(`[plan-next] docs 목록 읽기 실패 (${e?.status ?? "오류"})`); }
-  const phases = await readPhases(gh), roadmap = await readAuto(gh);
+  // 2.246.0: 로드맵 일은 사용자가 진행하기로 한 프로젝트만. 아니면(held) 로드맵이 끝난 저장소처럼 찾은 일만 적는다. 모르면 null → 쓰지 않음
+  const auto = await readAuto(gh), held = auto === "hold", phases = held ? [] : auto && (await readPhases(gh));
   let found = null;   // 못 읽으면 null
   try { found = await readFound(gh); } catch (e) { console.log(`[plan-next] 찾은 일 목록 읽기 실패 (${e?.status ?? "오류"})`); }
-  return { gh, issues, human, mainSha, source, failures, phases, roadmap, found };
+  return { gh, issues, human, mainSha, source, failures, phases, held, found };
 }
 /** 2.105.0: 열린 실패 알림 — 최근 100개 목록 밖의 오래된 알림도 놓치지 않게 라벨로도 읽는다(읽기 실패는 최근 목록만으로, 로그에 남김). */
 async function readFailures(gh, issues) {
@@ -484,17 +483,17 @@ async function readFailures(gh, issues) {
 }
 
 async function prepare() {
-  const { gh, issues, human, mainSha, source, failures, found, roadmap, ...ctx } = await context();
+  const { gh, issues, human, mainSha, source, failures, found, ...ctx } = await context();
   let phases = ctx.phases;
   const sw = C.readSwitches(env), codex = await codexOpen(gh, sw, env);
-  const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: dailyCapOf(env.ORCH_DAILY_PLANS), switches: sw, source, codex: codex && sw.codexDev, phases, roadmap, found: found && openFound(found).length });
+  const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: dailyCapOf(env.ORCH_DAILY_PLANS), switches: sw, source, codex: codex && sw.codexDev, phases, found: found && openFound(found).length });
   if (g.skip) { console.log(`[plan-next] skip: ${g.reason}`); setOutput("skip", "true"); setOutput("reason", g.reason); return; }
   let base = null;
   if (g.base) {   // 2.221.0: 앞 계획이 끝나는 중 — 그 결과가 든 갈래를 보고 미리 쓴다. 갈래를 모르면 예전처럼 끝난 뒤에
     base = await lookAt(gh, issues.find((i) => i.number === g.base.number));
     if (!base) { const reason = `진행 중인 run 이 있음 (#${g.base.number})`; console.log(`[plan-next] skip: ${reason}`); setOutput("skip", "true"); setOutput("reason", reason); return; }
     phases = await readPhases(gh, base.ref);   // 앞 계획이 단계를 넘기는 중일 수 있어 그 갈래의 로드맵을 본다
-    if (!phases?.length) { const reason = `앞 계획 #${base.number}이 끝나면 로드맵에 남은 단계가 없음(또는 읽지 못함) — 미리 쓰지 않음`; console.log(`[plan-next] skip: ${reason}`); setOutput("skip", "true"); setOutput("reason", reason); return; }
+    if (!phases?.length) { const reason = `앞 계획 #${base.number}이 끝나면 저절로 할 로드맵 단계가 없음(또는 읽지 못함) — 미리 쓰지 않음`; console.log(`[plan-next] skip: ${reason}`); setOutput("skip", "true"); setOutput("reason", reason); return; }
     console.log(`[plan-next] 앞 계획 #${base.number}이 끝나는 중 — ${base.ref}를 보고 미리 씀${base.missing.length ? `(아직 없는 스텝 ${base.missing.map((s) => s.id).join(", ")})` : ""}`);
   }
   setOutput("base_ref", base?.ref ?? "");
@@ -577,7 +576,7 @@ async function listFinds(gh, finds, found) {
  *   plan  = 로드맵 일인 계획이 나옴 → 올림
  *   quiet = 할 일 없음으로 끝남 → 쉼
  *   fail  = 결과가 없거나 사라짐 → 10분·60분 뒤(한도면 풀릴 때) 다시 부름. 조용히 쉬지 않는다
- * @param list 남은 단계가 없어 찾은 일만 적는 실행. @param planOk 로드맵 일인 계획이 있음. @param wrote NEXT_PLAN.md에 글이 있음. @param error 그 글을 계획으로 못 읽은 이유
+ * @param list 저절로 할 단계가 없어 찾은 일만 적는 실행. @param planOk 로드맵 일인 계획이 있음. @param wrote NEXT_PLAN.md에 글이 있음. @param error 그 글을 계획으로 못 읽은 이유
  * @param outside 쓴 계획이 로드맵 밖이라는 이유. @param none NEXT_NONE.md 글. @param found readFinds 상태. @param filed 올린 수. @param failed 올리지 못한 수
  */
 export function runResult({ list, planOk = false, wrote = false, error = "비어 있음", outside = "", none = "", found = "absent", filed = 0, failed = 0 }) {
@@ -586,15 +585,15 @@ export function runResult({ list, planOk = false, wrote = false, error = "비어
   if (found === "broken") return { kind: "fail", reason: "찾은 일 파일(.orch/FOUND.json)을 읽지 못함" };
   if (!list) return none ? { kind: "quiet", reason: none } : { kind: "fail", reason: outside || error };   // 남은 단계가 있는데 쓸 계획이 없음
   if (outside) return { kind: "quiet", reason: outside };
-  if (found === "items") return { kind: "quiet", reason: `로드맵에 남은 단계 없음 — ${filed ? `찾은 일 ${filed}개` : "아이디어함이 차서 더 올리지 않음"}` };
+  if (found === "items") return { kind: "quiet", reason: `저절로 할 로드맵 단계 없음 — ${filed ? `찾은 일 ${filed}개` : "아이디어함이 차서 더 올리지 않음"}` };
   if (none) return { kind: "quiet", reason: none };
-  return found === "empty" && !wrote ? { kind: "quiet", reason: "로드맵에 남은 단계 없음 — 찾은 일 없음" } : { kind: "fail", reason: error };
+  return found === "empty" && !wrote ? { kind: "quiet", reason: "저절로 할 로드맵 단계 없음 — 찾은 일 없음" } : { kind: "fail", reason: error };
 }
 
 async function publish() {
-  const { gh, issues, human, mainSha, phases, roadmap, found } = await context();
+  const { gh, issues, human, mainSha, phases, held, found } = await context();
   const sw = C.readSwitches(env), codex = sw.codexDev && (await codexOpen(gh, sw, env));
-  const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: dailyCapOf(env.ORCH_DAILY_PLANS), codex: true, phases, roadmap, found: found && openFound(found).length });   // 한도 쉬기는 prepare가 이미 정함
+  const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: dailyCapOf(env.ORCH_DAILY_PLANS), codex: true, phases, found: found && openFound(found).length });   // 한도 쉬기는 prepare가 이미 정함
   if (g.skip) return console.log(`[plan-next] skip at publish: ${g.reason}`);
   // 2.221.0: 쓰는 사이 다른 계획이 끝에 왔으면(그 결과를 못 봄) 올리지 않는다. 보고 쓴 앞 계획이 취소됐거나 멈췄으면 없는 코드를 보고 쓴 것이라 버린다
   const base = readBase();
@@ -613,11 +612,12 @@ async function publish() {
   // 앞 계획의 갈래는 지금 다시 찾는다 — 쓰는 사이 스텝 갈래가 합쳐져 지워졌으면 통합 갈래, 앞 계획이 끝났으면 main.
   // 2.245.0: 로드맵 일인지는 AI의 말이 아니라 엔진이 읽은 로드맵으로 정한다(work-source.mayStart). 아니면 계획 Issue를 만들지 않고 찾은 일로 돌린다.
   const body = next.ok ? `${PLAN_MARK}\n${base ? withAfter(next.body, base.number) : next.body}` : "";
-  const judged = next.ok ? mayStart({ body }, base ? await readPhases(gh, (await lookAt(gh, front))?.ref ?? "main") : phases) : null;
+  const judged = next.ok && !held ? mayStart({ body }, base ? await readPhases(gh, (await lookAt(gh, front))?.ref ?? "main") : phases) : null;
   if (judged?.unknown) return console.log(`[plan-next] skip at publish: ${judged.why} — 다음 순찰이 새로 부름`);
   if (judged && !judged.ok) finds.unshift(planIdea({ title: next.title, plan: next.plan, why: judged.why }));
   const { filed: listed, failed } = await listFinds(gh, finds, found);
-  const outside = judged && !judged.ok ? `쓴 계획이 로드맵 일이 아님(${judged.why})${listed.length ? "" : " — 아이디어함에 올리지 못함"}` : "";
+  // held인데 쓴 계획(시키지 않은 것을 썼거나, 쓰는 사이 꺼짐)은 버린다 — 로드맵에 이미 적힌 일이라 목록에 또 올리지 않는다
+  const outside = held && next.ok ? "로드맵 일은 시키셔야 시작하는 프로젝트라 쓴 계획을 올리지 않음" : judged && !judged.ok ? `쓴 계획이 로드맵 일이 아님(${judged.why})${listed.length ? "" : " — 아이디어함에 올리지 못함"}` : "";
   const end = runResult({ list: !!g.list, planOk: !!judged?.ok, wrote: !!read(".orch/NEXT_PLAN.md").trim(), error: next.error, outside, none, found: foundState, filed: listed.length, failed });
 
   let state, title, note;

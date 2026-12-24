@@ -922,7 +922,7 @@ async function startRun(run, sender) {
   }
   // 2.15.1: 취소·완료된 상태는 새 시작과 같다(다시 orch:go를 붙인 계획). 선행 계획 확인·대기열도 처음처럼 거친다.
   let st = begunState(run.state);
-  if (!liveState(run.state)) await notePicked(gh(), run.issue);   // 2.246.0: 로드맵을 멈춘 동안 고른 계획은 아래에서 기다리게 되어도 차례가 오면 시작
+  if (!liveState(run.state)) await notePicked(gh(), run.issue);   // 2.246.0: 로드맵 일을 저절로 하지 않는 프로젝트에서 사람이 고른 자동 계획은 아래에서 기다리게 되어도 차례가 오면 시작
   // 먼저 끝나야 하는 계획(plan.after)이 아직 열려 있으면 기다린다. 그 계획이 끝나면(finishRun·cancel) 자동으로 시작한다.
   if (!st && run.plan.after?.length) {
     if (run.plan.after.includes(run.n)) {
@@ -2345,7 +2345,7 @@ async function startWaitingInner(doneN) {
   // 사람이 쓴 계획·사람이 orch:go로 재개한 멈춘 run은 사람의 판단이라 그대로 둔다.
   const alert = openAlert(await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => []));
   const waiting = await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.wait)}&state=open&per_page=50`).catch(() => []);
-  let hold = null;   // 2.246.0 로드맵 멈춤(필요할 때 한 번만 읽음)
+  let hold = null;   // 2.246.0 로드맵 일을 저절로 해도 되나(필요할 때 한 번만 읽음)
   const startedNow = [];   // 2.191.0: 이번에 시작한 run(라벨이 목록에 늦게 보일 수 있어 따로 셈)
   for (const is of [...(waiting ?? [])].sort((a, b) => a.number - b.number)) {
     if (is.pull_request) continue;
@@ -2358,7 +2358,7 @@ async function startWaitingInner(doneN) {
       if (await dropPrewritten(w)) continue;   // 2.221.0
       if ((await pendingDeps(w.plan.after)).length) continue;
     }
-    // 2.246.0: 기다리는 사이 사용자가 이 프로젝트의 로드맵을 멈췄으면 자동 모드가 쓴 계획은 시작하지 않고 닫는다(멈췄는지 못 읽으면 그대로 두고 다음 순찰에).
+    // 2.246.0: 로드맵 일을 저절로 하지 않는 프로젝트면(기다리는 사이 바뀌었어도) 자동 모드가 쓴 계획은 시작하지 않고 닫는다(못 읽으면 그대로 두고 다음 순찰에).
     // 시작 라벨을 붙일 때만 보면, 미리 써 두고 기다리던 계획이 앞 계획이 끝나는 순간 시작한다(12-24 퀀트 #771이 #766 뒤에서 그랬음).
     if (!liveState(w.state) && selfWritten(w.issue)) {
       hold ??= { auto: await readAuto(ro()) };
