@@ -95,6 +95,8 @@ jobs:
           STEP: ${{ inputs.step }}
           IMPL: ${{ inputs.impl }}
           ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
+          ORCH_RELATED_TESTS: ${{ (env.ORCH_GATE_RELATED_TESTS || vars.ORCH_RELATED_TESTS) }}   # 2.252.0: off면 전체 테스트를 작업 안에서도 돌림(예전). 뒤 단계는 준비 단계가 남긴 값을 봄
+          ORCH_LOW_EFFORT: ${{ (env.ORCH_GATE_LOW_EFFORT || vars.ORCH_LOW_EFFORT) }}   # 2.252.0: on이면 가벼운 모델이 처음 만들 때 생각을 줄임(기본 끔)
           ORCH_RUN_CATCHUP: ${{ vars.ORCH_RUN_CATCHUP }}   # 2.82.0: off면 스텝 시작 전 main 따라잡기를 끔
           ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
           ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
@@ -252,6 +254,7 @@ jobs:
             --max-turns 150
             --settings ${{ runner.temp }}/orch-tool-time-settings.json
             ${{ steps.prep.outputs.model_args }}
+            ${{ steps.prep.outputs.effort_args }}
             --tools "Read,Write,Edit,Glob,Grep,Bash,Skill,Agent"
             --allowedTools "Edit,Write,Read,Glob,Grep,LS,Skill,Task,Agent,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(echo:*),Bash(printf:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(cd:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
             --permission-mode acceptEdits
@@ -921,3 +924,4 @@ jobs:
           ORCH_HAS_CODEX_KEY: ${{ secrets.CODEX_AUTH_KEY != '' && 'yes' || 'no' }}   # 2.214.0(#919 검수): 멈출 때 PM 진단 자리(pmSeatWait)가 열쇠 없는 Codex를 빼게 — 값 대신 있다/없다만
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
+          ORCH_ONE_PR: ${{ (env.ORCH_GATE_ONE_PR || vars.ORCH_ONE_PR) }}   # 2.252.0

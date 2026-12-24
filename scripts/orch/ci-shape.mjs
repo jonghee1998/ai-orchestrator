@@ -1,9 +1,11 @@
 // 2.169.0 CI 모양 읽기: 저장소 CI가 전체 테스트를 여러 갈래(matrix의 shard)로 나눠 돌리는지.
 // 그런 저장소는 전체 테스트가 길어서(퀀트: 한 러너에서 10분 넘음) 구현 AI가 끝내기 전에 전체를 다시 돌리면 Bash 제한(10분)에
 // 걸려 끝까지 못 가고 시간만 쓴다. 엔진은 이 신호가 있을 때 구현 지시의 테스트 규칙을 'CI에 전체를 맡김'으로 바꾼다(core.testsRule).
+// 2.252.0: PR마다 CI가 `npm test`를 도는 저장소도 같은 판단(fullTestsInCi). 허브는 만들 때마다 전체를 2.2번, 2분 23초 돌렸다(12-22~24 구현 24번).
 // 계기: 퀀트 #658 2단계(12-22 16:10, 엔진 2.167.0 도구 시간): Claude 단계 15분 30초 중 `npm test` 한 번이 10분 00초(제한에서 끊김).
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 /** 명령 글에서 따옴표로 묶인 글자 · heredoc 본문(끝까지). 명령을 읽는 곳(ci-shape·tool-time·tools)이 함께 쓴다(2.242.0). */
 export const QUOTED_RE = /'[^']*'|"(?:\\.|[^"\\])*"/g, HEREDOC_RE = /<<-?\s*['"]?\w+['"]?[\s\S]*$/;
@@ -61,6 +63,46 @@ export function shardedFullTests(dir = ".") {
   }
   return null;
 }
+
+/** 워크플로 글이 PR마다 전체 테스트(`npm test`)를 조건 없이 도는가. 경로로 거르거나(paths) 잡·단계에 if가 있으면 안 돌 수 있으니 아님. */
+export function runsFullTestsOnPr(text) {
+  const lines = yamlStructure(text).split("\n"), ind = (l) => l.length - l.trimStart().length;
+  const on = lines.findIndex((l) => /^(on|S)\s*:/.test(l)), jobs = lines.findIndex((l) => /^jobs\s*:/.test(l));
+  if (on < 0 || jobs < 0 || lines.some((l) => /^defaults\s*:/.test(l))) return false;
+  const trigger = lines.slice(on, lines.findIndex((l, i) => i > on && ind(l) === 0) >>> 0);
+  if (!trigger.some((l) => /\bpull_request\b(?!_)/.test(l)) || trigger.some((l) => /\b(?:paths(-ignore)?|types)\s*:/.test(l) && !/\b(?:workflow_run|issues|issue_comment)\b/.test(l))) return false;
+  return lines.some((l, i) => {
+    if (i < jobs || !/^\s*(?:-\s+)?run\s*:\s*npm (?:run )?(?:test|t)\s*$/.test(l)) return false;
+    let a = i; while (a > jobs && !/^\s*-\s/.test(lines[a])) a--;
+    let b = i + 1; while (b < lines.length && ind(lines[b]) > ind(lines[a])) b++;
+    let j = a; while (j > jobs && ind(lines[j]) > ind(lines[jobs + 1])) j--;
+    let e = j + 1; while (e < lines.length && ind(lines[e]) > ind(lines[j])) e++;
+    const at = ind(lines[j + 1]);
+    return !lines.slice(a, b).some((x) => /^\s*(?:-\s+)?(?:if|continue-on-error)\s*:/.test(x)) && !lines.slice(a, b).some((x) => /^\s*working-directory\s*:/.test(x)) && !lines.slice(j + 1, e).some((x) => ind(x) === at && /^\s*(?:if|needs|defaults)\s*:/.test(x));
+  });
+}
+
+/** 2.252.0: 작업 중에는 이어진 테스트만(ORCH_RELATED_TESTS, 기본 켬). off면 CI가 전체를 나눠 도는 저장소만 예전처럼. */
+export const relatedOn = (e = {}) => { const v = String(e.ORCH_RELATED_TESTS ?? "").trim().toLowerCase(); return v === "" || v === "on" || v === "true" || v === "1"; };
+/**
+ * 전체 테스트를 CI에 맡겨도 되는 저장소면 그 워크플로 파일 이름, 아니면 null. 나눠 도는 저장소(shard)이거나, 2.252.0부터는 PR마다 `npm test`를 도는 저장소도.
+ * 구현·고치기·미리 검수의 지시와 막기 훅이 모두 이것 하나로 정한다.
+ */
+export function fullTestsInCi(dir = ".", e = process.env) {
+  const shard = shardedFullTests(dir);
+  if (shard || !relatedOn(e)) return shard;
+  // 이어진 테스트 도구는 node·pytest만 돌린다. `npm test`가 다른 도구면 예전처럼 작업 중에 전체를 돌린다.
+  try { if (/\b(?:vitest|jest|mocha|ava|playwright)\b/.test(JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"))?.scripts?.test ?? "")) return null; } catch { /* 없음 */ }
+  const wf = path.join(dir, ".github", "workflows");
+  let files = [];
+  try { files = fs.readdirSync(wf).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { return null; }
+  return files.find((f) => { try { return runsFullTestsOnPr(fs.readFileSync(path.join(wf, f), "utf8")); } catch { return false; } }) ?? null;
+}
+
+/** 준비 단계가 이번 작업의 시작 커밋을 적어 두는 파일 이름(RUNNER_TEMP 안, 엔진 폴더 옆). 이어진 테스트 도구가 읽는다. */
+export const START_FILE = "orch-start-sha";
+/** 이어진 테스트 도구 명령. 이 파일과 같은 엔진 폴더의 실제 경로라 지시·막는 글을 읽은 AI가 그대로 돌릴 수 있다. */
+export const RELATED_CMD = `node "${fileURLToPath(new URL("./related-tests.mjs", import.meta.url))}"`;
 
 const ROOT_DIRS = new Set(["tests", "test", ".", "./", "tests/", "test/", "./tests", "./tests/", "./test", "./test/"]);
 /**
@@ -243,4 +285,4 @@ export function fullSuiteCommand(cmd) {
 }
 
 /** 2.192.0: 막을 때 구현 AI에게 보이는 글(훅 stderr). split(2.227.0): 저장소가 pytest를 나눠 돌리면 예도 그 모양. */
-export const FULL_SUITE_BLOCK = (shardFile, split = false) => `엔진 2.192.0: 이 저장소는 CI(${shardFile || "워크플로"})가 전체 테스트를 여러 갈래로 나눠 같은 커밋에서 돌리므로, 이 작업(구현·고치기·검수)에서는 전체 테스트를 돌리지 않습니다(저장소 안내·계획이 npm test로 확인하라고 해도 이 규칙이 우선, 전체 확인은 CI가 함). 바꾼 코드와 관련된 테스트 파일을 이름으로 돌리세요 — 예: ${pytestEx(split)}, \`node --test tests/x.test.mjs\`(\`npm test -- 파일\`은 저장소 test 스크립트 전체를 돌리므로 막힘). 타입 검사(\`npm run typecheck\`)는 그대로 돌려도 됩니다.`;
+export const FULL_SUITE_BLOCK = (shardFile, split = false) => `엔진 2.192.0: 이 저장소는 CI(${shardFile || "워크플로"})가 전체 테스트를 같은 커밋에서 돌리므로, 이 작업(구현·고치기·검수)에서는 전체 테스트를 돌리지 않습니다(저장소 안내·계획이 npm test로 확인하라고 해도 이 규칙이 우선, 전체 확인은 CI가 함). \`${RELATED_CMD}\`이 이번에 바꾼 파일과 이어진 테스트와 타입 검사를 골라 돌리고 실패만 보여 줍니다(기본). 하나만 볼 때는 파일 이름으로 — 예: ${pytestEx(split)}, \`node --test tests/x.test.mjs\`(\`npm test -- 파일\`은 저장소 test 스크립트 전체를 돌리므로 막힘). 타입 검사(\`npm run typecheck\`)는 그대로 돌려도 됩니다.`;

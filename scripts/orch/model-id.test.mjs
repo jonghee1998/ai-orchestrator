@@ -9,6 +9,14 @@ import { modelFor, POLICY } from "./models.mjs";
 import { decideGate } from "./gate.mjs";
 import { SANDBOX_REPO } from "./test-switches.mjs";
 
+test("2.252.0 [설정] 생각 줄이기는 켰을 때 가벼운 모델의 만들기에만 붙고, 검수·고치기 단계에는 안 들어간다", () => {
+  const on = { ORCH_LOW_EFFORT: "on" };
+  assert.equal(C.effortArgs({ model: C.MODEL_LIGHT, mode: "implement", env: on }), "--effort low");
+  for (const x of [{ env: {} }, { env: { ORCH_LOW_EFFORT: "off" } }, { env: { ORCH_LOW_EFFORT: "x" } }, { model: C.MODEL_HEAVY }, { model: C.MODEL_FABLE }, { mode: "fix" }]) assert.equal(C.effortArgs({ model: C.MODEL_LIGHT, mode: "implement", env: on, ...x }), "", JSON.stringify(x));
+  const wf = fs.readFileSync(new URL("../../.github/workflows/engine-claude-work.yml", import.meta.url), "utf8");
+  assert.equal(wf.split("outputs.effort_args").length, 2, "만들기 단계 한 곳에만");
+});
+
 test("2.148.0 Opus는 claude-opus-5-6, Sonnet은 별칭 그대로(5.5) — 사람 결정 없이 바꾸지 않음", () => {
   assert.equal(C.OPUS_ID, "claude-opus-5-6");
   assert.match(C.OPUS_ID, /^claude-opus-\d+-\d+$/);

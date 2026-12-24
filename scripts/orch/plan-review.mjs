@@ -18,6 +18,7 @@ import { readImpactMap } from "./tool-guide.mjs";
 import { reviseNote } from "./reconcile.mjs";
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { planBase, baseNote } from "./prewrite.mjs";
+import { auditFixOn, auditFixReady, auditFixText, rememberPlain } from "./plan-revise.mjs";
 import { selfWritten, readPhases, roadmapCheck, startPlan } from "./work-source.mjs";
 import { askedBy } from "./ask.mjs";
 
@@ -139,7 +140,7 @@ const changedText = (c) => `## 지난 감사 뒤 바뀐 곳 (엔진이 글자로
 export const reviewSchema = (own) => own ? { ...REVIEW_SCHEMA, required: [...REVIEW_SCHEMA.required, "in_roadmap"], properties: { ...REVIEW_SCHEMA.properties, in_roadmap: { type: "boolean" } } } : REVIEW_SCHEMA;
 
 /** @param roadmap 자동 모드가 쓴 계획이면 {phases, phase}(work-source), 시킨 계획이면 null */
-export function reviewPrompt({ plan, round, previous, reviewer, base = null, roadmap = null, asked = false }) {
+export function reviewPrompt({ plan, round, previous, reviewer, base = null, roadmap = null, asked = false, fix = "" }) {
   const again = auditedBefore(previous), changed = again ? changedParts(plan, previous.parts) : null;
   return [
     "너는 이 저장소의 계획 감사자다. PM(Claude)이 쓴 오케스트레이터 계획을, 구현에 들어가기 전에 감사한다. 저장소 코드는 바꾸지 않는다 (결과 파일 외에는 아무것도 쓰지 않는다).",
@@ -161,6 +162,7 @@ export function reviewPrompt({ plan, round, previous, reviewer, base = null, roa
       ? "## 결과 (반드시 작성)\n`.orch/PLAN_REVIEW.json`에 아래 형식의 JSON만 쓴다."
       : "## 결과\n최종 응답은 아래 형식의 JSON 하나만 출력한다.",
     `{"verdict":"OK"|"REVISE",${roadmap ? '"in_roadmap":true|false,' : ""}"summary":"판정 근거 2~4줄","findings":[{"step":1,"severity":"high"|"medium"|"low","body":"무엇이 왜 문제이고 어떻게 고치면 되는지"}]}`,
+    reviewer === "claude" ? fix : "",
   ].filter(Boolean).join("\n\n");
 }
 
@@ -243,8 +245,11 @@ async function prepare() {
   if (own && !phases) throw new Error(`#${n}: docs/roadmap.json을 읽지 못해 로드맵 일인지 감사할 수 없음 — 순찰이 다시 부름`);
   const roadmap = own ? { phases, phase: C.boardFields(issue.body).phase } : null;
   const asked = !!askedBy(issue);   // 2.250.0
+  // 2.252.0: 자동 모드에서 Claude가 감사하면 이어서 고치기까지 한다. Codex 감사(읽기만 함)와 자동 모드가 꺼진 저장소는 예전처럼.
+  const fixes = C.readSwitches(env).auto && auditFixOn(env);
   const prompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: d.reviewer, base, roadmap, asked });
-  const claudePrompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: "claude", base, roadmap, asked });
+  const claudePrompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: "claude", base, roadmap, asked, fix: fixes ? auditFixText({ ...d.plan, ...C.boardFields(issue.body) }, asked) : "" });
+  if (fixes) rememberPlain(C.boardFields(issue.body).plain);
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-review-prompt.md"), prompt);
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-review-schema.json"), JSON.stringify(reviewSchema(own)));
   for (const [k, v] of Object.entries({ skip: "false", round: d.round, reviewer: d.reviewer, hash: d.hash, prompt: claudePrompt })) setOutput(k, v);
@@ -272,7 +277,7 @@ async function publish() {
   const reviewer = mechanical ? "mechanical" : usedClaude ? "claude" : "codex";
   const auto = C.readSwitches(env).auto;
   // 결정적 검사(실행 불가 명령)는 감사자 판단과 상관없이 지적으로 붙이고 REVISE로 만든다.
-  let plan = null, cancelled = false, note = env.NOTE ?? "";
+  let plan = null, cancelled = false, linted = false, note = env.NOTE ?? "";
   if (review) {
     const issue = await gh.get(`/issues/${env.ISSUE}`);
     if (selfWritten(issue) && !mechanical && typeof review.inRoadmap !== "boolean") { review = null; note = "로드맵 일인지(in_roadmap) 답하지 않음"; }
@@ -284,6 +289,7 @@ async function publish() {
     const parsed = C.parsePlan(issue.body);
     plan = parsed.ok ? parsed.plan : null;
     const lint = plan ? C.lintPlan(plan, readImpactMap()) : [];
+    linted = lint.length > 0;
     if (lint.length) { review.findings = [...review.findings, ...lint]; review.verdict = "REVISE"; }
   }
   const parts = plan && planHash(plan) === env.HASH ? planParts(plan) : null;   // 2.200.0: 감사하는 사이 본문이 바뀌었으면 남기지 않음(모름)
@@ -291,7 +297,9 @@ async function publish() {
   const body = reviewComment({ round: Number(env.ROUND), hash: env.HASH, reviewer, review, runUrl: env.RUN_URL, note, auto: auto && !cancelled, cap, parts, cancelled });
   await gh.post(`/issues/${env.ISSUE}/comments`, { body });
   const nx = autoNext({ review, round: Number(env.ROUND), auto: auto && !cancelled, plan });
-  setOutput("next", nx.next);
+  // 2.252.0: 감사한 AI가 고친 것이 있으면 이 잡이 바로 넣는다(plan-revise.mjs publish). AI가 못 본 자동 검사 지적이 붙었거나 그사이 본문이 바뀌었으면 따로 고친다.
+  const here = nx.next === "revise" && usedClaude && auditFixOn(env) && !linted && !!plan && planHash(plan) === env.HASH && auditFixReady(read);
+  setOutput("next", here ? "fix" : nx.next);
   setOutput("final", nx.final ? "true" : "false");
   console.log(`[plan-review] #${env.ISSUE} round ${env.ROUND} ${reviewer} ${review?.verdict ?? "ERROR"}`);
 }

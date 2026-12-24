@@ -4,7 +4,7 @@
 //   node scripts/orch/main.mjs commit   -> claude-work.yml / work job, after Claude
 //   node scripts/orch/main.mjs publish  -> claude-work.yml / publish job (open PR / request review / block)
 
-import { shardedFullTests, splitsPytest, pytestRule } from "./ci-shape.mjs";
+import { fullTestsInCi, relatedOn, splitsPytest, pytestRule, START_FILE } from "./ci-shape.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -30,9 +30,10 @@ import { ASK_LABEL, askRefusal, nextAsk, askOn, refuseAsk } from "./ask.mjs";
 import { startPlan, selfWritten, readAuto, closeHeld, asPicked, readFound, nextUpText } from "./work-source.mjs";   // 2.245.0 저절로 시작해도 되는 일인지 한 곳
 import { nearlyDone, prewritten, baseLost } from "./prewrite.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
+import { onePrOn, onePrWhyNot, finalBodyWith, stepBodyOf, requiredContexts, screensSame, docsPassMain, baseFiltered } from "./one-pr.mjs";   // 2.252.0 마지막 스텝 PR을 그대로 최종 PR로
 import { joinOn, joinBody, joinedText } from "./join-steps.mjs";   // 2.249.0 이어지는 스텝을 한 번에
 import { previousReviews, planHash, autoNext, capAfter, MAX_ROUNDS } from "./plan-review.mjs";
-import { readTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
+import { readTestSwitches, withTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES, tellHub } from "./pm-unblock.mjs";
 import { SCREEN_OK, SCREEN_REVIEW, screenAskMark, screenGateFiles, screenFilesIn, filesCut, screenApproved, screenAskText, photoStatus, screenAskStep, readShotIndex, screenFingerprint, screenApprovalSince, refreshPhotoLine, askPhotoMark, mustLook, samePhotosVerdict, samePhotosText, samePhotosMark } from "./screen-gate.mjs";
@@ -1565,11 +1566,122 @@ async function evaluateMockup(run, pr) {
 }
 const reviewerCell = (info) => (info.reviewer === "merged" ? REVIEWER_SHORT.merged : info.provisional ? "Codex (임시) → Claude 재검수" : REVIEWER_SHORT[info.reviewer] ?? "-");   // 2.186.0: 판정 없이 합쳐진 스텝(재개·순찰 기록)은 Codex라 적지 않음
 
+/** 통과 판정이 임시인가(Codex가 만들고 Codex가 검수, 또는 판정 없이 합쳐짐). */
+const provisionalPass = (st, reviewer) => (st.impl === "codex" && reviewer === "codex") || reviewer === "merged";
+/** 이 스텝 통과를 더한 stepInfo. */
+const passInfo = (st, id, reviewer, appLimit) => ({ ...(st.stepInfo ?? {}), [id]: { reviewer, retries: st.retries ?? 0, ...(st.impl ? { impl: st.impl } : {}), ...(provisionalPass(st, reviewer) ? { provisional: true } : {}), ...(appLimit ? { appLimit: true } : {}) } });
+
+/**
+ * 2.252.0 [시간]: 마지막 스텝 PR이 통과했으면 새 최종 PR을 여는 대신 그 PR의 대상만 main으로 바꿔 바로 반영한다(one-pr.mjs에 까닭과 조건).
+ * 하나라도 다르면 false — 부른 쪽(onPass)이 예전처럼 통합 갈래에 합치고 최종 PR을 연다. 읽기 실패도 false.
+ */
+async function passAsFinal(run, pr, reviewer, { appLimit = false } = {}) {
+  const st = run.state, plan = run.plan, step = plan.steps.at(-1);
+  if (!onePrOn(env) || st.step !== step.id || !plan.steps.slice(0, -1).every((s) => st.passed?.[s.id])) return false;
+  const head = pr.head.sha, rb = C.runBranch(run.n);
+  const passed = { ...(st.passed ?? {}), [step.id]: pr.number }, stepInfo = passInfo(st, step.id, reviewer, appLimit);
+  const view = { ...run, state: { ...st, passed, stepInfo } };
+  let rep;
+  try {
+    const cheap = { on: true, lane: run.lane, mockup: isMockup(plan), triedHead: st.onePrOff === head, reviewer, provisional: Object.values(stepInfo).some((i) => i?.provisional) };
+    const early = onePrWhyNot({ ...cheap, autoMerge: true, foreign: false, runBehind: 0, covers: { ok: true }, screensSame: true, docs: true, baseFiltered: false, required: [] });
+    if (early) return no(early);
+    const [runCommits, inRun, map, checks, rules] = await Promise.all([
+      compareCommits(rb), gh().get(`/compare/${encodeURIComponent(rb)}...${head}`), mainImpactMap(),
+      ro().all(`/commits/${head}/check-runs`), gh().get("/rules/branches/main").catch(() => null),
+    ]);
+    rep = await finalReportFor(view, head);
+    const files = C.changedPaths(rep.cmp.files), last = C.changedPaths(inRun?.files), single = plan.steps.length === 1;
+    const mine = (list) => list.filter((c) => !SELF_CHECKS.includes(String(c.name ?? "").replace(/^.* \/ /, "")));
+    const own = mine(checks);
+    const ran = (list) => mine(list).filter((c) => c.conclusion === "success").map((c) => c.name);   // 건너뛴(skipped) 검사는 돈 것이 아니다
+    const notes = await Promise.all(own.filter((c) => (c.output?.annotations_count ?? 0) > 0).map((c) => ro().all(`/check-runs/${c.id}/annotations`)));
+    const earlier = await Promise.all(Object.entries(passed).filter(([id]) => Number(id) !== step.id).map(async ([, n]) => {
+      const p = await gh().get(`/pulls/${n}`);
+      return ran(await ro().all(`/commits/${p.head.sha}/check-runs`));
+    }));
+    const tests = single ? { full: true } : lastStepTests(map, last);
+    const why = onePrWhyNot({
+      ...cheap, autoMerge: rep.autoMerge, screenGate: rep.screenGate,
+      foreign: C.foreignCommits(runCommits, { stepShas: await stepMergeShas(view, runCommits) }).length > 0,
+      runBehind: inRun?.behind_by ?? null,
+      covers: C.stepCiCovers({ stepCount: plan.steps.length, sameCode: true, covered: true, behindBy: rep.cmp.behind_by ?? null, stepChecks: own, finalChecks: own }),
+      screensSame: !own.some((c) => C.BASE_SCOPED_CHECK.test(c.name)) || screensSame({ single, files, last, impact: map, screensText: await mainScreensText() }),
+      docs: docsPassMain(notes.flat()), baseFiltered: baseFiltered(await mainWorkflows()), earlier: [...new Set(earlier.flat())],
+      light: tests.full ? null : tests.why, required: requiredContexts(rules), checks: ran(checks),
+      bodySize: finalBodyWith(rep.text, pr.body).length,
+    });
+    if (why) return no(why);
+  } catch (e) { return no(`확인하지 못함: ${e.message}`); }
+  // 상태를 먼저 남긴다 — 대상 바꾸기 앞뒤에서 끊겨도 순찰(R10)이 evaluateFinal로 이어 간다.
+  await save(run, { status: "finalizing", pr: null, finalPr: pr.number, passed, stepInfo, risk: rep.risk.level, screenGate: null, reviewedHead: head, onePr: head, onePrOff: null },
+    `🎉 전체 ${plan.steps.length}개 스텝 통과 (마지막 Step ${step.id} #${pr.number}, ${REVIEWER_TEXT[reviewer]}${appLimit ? ` · ${C.CODEX_APP_LIMIT_NOTE}` : ""} + CI 통과). main이 그대로라 새 최종 PR을 열지 않고 PR #${pr.number}을 그대로 main에 반영합니다 (같은 CI를 두 번 기다리지 않음).`);
+  await evaluateFinal(await gh().get(`/pulls/${pr.number}`), run.n);
+  return true;
+
+  function no(why) { log(`PR #${pr.number}: not reusing it as the final PR (${why})`); return false; }
+}
+
+/** 2.252.0: 최종 PR로 쓰기로 한 스텝 PR의 대상을 main으로(본문은 완공 보고서 + 접어 둔 스텝 본문). 이미 바꿨으면 그대로. */
+async function aimAtMain(run, pr) {
+  if (pr.base?.ref === "main" && C.parseFinalMarker(pr.body) === run.n) return pr;
+  const { text } = await finalReportFor(run, pr.head.sha);
+  await gh().patch(`/pulls/${pr.number}`, { base: "main", title: `[orch] ${run.plan.goal}`, body: finalBodyWith(text, stepBodyOf(pr.body)) });
+  return retargeted(pr.number);
+}
+
+/** 대상 갈래를 바꾼 뒤 GitHub이 합쳐지는지 다시 계산하는 몇 초를 기다려 읽은 PR. */
+async function retargeted(number) {
+  let fresh = await gh().get(`/pulls/${number}`);
+  for (let i = 0; i < 4 && fresh.mergeable === null; i++) {
+    await new Promise((r) => setTimeout(r, Number(env.ORCH_READ_WAIT_MS ?? 3000)));
+    fresh = await gh().get(`/pulls/${number}`);
+  }
+  return fresh;
+}
+
+/** main의 워크플로 글 모두. 폴더가 없으면 빈 목록, 못 읽으면 던진다. */
+async function mainWorkflows() {
+  const list = await gh().get("/contents/.github/workflows?ref=main", { allow404: true });
+  const files = (Array.isArray(list) ? list : []).filter((f) => /\.ya?ml$/.test(f.name));
+  return Promise.all(files.map(async (f) => Buffer.from((await gh().get(`/contents/${f.path}?ref=main`)).content ?? "", "base64").toString("utf8")));
+}
+
+/**
+ * 2.252.0: 합쳐진 최종 PR이 정말 main에 들어갔나. 스텝 PR을 그대로 쓰는 동안 대상이 통합 갈래로 돌아간 사이 다른 실행이나 사람이 합쳤으면
+ * 완료로 닫지 않고, 스텝이 합쳐진 것으로 적은 뒤 최종 PR을 따로 연다. 이미 다른 실행이 이어 갔으면 그대로 둔다.
+ */
+async function landedOnMain(run, number) {
+  if (!run.state?.onePr && !run.state?.onePrOff) return true;
+  const pr = await gh().get(`/pulls/${number}`);
+  if (pr.base?.ref === "main") return true;
+  log(`PR #${number}: merged into ${pr.base?.ref}, not main -> opening a separate final PR`);
+  const live = await loadRun(run.n), step = run.plan.steps.at(-1);
+  if (live?.state?.finalPr !== number || live.state.status !== "finalizing") return false;
+  const info = live.state.stepInfo?.[step.id] ?? {}, { [step.id]: _, ...passed } = live.state.passed ?? {};
+  await save(live, { status: "reviewing", step: step.id, pr: number, finalPr: null, passed, reviewedHead: null, onePr: null, onePrOff: pr.head.sha });
+  await onPass(await loadRun(run.n), pr, info.reviewer ?? "merged", { appLimit: !!info.appLimit });
+  return false;
+}
+
+/** 2.252.0: main에 바로 못 넣으면 이 PR을 스텝 PR로 되돌리고 예전 길(통합 갈래에 합침 → 새 최종 PR)로 간다. 이 커밋으로는 다시 해 보지 않는다. */
+async function backToStep(run, pr, why) {
+  const step = run.plan.steps.at(-1);
+  log(`PR #${pr.number}: back to a step PR (${why})`);
+  await gh().patch(`/pulls/${pr.number}`, { base: C.runBranch(run.n), title: C.stepPrTitle(run.n, step), body: stepBodyOf(pr.body) });
+  const { [step.id]: _, ...passed } = run.state.passed ?? {};
+  await save(run, { status: "reviewing", step: step.id, pr: pr.number, finalPr: null, passed, reviewedHead: null, onePr: null, onePrOff: pr.head.sha },
+    `↩️ PR #${pr.number}을 main에 바로 반영하지 못해(${why}) 통합 갈래에 합치고 최종 PR을 따로 엽니다.`);
+  await retargeted(pr.number);
+  return evaluatePR(pr.number);   // 이 커밋의 검수·CI 판정을 다시 읽는다(그사이 커밋이 들어왔으면 검수부터)
+}
+
 async function onPass(run, pr, reviewer = "codex", { appLimit = false } = {}) {
   await clearReviewHold(run);
   const reviewNote = `${REVIEWER_TEXT[reviewer]}${appLimit ? ` · ${C.CODEX_APP_LIMIT_NOTE}` : ""}`;
   const st = run.state;
   const step = run.plan.steps.find((s) => s.id === st.step);
+  if (!pr.merged_at && (await passAsFinal(run, pr, reviewer, { appLimit }))) return;   // 2.252.0
   if (pr.merged_at) log(`PR #${pr.number} was already merged; recording the pass`);
   else try {
     await gh().put(`/pulls/${pr.number}/merge`, {
@@ -1581,7 +1693,7 @@ async function onPass(run, pr, reviewer = "codex", { appLimit = false } = {}) {
     let again = await gh().get(`/pulls/${pr.number}`);
     // 2.144.5: 동시에 진행한 다른 스텝이 막 통합 브랜치에 들어오면 GitHub이 405("Base branch was modified")를 준다.
     // 파일이 안 겹치면 잠깐 뒤 같은 커밋으로 다시 합치면 들어간다 — 전에는 곧바로 처음부터 다시 구현해 3분 20초를 날렸다(카나리 미리 시험 #906).
-    if (run.lane != null && e.status === 405 && !again.merged_at && again.mergeable !== false && !/already in progress/i.test(String(e.message ?? ""))) {
+    if ((run.lane != null || st.onePrOff) && e.status === 405 && !again.merged_at && again.mergeable !== false && !/already in progress/i.test(String(e.message ?? ""))) {
       for (let i = 0; i < LANE_MERGE_RETRIES && !again.merged_at && again.mergeable !== false; i++) {
         await new Promise((r) => setTimeout(r, Number(env.ORCH_READ_WAIT_MS ?? 3000)));
         try {
@@ -1608,11 +1720,11 @@ async function onPass(run, pr, reviewer = "codex", { appLimit = false } = {}) {
   // Codex built it and Codex reviewed it (Claude was limited): pass provisionally; Claude re-checks before main.
   // 2.185.0 검수 #877: 재개 때 이미 합쳐진 PR(reviewer merged)은 검수·CI 판정을 확인하지 않은 통과라 언제나 임시 통과 —
   // 최종 PR에서 Claude가 다시 검수한다(Codex 구현·검수 스텝의 임시 표시를 지우거나, 사람이 손으로 합친 PR이 검수 없이 들어가지 않게).
-  const provisional = (st.impl === "codex" && reviewer === "codex") || reviewer === "merged";
+  const provisional = provisionalPass(st, reviewer);
   const passNote = reviewer === "merged"
     ? `${reviewNote}, 검수·CI 판정을 확인하지 않아 최종 반영 전 Claude 재검수`
     : `${reviewNote} + CI 통과${provisional ? ", Codex 구현·검수라 최종 반영 전 Claude 재검수" : ""}`;
-  const stepInfo = { ...(st.stepInfo ?? {}), [step.id]: { reviewer, retries: st.retries ?? 0, ...(st.impl ? { impl: st.impl } : {}), ...(provisional ? { provisional: true } : {}), ...(appLimit ? { appLimit: true } : {}) } };
+  const stepInfo = passInfo(st, step.id, reviewer, appLimit);
   const total = run.plan.steps.length;
 
   if (run.lane != null) {
@@ -1641,10 +1753,10 @@ async function readPackageJson(ref) {
   }
 }
 
-async function openFinal(run) {
+/** 최종 PR에 넣을 것: 바뀐 파일·위험·화면 확인·스텝 표. branch = main과 견줄 갈래(통합 갈래, 또는 2.252.0부터 최종 PR이 될 스텝 PR의 커밋). */
+async function finalReportFor(run, branch) {
   const st = run.state;
   const plan = run.plan;
-  const branch = C.runBranch(run.n);
   const cmp = await gh().get(`/compare/main...${encodeURIComponent(branch)}`);
   const files = cmp.files ?? [];
   const deps = files.some((f) => f.filename === "package.json")
@@ -1661,7 +1773,7 @@ async function openFinal(run) {
   for (const s of plan.steps) {
     const prNum = st.passed?.[s.id];
     const prObj = prNum ? await gh().get(`/pulls/${prNum}`, { allow404: true }) : null;
-    let { summary, unmet } = C.extractSummary(prObj?.body);
+    let { summary, unmet } = C.extractSummary(stepBodyOf(prObj?.body));
     if (!summary && prNum) {
       const prFiles = await gh().get(`/pulls/${prNum}/files?per_page=100`, { allow404: true });
       summary = C.filesSummary(prFiles);
@@ -1669,14 +1781,22 @@ async function openFinal(run) {
     const info = st.stepInfo?.[s.id] ?? {};
     // 2.100.1: 다시 계산하지 않고 실제 기록(스텝 PR 본문·수정 댓글)에서 읽는다 — 스위치·Codex 대체가 반영된 값.
     const prComments = prNum ? await gh().all(`/issues/${prNum}/comments`).catch(() => []) : [];
-    const usedModel = C.usedModelOf(prObj?.body, prComments) || C.pickModel(plan, s.id, info.retries ?? 0).model;
-    steps.push({ id: s.id, title: s.title, pr: prNum, summary, unmet, model: usedModel, ecc: C.eccCell(prObj?.body), reviewer: reviewerCell(info), retries: info.retries ?? 0 });
+    const usedModel = C.usedModelOf(stepBodyOf(prObj?.body), prComments) || C.pickModel(plan, s.id, info.retries ?? 0).model;
+    steps.push({ id: s.id, title: s.title, pr: prNum, summary, unmet, model: usedModel, ecc: C.eccCell(stepBodyOf(prObj?.body)), reviewer: reviewerCell(info), retries: info.retries ?? 0 });
   }
+  return { cmp, risk, screenGate, auto, autoMerge, text: C.finalReport({ n: run.n, plan, steps, risk, autoMerge, auto }) };
+}
+
+async function openFinal(run) {
+  const st = run.state;
+  const plan = run.plan;
+  const branch = C.runBranch(run.n);
+  const { cmp, risk, screenGate, auto, autoMerge, text } = await finalReportFor(run, branch);
 
   // 2.162.0: 마지막 스텝 PR 검사가 같은 코드로 전체 테스트를 통과했으면 본문에 표식 — 최종 PR 검사가 전체 테스트를 다시 돌리지 않는다(ci-reuse.mjs).
   const reuse = await finalCiReuse(run, cmp).catch((e) => (log(`run #${run.n}: final CI reuse check failed: ${e.message}`), null));
   if (reuse) log(`run #${run.n}: final CI reuse ${reuse.marker ? "on" : "off"} — ${reuse.why}`);
-  const finalBody = [C.finalReport({ n: run.n, plan, steps, risk, autoMerge, auto }), reuse?.marker ?? ""].filter(Boolean).join("\n\n");
+  const finalBody = [text, reuse?.marker ?? ""].filter(Boolean).join("\n\n");
   // 2.187.0 [버그] 이 run 갈래의 최종 PR이 이미 열려 있으면 다시 만들지 않고 본문만 새로 쓴다. 마지막 스텝 통과 저장이 경합으로 버려진 뒤
   // (2.184.0 HaltedRace — PR은 이미 열림) 재개가 openFinal을 다시 부르면, GitHub은 같은 갈래 PR 만들기를 422로 거절해 run이 멈춘 채로
   // 남았다(재개할 때마다 같은 실패). 2.186.0 검수 전 자체 점검에서 찾음.
@@ -1861,6 +1981,11 @@ async function evaluateFinal(pr, n, opts = {}) {
   const st = run?.state;
   if (st?.status === "rechecking" && st.finalPr === pr.number) return evaluateRecheck(run, pr, opts);
   if (!st || st.status !== "finalizing" || st.finalPr !== pr.number) return;
+  const onePr = !!st.onePr && st.onePr === pr.head.sha;   // 2.252.0: 스텝 PR을 그대로 쓰는 최종 PR(그 뒤 커밋이 없음)
+  if (st.onePr && pr.state === "open") {
+    try { pr = await aimAtMain(run, pr); } catch (e) { return backToStep(run, pr, `대상 갈래를 바꾸지 못함: ${C.oneLine(e.message, 120)}`); }
+    if (onePr && pr.mergeable === false) return backToStep(run, pr, "그사이 main과 겹침");
+  }
   if (await handleFinalConflict(run, pr)) return;
   const finalChecks = await ro().all(`/commits/${pr.head.sha}/check-runs`);
   const ci = C.ciVerdict(finalChecks, SELF_CHECKS);
@@ -1921,7 +2046,8 @@ async function evaluateFinal(pr, n, opts = {}) {
   // 한 번은 run 브랜치에서 고치고(재검수 경로: 수정 → Claude 재검수 → 통과 뒤 여기로), 그 뒤에도 남으면 'final' 중단.
   // 전에는 Quant #460이 화면 숫자가 틀렸다는 실제 지적(P2)을 둔 채 CI 통과만으로 합쳐졌다.
   const finalComments = await gh().all(`/issues/${pr.number}/comments`);
-  const finding = finalReviewFinding(finalComments, pr.head.sha);
+  // 2.252.0: 스텝 PR을 그대로 쓰면 이 커밋의 판정은 스텝 통과 때 이미 본 것이다(같은 댓글을 다시 세지 않음).
+  const finding = onePr ? null : finalReviewFinding(finalComments, pr.head.sha);
   if (finding) {
     if ((st.finalReviewFixes ?? 0) >= 1) {
       return block(run, `최종 PR에 검수 지적이 남아 자동 반영하지 않았습니다 (${finding.who}, 자동 수정 1번 뒤). 지적을 보고 고친 뒤 orch:go를 다시 붙이거나 직접 반영해 주세요.`, finding.url ?? pr.html_url, "final");
@@ -1936,7 +2062,7 @@ async function evaluateFinal(pr, n, opts = {}) {
   // 앱이 이미 남긴 지적(finalReviewFinding)은 위에서 그대로 본다.
   const app = await finalAppRunning(pr, finalComments, st);
   if (app.wait) {
-    const covered = await finalStepCovered(run, pr.head.sha).catch((e) => (log(`final PR #${pr.number}: step coverage check failed: ${e.message}`), false));
+    const covered = onePr || await finalStepCovered(run, pr.head.sha).catch((e) => (log(`final PR #${pr.number}: step coverage check failed: ${e.message}`), false));
     if (!covered) {
       log(`final PR #${pr.number}: CI passed but the Codex app review is running (${app.why}, since ${app.since}) -> waiting up to ${R.TIMERS.codexAppWaitMin} min`);
       return;
@@ -1979,6 +2105,7 @@ async function evaluateFinal(pr, n, opts = {}) {
       // 2.176.0 [버그]: 저장소 규칙의 필수 검사가 아직 안 끝났다는 거절(core.requiredChecksPending)은 멈추지 않고 기다린다.
       // 그 검사가 끝나면 CI 이벤트가, 놓치면 순찰 R10이 다시 합친다. 12-23 ai-teaching #317: 보이는 검사가 다 통과한 9초 뒤 합치려다
       // '필수 검사 4개 중 1개 아직(expected)'으로 405 → 중단. 몇 분 뒤 PR은 깨끗했는데 사람이 orch:go를 붙일 때까지 멈춰 있었다.
+      if (onePr && !again.merged) return backToStep(run, again, `GitHub 응답 ${e.status}`);   // 2.252.0
       if (C.requiredChecksPending(e)) { log(`final PR #${pr.number}: required checks not finished yet (${e.status}) — not blocking, next CI event re-checks`); return; }
       return block(run, `최종 PR 자동 반영 실패 (${e.status}): ${C.oneLine(e.message, 200)}`, pr.html_url, "final");
     }
@@ -1990,6 +2117,7 @@ async function evaluateFinal(pr, n, opts = {}) {
       await new Promise((r) => setTimeout(r, Number(env.ORCH_READ_WAIT_MS ?? 5000)));
     }
   }
+  if (!(await landedOnMain(run, pr.number))) return;
   const ciWord = reused ? "같은 코드의 스텝 CI 통과" : "CI 통과";
   const how = st.risk && st.risk !== "low" ? `자동 모드, ${ciWord}` : `위험 낮음, ${ciWord}`;
   await finishRun(run, `🏁 최종 PR #${pr.number}을 main에 자동 반영했습니다 (${how}). 완료!`);
@@ -2034,6 +2162,18 @@ async function stepMergeShas(run, commits) {
   return out;
 }
 
+/** 마지막 스텝 PR(files = 그 PR이 바꾼 파일)이 전체 테스트를 돌았나 → { full, why }. 최종 PR 두 길(stepCiReuse·passAsFinal)이 같이 쓴다. */
+function lastStepTests(map, files) {
+  // 마지막 스텝 PR이 데이터 테스트를 건너뛰었으면(가벼운 검사), main 대상 최종 PR은 앞 스텝 파일까지 보고 전체를 돌 수 있다 → 기다림.
+  // 2.127.0: '데이터만 기준' 모드면 화면 경로 밖 코드도 가볍게 돌았을 수 있다(여기선 데이터 테스트가 불러 쓰는 목록을 못 만듦 → 모름).
+  // 모르면 가볍게 돌았다고 보고 최종 PR 전체 검사를 기다린다(안전한 쪽).
+  return !map?.lightTestPaths?.length ? { full: true }
+    // 2.130.0: 안 적은 저장소(자동)도 데이터만 기준으로 돌았을 수 있음. 단 데이터 테스트 위치(heavyTestPaths)가 없으면 자동은 늘 화면 경로 기준(목록을 못 만듦)이라 예전처럼 본다 — 기다림을 늘리지 않게.
+    : (map.lightMode === "data-only" || (map.lightMode !== "allow" && map.heavyTestPaths?.length)) && files.length && !testsDecide({ changed: files, lightPaths: [...map.lightTestPaths, "**"], dataPaths: map.dataPaths ?? [], heavyGlobs: map.heavyTestPaths ?? [], event: "pull_request" }).full
+      ? { full: false, why: "데이터만 기준(또는 자동) 모드에서 데이터를 안 건드림(가볍게 돌았을 수 있음)" }
+      : testsDecide({ changed: files, lightPaths: map.lightTestPaths, dataPaths: map.dataPaths ?? [], event: "pull_request" });
+}
+
 /**
  * 2.115.0: 최종 PR CI 대신 스텝 PR CI를 써도 되는가(core.stepCiCovers). 최종 PR을 막 연 때는 검사가 아직 안 걸렸을 수 있어
  * waitChecks면 잠깐(ORCH_READ_WAIT_MS × 4) 걸리기를 기다린다.
@@ -2059,16 +2199,7 @@ async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
     const pc = parent ? await gh().get(`/compare/${parent}...${encodeURIComponent(p.head.sha)}`, { allow404: true }) : null;
     const same = C.lastStepSameCode({ finalHead: pr.head.sha, finalCommit, stepPr: p, stepCommit, behindParent: pc?.behind_by ?? null });
     if (!same.ok) return same;
-    // 마지막 스텝 PR이 데이터 테스트를 건너뛰었으면(가벼운 검사), main 대상 최종 PR은 앞 스텝 파일까지 보고 전체를 돌 수 있다 → 기다림.
-    const map = await readMainImpactMap();
-    // 2.127.0: '데이터만 기준' 모드면 화면 경로 밖 코드도 가볍게 돌았을 수 있다(여기선 데이터 테스트가 불러 쓰는 목록을 못 만듦 → 모름).
-    // 모르면 가볍게 돌았다고 보고 최종 PR 전체 검사를 기다린다(안전한 쪽).
-    const files = C.changedPaths(pc?.files);
-    const light = !map?.lightTestPaths?.length ? { full: true }
-      // 2.130.0: 안 적은 저장소(자동)도 데이터만 기준으로 돌았을 수 있음. 단 데이터 테스트 위치(heavyTestPaths)가 없으면 자동은 늘 화면 경로 기준(목록을 못 만듦)이라 예전처럼 본다 — 기다림을 늘리지 않게.
-      : (map.lightMode === "data-only" || (map.lightMode !== "allow" && map.heavyTestPaths?.length)) && files.length && !testsDecide({ changed: files, lightPaths: [...map.lightTestPaths, "**"], dataPaths: map.dataPaths ?? [], heavyGlobs: map.heavyTestPaths ?? [], event: "pull_request" }).full
-        ? { full: false, why: "데이터만 기준(또는 자동) 모드에서 데이터를 안 건드림(가볍게 돌았을 수 있음)" }
-        : testsDecide({ changed: files, lightPaths: map.lightTestPaths, dataPaths: map.dataPaths ?? [], event: "pull_request" });
+    const light = lastStepTests(await readMainImpactMap(), C.changedPaths(pc?.files));
     if (!light.full) return { ok: false, why: `마지막 스텝 PR은 가벼운 검사만 돎(${light.why}) — 최종 PR 전체 검사를 기다림` };
     sameCode = true;
   }
@@ -3063,6 +3194,7 @@ async function patrolAct(run, a, facts) {
     case "finalConflict":
       return !!(await handleFinalConflict(run, facts.finalPr.pr));
     case "finish":
+      if (!(await landedOnMain(run, st.finalPr))) return true;
       await finishRun(run, `🏁 최종 PR #${st.finalPr}이 반영되어 완료 처리했습니다.`);
       return true;
     case "pmUnblock":
@@ -3178,6 +3310,12 @@ async function loadRunExpecting(n, ok, client, tries = Number(env.ORCH_READ_RETR
   return run;
 }
 
+/** 이번 작업의 시작 커밋: 뒤 단계의 출력과, 이어진 테스트 도구(related-tests.mjs)가 읽는 파일. */
+function markStart(sha) {
+  setOutput("start_sha", sha);
+  try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", START_FILE), sha); } catch (e) { log(`시작 커밋을 못 적음(이어진 테스트는 main과 비교): ${e.message}`); }
+}
+
 async function prepare() {
   const n = Number(env.ISSUE), mode = env.MODE, step = Number(env.STEP);
   // 2.100.9: 계획 형식이 깨진 것은 기다려도 안 고쳐진다 — 상태만 맞으면 바로 멈춤 이유를 넘긴다(전에는 15초 기다린 뒤 조용히 건너뜀).
@@ -3224,7 +3362,7 @@ async function prepare() {
     branch = pr.head.ref;
     git("fetch", "origin", branch, "main");
     git("checkout", "-B", branch, `origin/${branch}`);
-    setOutput("start_sha", git("rev-parse", "HEAD"));
+    markStart(git("rev-parse", "HEAD"));
     try { git("merge", "--no-ff", "--no-commit", "origin/main"); } catch { /* conflicts are expected */ }
     let conflicted = git("diff", "--name-only", "--diff-filter=U").split("\n").filter(Boolean);
     for (const f of conflicted.filter((x) => C.AUTO_RESOLVE_FILES.includes(x))) {
@@ -3242,7 +3380,7 @@ async function prepare() {
     branch = pr.head.ref;
     git("fetch", "origin", branch, "main");
     git("checkout", "-B", branch, `origin/${branch}`);
-    setOutput("start_sha", git("rev-parse", "HEAD"));
+    markStart(git("rev-parse", "HEAD"));
     try {
       git("merge", "--no-ff", "--no-commit", "origin/main");
       fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "merge-main"), "");
@@ -3279,7 +3417,7 @@ async function prepare() {
 
   setOutput("skip", "false");
   setOutput("branch", branch);
-  if (!st.mergeMain && !st.ciFix) setOutput("start_sha", git("rev-parse", "HEAD"));
+  if (!st.mergeMain && !st.ciFix) markStart(git("rev-parse", "HEAD"));
   // 2.129.0 미리 검수: 어려운 스텝(동시 실행·대기 뒤 모양)이면 PR 열기 전에 다른 Claude 세션이 검수한다(prereview.mjs gate가 모양을 보고 정함).
   // 정식 검수와 같은 지시를 쓰려고 여기서 만들어 둔다. 변경 범위 기준은 이 작업의 시작 커밋.
   // 2.143.0 화면 시안: 미리 검수(검수 지시 파일이 없으면 건너뜀)·경우 표 검사를 하지 않는다는 표시. 금지 문구·검증 명령 검사는 그대로.
@@ -3308,8 +3446,11 @@ async function prepare() {
     catch (e) { log(`시험 스위치 handoff: 적용 못 함(전 양식 그대로): ${e.message}`); }
   }
   // 2.169.0: CI가 전체 테스트를 여러 갈래로 나눠 돌리는 저장소는 구현 AI가 끝내기 전에 전체를 다시 돌리지 않게(ci-shape·core.testsRule).
-  const shardFile = shardedFullTests(".");
-  if (shardFile) { prompt = C.testsRule(prompt, { fullInCi: true }); log(`CI가 전체 테스트를 나눠 돌림(${shardFile}) — 구현 지시: 끝내기 전 전체 테스트는 CI에 맡김`); }
+  // 2.252.0: PR마다 CI가 전체를 도는 저장소도 같다(fullTestsInCi). 스위치 값은 뒤 단계(막기 훅·경우 표)도 같은 것을 보게 남긴다.
+  const related = withTestSwitches(env).ORCH_RELATED_TESTS ?? "";
+  if (env.GITHUB_ENV) fs.appendFileSync(env.GITHUB_ENV, `ORCH_RELATED_TESTS=${relatedOn({ ORCH_RELATED_TESTS: related }) ? "on" : "off"}\n`);
+  const ciFile = fullTestsInCi(".", { ORCH_RELATED_TESTS: related });
+  if (ciFile) { prompt = C.testsRule(prompt, { fullInCi: true }); log(`전체 테스트는 CI가 돌림(${ciFile}) — 구현 지시: 작업 중에는 이어진 테스트만`); }
   prompt = pytestRule(prompt, splitsPytest("."), C.PYTEST_TEXTS);   // 2.227.0
   const impl = env.IMPL === "codex" ? "codex" : "claude";
   setOutput("impl", impl);
@@ -3350,6 +3491,7 @@ async function prepare() {
   const modelArgs = C.modelIdArgs(swapModelArgs(pick.model === C.MODEL_FABLE ? `--model ${pick.model} --fallback-model ${C.MODEL_HEAVY}` : `--model ${pick.model}`, env));
   const shown = C.modelId(swapped);
   setOutput("model_args", modelArgs);
+  setOutput("effort_args", C.effortArgs({ model: pick.model, mode, env: withTestSwitches(env) }));   // 2.252.0: 만들기 단계 하나에만 붙는다
   setOutput("model", `${shown} (${pick.why})`);
   setOutput("prompt", prompt);
 }
@@ -3571,7 +3713,7 @@ async function openStepPR(run, branch, summary, note = "", tools = env.TOOLS ?? 
   const step = run.state.step;
   const step0 = run.plan.steps.find((s) => s.id === step);
   const pr = await gh().post("/pulls", {
-    title: `[run #${run.n}] Step ${step}: ${step0.title}`,
+    title: C.stepPrTitle(run.n, step0),
     head: branch,
     base: C.runBranch(run.n),
     body: C.prBody(run.n, run.plan, step, summary, tools, env.MODEL ?? ""),

@@ -1,0 +1,107 @@
+import "./test-env.mjs";
+// 2.252.0 이어진 테스트만: 고르는 순서·상한, 실패만 보이는 출력, 저장소마다 쓰는 깃발, CI에 전체를 맡겨도 되는지 판단.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { pickTests, nodeFlags, clip, failuresOnly, main, MAX_FILES, MAX_BYTES } from "./related-tests.mjs";
+import { runsFullTestsOnPr, fullTestsInCi, relatedOn, RELATED_CMD } from "./ci-shape.mjs";
+import * as C from "./core.mjs";
+import { summarizeTools } from "./tools.mjs";
+
+test("2.252.0 [순서·경계] 고르기: 바꾼 테스트 → 이름이 같은 테스트 → 읽는 테스트, 상한과 큰 파일은 CI에 맡기고 바꾼 테스트는 언제나 돈다", () => {
+  const text = { "src/price.mjs": "", "test/price.test.mjs": "x", "test/a.test.mjs": "../src/price.mjs", "test/both.test.mjs": "../src/price.mjs ../src/other-file.mjs", "src/other-file.mjs": "", "test/new.test.mjs": "y", "test/flow.test.mjs": "../src/price.mjs", "test/none.test.mjs": "z", "tests/test_price.py": "" };
+  const files = Object.keys(text), size = (f) => (f === "test/flow.test.mjs" ? MAX_BYTES + 1 : text[f].length);
+  const changed = ["src/price.mjs", "src/other-file.mjs", "test/new.test.mjs"];
+  const r = pickTests(changed, files, (f) => text[f], size);
+  assert.deepEqual(r.run, ["test/new.test.mjs", "tests/test_price.py", "test/price.test.mjs", "test/both.test.mjs", "test/a.test.mjs"]);
+  assert.deepEqual(r.left, ["test/flow.test.mjs"], "큰 흐름 시험은 CI");
+  assert.deepEqual(pickTests(["test/flow.test.mjs"], files, (f) => text[f], size).run, ["test/flow.test.mjs"], "바꾼 것이면 커도 돈다");
+  const many = Object.fromEntries([["src/core-x.mjs", ""], ...Array.from({ length: 40 }, (_, i) => [`test/t${i}.test.mjs`, "core-x.mjs"])]);
+  const m = pickTests(["src/core-x.mjs"], Object.keys(many), (f) => many[f]);
+  assert.equal(m.run.length, MAX_FILES); assert.equal(m.left.length, 40 - MAX_FILES);
+  const own = Object.keys(many).filter((f) => f.startsWith("test/"));
+  assert.equal(pickTests(own, Object.keys(many), (f) => many[f]).run.length, 40, "바꾼 테스트는 상한 없이");
+});
+
+test("2.252.0 [없음·빈 값] 바뀐 것이 없거나 이어진 테스트가 없으면 빈 목록, 못 읽는 파일이 있어도 멈추지 않는다", () => {
+  assert.deepEqual(pickTests([], ["a.test.mjs"], () => ""), { run: [], left: [] });
+  assert.deepEqual(pickTests(["docs/x.md"], ["docs/x.md", "a.test.mjs"], () => { throw new Error("x"); }), { run: [], left: [] });
+});
+
+test("2.252.0 [경로] 파이썬 테스트 폴더의 도우미만 바꾸면 도우미는 돌리지 않고 그것을 쓰는 테스트를 고른다", () => {
+  const text = { "tests/helpers.py": "x=1", "tests/conftest.py": "", "tests/test_a.py": "from tests.helpers import x\n", "tests/test_b.py": "import os\n", "tests/__init__.py": "" };
+  const files = Object.keys(text), read = (f) => text[f];
+  assert.deepEqual(pickTests(["tests/helpers.py"], files, read).run, ["tests/test_a.py"]);
+  assert.deepEqual(pickTests(["tests/helpers.py", "tests/test_b.py"], files, read).run, ["tests/test_b.py", "tests/test_a.py"]);
+  assert.ok(!pickTests(["tests/conftest.py", "tests/__init__.py"], files, read).run.some((f) => /conftest|__init__/.test(f)));
+});
+
+test("2.252.0 [경로] nodeFlags: 저장소 test 명령의 타입 벗기기·준비 파일 깃발을 그대로, 없으면 빈 목록", () => {
+  assert.deepEqual(nodeFlags({ test: "npm run test:node && python3 -m pytest", "test:node": "node --experimental-strip-types --test tests/*.test.mjs" }), ["--experimental-strip-types"]);
+  assert.deepEqual(nodeFlags({ test: 'tsc && node --test --test-timeout=120000 --import ./a.mjs $(find . -name "*.test.js")' }), ["--test-timeout=120000", "--import", "./a.mjs"]);
+  for (const s of [undefined, {}, { test: "vitest" }]) assert.deepEqual(nodeFlags(s), []);
+});
+
+test("2.252.0 [잘림] 출력: 실패만 남기고 점 줄·node 안쪽 자취를 빼며, 길면 앞과 끝을 남긴다", () => {
+  const out = failuresOnly("..X.\n\nFailed tests:\n\n✖ bad\n  AssertionError\n      at x (file:///a.mjs:1:2)\n      at Test.run (node:internal/test:1:1)\n");
+  assert.match(out, /✖ bad[\s\S]*a\.mjs:1:2/); assert.ok(!/node:internal|\.\.X/.test(out));
+  const c = clip(`앞${"가".repeat(9000)}끝`, 1000);
+  assert.ok(c.length < 1100 && c.startsWith("앞") && c.endsWith("끝") && /가운데 \d+자 줄임/.test(c));
+  assert.equal(clip("짧음"), "짧음");
+});
+
+test("2.252.0 [실패·되풀이] 실제로 돌리기: 이어진 것만 돌고 실패가 있으면 1·실패 글만, 고치면 0, 시작 커밋이 없으면 main과 비교", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "related-"));
+  try {
+    const git = (...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: dir, stdio: "pipe" });
+    const put = (f, s) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), s); };
+    put("package.json", JSON.stringify({ type: "module", scripts: { test: "node --test" } }));
+    put("src/adder.mjs", "export const add = (a, b) => a + b;\n");
+    put("test/adder.test.mjs", 'import t from "node:test"; import a from "node:assert"; import { add } from "../src/adder.mjs"; t("더하기", () => a.equal(add(1, 2), 3));\n');
+    put("test/far.test.mjs", 'import t from "node:test"; t("상관없는 실패", () => { throw new Error("돌면 안 됨"); });\n');
+    git("init", "-q", "-b", "main"); git("add", "-A"); git("commit", "-qm", "a"); git("update-ref", "refs/remotes/origin/main", "HEAD");
+    const go = async (...a) => { const out = []; const code = await main(a, dir, (s) => out.push(s)); return { code, out: out.join("\n") }; };
+    assert.deepEqual(await go(), { code: 0, out: "이어진 테스트가 없습니다." });
+    put("src/adder.mjs", "export const add = (a, b) => a - b;\n");
+    const bad = await go();
+    assert.equal(bad.code, 1); assert.match(bad.out, /❌ node 테스트 1개 파일 실패[\s\S]*더하기/); assert.ok(!bad.out.includes("돌면 안 됨"));
+    put("src/adder.mjs", "export const add = (a, b) => b + a;\n");
+    for (let i = 0; i < 2; i++) { const ok = await go(); assert.equal(ok.code, 0, ok.out); assert.match(ok.out, /✅ node 테스트 1개 파일 통과\n돌린 것: test\/adder\.test\.mjs$/); }
+    assert.equal((await go("test/far.test.mjs")).code, 1, "이름을 주면 그 파일만");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+const CI = (o = {}) => `name: ci\non:\n  ${o.on ?? "pull_request:"}\n${o.paths ? "    paths: [src/**]\n" : ""}jobs:\n  test:\n    runs-on: x\n${o.jobIf ? "    if: github.actor == 'x'\n" : ""}    steps:\n      - uses: actions/checkout@v4\n        if: always()\n      ${o.step ?? "- run: npm test"}\n  other:\n    if: false\n    steps:\n      - run: echo\n`;
+test("2.252.0 [경로·없음] CI가 PR마다 전체를 도는지: 조건 없는 npm test만, 경로 거르기·잡/단계 조건·push만·주석이면 아님", () => {
+  for (const ok of [CI(), CI({ step: "- name: t\n        run: npm run test" }), CI().replace("on:\n  pull_request:", "on: [push, pull_request]")]) assert.equal(runsFullTestsOnPr(ok), true, ok);
+  for (const no of [CI({ on: "push:" }), CI({ on: "pull_request_target:" }), CI({ paths: true }), CI({ jobIf: true }), CI({ step: "- if: false\n        run: npm test" }), CI({ step: "- run: npm test\n        continue-on-error: true" }),
+    CI({ step: "# - run: npm test" }), CI({ step: "- run: npm run test:data" }), CI({ step: "- run: npm ci && npm test" }), "", null]) assert.equal(runsFullTestsOnPr(no), false, String(no));
+});
+
+test("2.252.0 [설정] 스위치: 없으면 켬, off면 CI가 전체를 나눠 도는 저장소만 예전처럼, 못 읽는 폴더는 null", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "related-ci-"));
+  try {
+    assert.equal(fullTestsInCi(dir, {}), null);
+    fs.mkdirSync(path.join(dir, ".github/workflows"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".github/workflows/ci.yml"), CI());
+    assert.equal(fullTestsInCi(dir, {}), "ci.yml");
+    assert.equal(fullTestsInCi(dir, { ORCH_RELATED_TESTS: "off" }), null);
+    fs.writeFileSync(path.join(dir, ".github/workflows/ci.yml"), "jobs:\n  p:\n    strategy:\n      matrix:\n        shard: [1, 2]\n");
+    assert.equal(fullTestsInCi(dir, { ORCH_RELATED_TESTS: "off" }), "ci.yml");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  for (const v of [undefined, "", "on", "1"]) assert.equal(relatedOn({ ORCH_RELATED_TESTS: v }), true);
+  for (const v of ["off", "0", "x"]) assert.equal(relatedOn({ ORCH_RELATED_TESTS: v }), false);
+  assert.equal(fullTestsInCi(new URL("../..", import.meta.url).pathname, {}), "ci.yml", "허브 자신도 CI가 전체를 돈다");
+});
+
+test("2.252.0 [경로] 지시: 도구의 실제 경로가 들어가고 전체 테스트를 시키는 말이 없으며, 도구 실행을 검증으로 센다", () => {
+  const { plan } = C.parsePlan("```json\n" + JSON.stringify({ goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"] }] }) + "\n```");
+  const out = C.testsRule(C.implementPrompt(plan, 1), { fullInCi: true });
+  assert.ok(out.includes(`\`${RELATED_CMD}\``) && fs.existsSync(/"(.+)"/.exec(RELATED_CMD)[1]), "지시에 적힌 도구가 실제로 있음");
+  assert.ok(!out.includes("끝내기 전에 전체(`npm test`)를 **한 번"));
+  const r = summarizeTools([{ type: "assistant", message: { content: [{ type: "tool_use", id: "1", name: "Bash", input: { command: 'node "/tmp/r/orch/related-tests.mjs"' } }] } }]);
+  assert.ok(JSON.stringify(r).includes("이어진 테스트"));
+});
