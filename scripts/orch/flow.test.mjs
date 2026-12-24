@@ -8066,14 +8066,16 @@ test("2.212.0 [순서·실패] 상태 저장 뒤 라벨을 못 쓴 채 끊긴 ru
   const mk = (status, names, extra = {}) => { const i = outagePlan(1, { labels: names.map((name) => ({ name })), updated_at: longAgo(), ...extra }); i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: i.number, status, step: 1, updatedAt: longAgo(), blockedAt: longAgo(), unblockAt: longAgo(), requestedAt: new Date().toISOString() }); return i.number; };
   const blocked = mk("blocked", ["orch:run"]), running = mk("awaiting_merge", []), done = mk("done", ["orch:run"]);
   const fresh = mk("blocked", ["orch:run"], { updated_at: new Date().toISOString() }), stranger = mk("implementing", [], { user: { login: "x" } }), reopened = mk("done", ["orch:done"]), noTime = mk("blocked", ["orch:run"], { updated_at: "어제" }), cancelled = mk("cancelled", ["orch:run"]);
+  const idea = db.newIssue("", OWNER, { title: "[idea] 찾은 일", labels: [{ name: "orch:found" }] }), nextUp = () => (db.comments[done] ?? []).filter((c) => /다음에 할 만한 일/.test(c.body)).length;
   await fire("schedule", {});
+  assert.equal(nextUp(), 1, "2.248.1: 순찰이 마저 닫은 계획에도 다음 후보");
   assert.deepEqual(labels(blocked), ["orch:blocked", "orch:run"]); assert.deepEqual(labels(running), ["orch:run"]);
   assert.equal(db.issues[done].state, "closed"); assert.deepEqual(labels(done), ["orch:done"]);
   assert.deepEqual(labels(fresh), ["orch:run"]); assert.deepEqual(labels(stranger), []); assert.deepEqual(labels(noTime), ["orch:run"]);
   assert.equal(db.issues[reopened].state, "open", "다시 연 계획은 닫지 않음"); assert.deepEqual(labels(cancelled), [], "취소 뒤 남은 orch:run");
   const count = db.comments[blocked].length;
   await fire("schedule", {});
-  assert.equal(db.comments[blocked].filter((c) => /G12/.test(c.body)).length, 1, "맞춘 뒤엔 되풀이하지 않음"); assert.ok(db.comments[blocked].length >= count);
+  assert.equal(db.comments[blocked].filter((c) => /G12/.test(c.body)).length, 1, "맞춘 뒤엔 되풀이하지 않음"); assert.ok(db.comments[blocked].length >= count); assert.equal(nextUp(), 1); idea.state = "closed";
 }));
 
 test("2.212.0 [실패] 구현 시작 요청이 503이면 그 자리에서 또 보내지 않고, 멈춤 이유 글은 다시 씀, 멈춤 라벨이 빠진 run도 PM 진단 전에 맞춤", () => withAuto(async () => {
