@@ -51,12 +51,17 @@ const HELD_STATUSES = ["implementing", "reviewing", "fixing", "rechecking"];
 const WAIT_TELL_MS = 3 * 3600_000;
 const PM_GRACE_MS = 30 * 60_000;
 export const LANES_ERROR = "동시 진행 스텝을 읽지 못함";
+export const PLAN_ERROR = "계획 형식을 읽지 못함";
+/** 계획을 못 읽어도 작업 목록에 남기는 진행 중 상태(엔진 main.mjs haltBrokenPlan이 멈추기 전·후). */
+const KEEP_BROKEN_STATUSES = ["implementing", "reviewing", "fixing", "blocked", "rechecking", "finalizing", "awaiting_merge"];
 
 export interface OrchRun {
   /** Lanes of a side-by-side run (step ascending); null when none or unreadable (see lanesError). Optional for test builders. */
   lanes?: RunLane[] | null;
   /** '동시 진행 스텝을 읽지 못함' when the marker's lanes are malformed; null otherwise. */
   lanesError?: string | null;
+  /** '계획 형식을 읽지 못함'(PLAN_ERROR): 계획 JSON을 못 읽은 진행 중 작업에만 있다. 읽은 작업에는 키가 없다. */
+  planError?: string;
   steps: RunStep[];
   repo: string;
   number: number;
@@ -200,12 +205,60 @@ export function heldNextText(held: { reason: string; until: string | null }): st
   return "대기 이유가 풀리면 자동으로 이어감";
 }
 
+/**
+ * 계획 JSON을 못 읽은 Issue. 열린 Issue(PR 아님)에 진행 중 상태 표식이 있을 때만 작업으로 남긴다(엔진 haltBrokenPlan이 멈추고 사람을 기다림).
+ * 그 밖(상태 없음·waiting·cancelled·done·모르는 상태·닫힘·state 칸 없음·다른 Issue 번호의 표식)은 null.
+ */
+function unreadablePlanRun(repo: string, issue: IssueLike, plan: Json | null): OrchRun | null {
+  if (issue.state !== "open" || issue.pull_request) return null;
+  const st = stateForIssue(issue.body, issue.number);
+  const raw = st ? str(st.status) : null;
+  if (!st || !raw || !KEEP_BROKEN_STATUSES.includes(raw)) return null;
+  const status = raw as OrchStatus;
+  const name = workName({ plain: plan?.plain, title: issue.title, goal: `계획 #${issue.number}` });
+  const held = HELD_STATUSES.includes(status) ? str(obj(st.held)?.reason) : null;
+  const finalPr = num(st.finalPr);
+  const runMark = markOf(st);
+  const runLimits = limitsOf(st);
+  return {
+    repo,
+    number: issue.number,
+    url: issue.html_url,
+    goal: name,
+    name,
+    status,
+    statusLabel: held ? `대기 · ${STATUS_LABEL[status]}` : STATUS_LABEL[status],
+    step: num(st.step),
+    nowSteps: [],
+    total: 0,
+    passed: 0,
+    steps: [],
+    pr: num(st.pr),
+    finalPr,
+    retries: num(st.retries) ?? 0,
+    maxRetries: 3,
+    planModel: null,
+    held,
+    screenWait: null,
+    ...(runMark ? { mark: runMark } : {}),
+    ...(runLimits ? { limits: runLimits } : {}),
+    lanes: null,
+    lanesError: null,
+    planError: PLAN_ERROR,
+    reason: status === "blocked" ? str(st.reason) : null,
+    updatedAt: str(st.updatedAt),
+    needsUser: true,
+    next: status === "blocked" ? "계획 Issue 본문의 계획 형식을 고친 뒤 orch:go(재개) 또는 orch:cancel" : "계획 Issue 본문의 계획 형식을 고쳐야 함 · 그대로면 엔진이 곧 멈춤",
+    phase: null,
+  };
+}
+
 /** Parse one run Issue. Returns null when the Issue is not an orchestrator plan. */
 export function parseRun(repo: string, issue: IssueLike, nowMs: number = Date.now()): OrchRun | null {
   const body = issue.body ?? "";
   const plan = parseJson(PLAN_RE.exec(body)?.[1]);
   const steps = Array.isArray(plan?.steps) ? (plan!.steps as unknown[]) : null;
-  if (!plan || !steps || !str(plan.goal)) return null;
+  if (!plan || !steps || !str(plan.goal)) return unreadablePlanRun(repo, issue, plan);
   const goal = str(plan.goal)!;
   const written = stateForIssue(body, issue.number);
   const raw = written ? str(written.status) : null;
@@ -1140,6 +1193,18 @@ export function parseArchitecture(text: string | null | undefined): Architecture
 export function deployEveryFromVars(vars: { name: string; value: string }[]): number {
   const v = (vars.find((x) => x.name === "ORCH_DEPLOY_EVERY")?.value ?? "").trim();
   return /^\d+$/.test(v) && Number(v) > 0 ? Number(v) : 10;
+}
+
+/** 'Step 2/3', 스텝 수를 모르면(total 0) 'Step 2'. */
+export function stepRef(step: number, total: number): string {
+  return total > 0 ? `Step ${step}/${total}` : `Step ${step}`;
+}
+
+/** 작업 줄의 스텝 글. 계획을 못 읽었으면 '스텝 수를 읽지 못함'(0개·0/0으로 보이지 않게). */
+export function runStepText(r: Pick<OrchRun, "status" | "nowSteps" | "total" | "passed" | "planError">): string {
+  if (r.planError) return "스텝 수를 읽지 못함";
+  const now = nowStepsLabel(r);
+  return r.status === "waiting" ? `${r.total}개 스텝` : `스텝 ${r.passed}/${r.total} 통과${now ? ` · 지금 ${now}` : ""}`;
 }
 
 /** "2번" or, while steps run side by side, "2·3번". null when no step is in progress. */
