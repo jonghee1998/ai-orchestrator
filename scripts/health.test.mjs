@@ -5,7 +5,7 @@ import test from "node:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isoTime, deniedTexts, judgeRepo, overall, countRuns, failGroups, fixedFailIds, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, nextState, redKeys, newKeys, unknownRepos, isQuiet, kstDay, callerDrift, unusedEnvAt, parseClones, HEALTH_LABEL, HUMAN_KIND_WHY } from "./health.mjs";
+import { isoTime, deniedTexts, judgeRepo, overall, countRuns, failGroups, fixedFailIds, endedFailIds, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, nextState, redKeys, newKeys, unknownRepos, isQuiet, kstDay, callerDrift, unusedEnvAt, parseClones, HEALTH_LABEL, HUMAN_KIND_WHY } from "./health.mjs";
 import { HUMAN_BLOCK_KINDS } from "./orch/core.mjs";
 
 const NOW = Date.parse("2026-12-12T00:30:00Z");   // 09:30 KST
@@ -1948,4 +1948,118 @@ test("2.219.0 [경로·없음·되풀이] Codex 로그인이 풀리면 허브 �
   for (const [k, read] of [{ ok: false, needsLogin: false, error: "조회 실패" }, null, { ok: false, needsLogin: true }].entries()) { rec = codexQuota(read, rec, "T2"); await check(await readCodexLogin(gh(mark(rec)), "o/h"), 7 + (k + 1) / 10, [other]); }
   assert.equal(told.length, 2, "풀림 → 조회 실패 → 건너뜀 → 풀림"); assert.equal(codexQuota({ ok: true }, rec, "T3").needsLogin, false, "읽기에 성공하면 지움");
   await check(false, 8); assert.equal(told.length, 3); assert.match(told[2], /다시 🟢/); assert.equal(issue.state, "closed");
+});
+
+// ── 끝난 갈래: PR이 실패 뒤 모두 닫힌 갈래의 실패는 '아직 실패'로 세지 않고 참고 줄로만 ──
+const eRun = (id, wf, branch, h, over = {}) => ({ ...hRun(id, wf, branch, "failure", h), head_repository: { full_name: "o/q" }, ...over });
+const pullsUrl = (branch) => `/repos/o/q/pulls?state=all&head=${encodeURIComponent(`o:${branch}`)}&per_page=100`;
+const isPulls = ([, p]) => p.includes("/pulls?state=all&head=");
+const pr = (branch, closedAt, over = {}) => ({ head: { ref: branch, repo: { full_name: "o/q" } }, state: "closed", closed_at: closedAt, ...over });
+// fakeGh의 get은 함수 값을 몰라서 예외를 던지는 조회용으로 감싼다
+const eGh = (db) => { const g = fakeGh(db); const base = g.get; g.get = async (p) => { const v = db[p]; if (typeof v === "function") { g.calls.push(["GET1", p]); return v(); } return base(p); }; return g; };
+const SINCE = () => NOW - 86400_000;
+const endedOf = (gh, runs, fixed, max) => endedFailIds(gh, "o/q", runs, failGroups(runs, SINCE()), fixed, max);
+
+test("끝난 갈래 canary 실패 3건은 info 한 줄이고 green", async () => {
+  const runs = [eRun(1001, 5, "pm/c", 4, { name: "canary" }), eRun(1002, 5, "pm/c", 3, { name: "canary" }), eRun(1003, 5, "pm/c", 2, { name: "canary", head_repository: { full_name: "O/Q" } })];
+  const db = { [pullsUrl("pm/c")]: [pr("pm/c", hAt(1))] };
+  assert.deepEqual([...await endedOf(fakeGh(db), runs)].sort(), [1001, 1002, 1003]);
+  const r = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(hAt(1)), "/repos/o/q/actions/runs?status=failure": runs, ...db }), "o/q", NOW);
+  assert.equal(r.level, "green", JSON.stringify(r.items));
+  const info = r.items.filter((i) => i.level === "info");
+  assert.equal(info.length, 1); assert.match(info[0].text, /실행 실패 3건 \(canary 3\)/);
+  assert.ok(!r.items.some((i) => /아직 다시 성공 못 한/.test(i.text)));
+});
+
+test("끝난 갈래 순서와 경계: 닫힌 시각보다 1ms 이르면 포함, 같거나 늦으면 제외, 닫힌 PR 순서는 상관없음", async () => {
+  const C = NOW - 3600_000, at = (ms) => new Date(ms).toISOString();
+  const runs = [eRun(1, 5, "pm/c", 4, { created_at: at(C - 1) }), eRun(2, 5, "pm/c", 4, { created_at: at(C) }), eRun(3, 5, "pm/c", 4, { created_at: at(C + 1) })];
+  const early = pr("pm/c", at(C - 600_000)), late = pr("pm/c", at(C));
+  for (const list of [[early, late], [late, early]]) assert.deepEqual([...await endedOf(fakeGh({ [pullsUrl("pm/c")]: list }), runs)], [1]);
+  assert.deepEqual([...await endedOf(fakeGh({ [pullsUrl("pm/c")]: [late] }), runs, new Set([1]))], [], "fixedIds에 든 id는 넣지 않음");
+});
+
+test("끝난 갈래 모름은 실패로 남음", async () => {
+  const runs = [1, 2, 3].map((i) => eRun(1000 + i, 5, "pm/c", 4 - i * 0.1));
+  const ok = pr("pm/c", hAt(1)), open = pr("pm/c", null, { state: "open" });
+  const err = (status, name) => Object.assign(new Error("x"), { status, name: name ?? "Error" });
+  const cases = [
+    ["빈 배열", []], ["null", null], ["객체", { message: "x" }],
+    ["100개", Array.from({ length: 100 }, () => ok)],
+    ["열린 PR 뒤", [ok, open]], ["열린 PR 앞", [open, ok]],
+    ["다른 head.ref", [ok, pr("pm/other", hAt(1))]],
+    ["head.repo null", [pr("pm/c", hAt(1), { head: { ref: "pm/c", repo: null } })]],
+    ["다른 저장소 head", [pr("pm/c", hAt(1), { head: { ref: "pm/c", repo: { full_name: "x/q" } } })]],
+    ["closed_at null", [pr("pm/c", null)]], ["closed_at 없는 날짜", [pr("pm/c", "2026-02-30T00:00:00Z")]],
+    ["500", err(500)], ["403", err(403)], ["TimeoutError", err(undefined, "TimeoutError")],
+  ];
+  for (const [label, res] of cases) {
+    const db = { [pullsUrl("pm/c")]: res instanceof Error ? () => { throw res; } : res };
+    assert.equal((await endedOf(eGh(db), runs)).size, 0, label);
+    const r = await checkRepo(eGh({ [PATROL_KEY]: patrol72(hAt(1)), "/repos/o/q/actions/runs?status=failure": runs, ...db }), "o/q", NOW);
+    assert.equal(r.level, "yellow", label);
+    assert.ok(r.items.some((i) => i.level === "yellow" && /아직 다시 성공 못 한 3건/.test(i.text)), label + JSON.stringify(r.items));
+  }
+  // 99개짜리는 믿음(100개만 잘렸을 수 있음)
+  assert.equal((await endedOf(fakeGh({ [pullsUrl("pm/c")]: Array.from({ length: 99 }, () => ok) }), runs)).size, 3);
+});
+
+test("끝난 갈래 아주 큰·작은 닫힌 시각", async () => {
+  const runs = [eRun(1, 5, "pm/c", 4)];
+  const big = pr("pm/c", "9999-12-31T23:59:59Z"), small = pr("pm/c", "1970-01-01T00:00:00Z");
+  assert.deepEqual([...await endedOf(fakeGh({ [pullsUrl("pm/c")]: [small, big] }), runs)], [1], "가장 늦은 시각이 아주 커도 비교가 맞음");
+  assert.deepEqual([...await endedOf(fakeGh({ [pullsUrl("pm/c")]: [small] }), runs)], [], "아주 이른 닫힘은 실패 뒤가 아님");
+});
+
+test("끝난 갈래 묻지 않는 경우", async () => {
+  const closed = (b) => ({ [pullsUrl(b)]: [pr(b, hAt(1))] });
+  const none = async (runs, fixed) => { const g = fakeGh({ ...closed("main"), ...closed("engine-stable"), ...closed("pm/c") }); const s = await endedOf(g, runs, fixed); return [s.size, g.calls.filter(isPulls).length]; };
+  assert.deepEqual(await none([eRun(1, 5, "main", 4)]), [0, 0], "main");
+  assert.deepEqual(await none([eRun(1, 5, "engine-stable", 4)]), [0, 0], "engine*");
+  assert.deepEqual(await none([eRun(1, 5, "pm/c", 4, { conclusion: "startup_failure" })]), [0, 0], "startup_failure");
+  assert.deepEqual(await none([hRun(1, 5, "pm/c", "failure", 4)]), [0, 0], "head_repository 없음");
+  assert.deepEqual(await none([eRun(1, 5, "pm/c", 4, { head_repository: { full_name: "fork/q" } })]), [0, 0], "포크");
+  assert.deepEqual(await none([eRun(1, 5, "pm/c", 4, { head_repository: {} })]), [0, 0], "full_name 없음");
+  assert.deepEqual(await none([eRun(1, 5, "pm/c", 4), eRun(1, 5, "pm/c", 4, { head_repository: { full_name: "fork/q" } })]), [0, 0], "같은 id 중 하나가 포크");
+  assert.deepEqual(await none([eRun(1, 5, "pm/c", 4)], new Set([1])), [0, 0], "전부 fixedIds");
+  // 같은 갈래의 워크플로 묶음 둘은 조회 한 번
+  const two = [eRun(1, 5, "pm/c", 4), eRun(2, 6, "pm/c", 3)];
+  const g2 = fakeGh(closed("pm/c")); assert.deepEqual([...await endedOf(g2, two)].sort(), [1, 2]); assert.equal(g2.calls.filter(isPulls).length, 1);
+  // max 1: 가장 최근 실패 갈래만 묻는다
+  const mix = [eRun(1, 5, "pm/a", 5), eRun(2, 5, "pm/b", 2)];
+  const g3 = fakeGh({ ...closed("pm/a"), ...closed("pm/b") });
+  assert.deepEqual([...await endedOf(g3, mix, new Set(), 1)], [2]); assert.equal(g3.calls.filter(isPulls).length, 1);
+  assert.equal(failGroups(mix, SINCE())[0].branch, "pm/b");
+});
+
+test("끝난 갈래 countRuns는 fixed 우선, 깨진 시각은 실패, 키는 그대로", () => {
+  const runs = [eRun(1, 5, "a", 3), eRun(2, 5, "a", 3), eRun(3, 5, "a", 3, { created_at: "nope" }), eRun(4, 5, "a", 3)];
+  const c = countRuns(runs, SINCE(), new Set([1]), new Set([1, 2, 3]));
+  assert.equal(c.fixed, 1); assert.deepEqual(c.ended, [{ name: "ci", count: 1 }]); assert.deepEqual(c.fails, [{ name: "ci", count: 2 }], "깨진 시각 1 + 아직 실패 1");
+  assert.deepEqual(Object.keys(countRuns(runs, SINCE())).sort(), ["fails", "fixed", "patrol"]);
+  assert.deepEqual(Object.keys(countRuns(runs, SINCE(), new Set(), new Set())).sort(), ["fails", "fixed", "patrol"]);
+  const named = countRuns([eRun(1, 5, "a", 3, { name: "x" }), eRun(2, 5, "a", 3, { name: "y" }), eRun(3, 5, "a", 3, { name: "y" })], SINCE(), new Set(), new Set([1, 2, 3]));
+  assert.deepEqual(named.ended, [{ name: "y", count: 2 }, { name: "x", count: 1 }]); assert.deepEqual(named.fails, []);
+});
+
+test("끝난 갈래 judgeRepo·reportBody 줄", () => {
+  assert.equal(judgeRepo({ repo: "o/q", patrol: 72, ended: [{ name: "canary", count: 2 }] }).items.length, 0);
+  const j = judgeRepo({ repo: "o/q", patrol: 72, ended: [{ name: "a", count: 1 }, { name: "b", count: 1 }, { name: "c", count: 1 }, { name: "d", count: 1 }] });
+  assert.equal(j.level, "green"); assert.equal(j.items.length, 1); assert.equal(j.items[0].level, "info");
+  assert.match(j.items[0].text, /^PR이 이미 합쳐졌거나 닫힌 갈래의 실행 실패 4건 \(a 1, b 1, c 1\) — 끝난 갈래라 '아직 실패'로 세지 않음, 참고만$/);
+  const m = judgeRepo({ repo: "o/q", patrol: 72, fails: [{ name: "ci", count: 3 }], ended: [{ name: "canary", count: 13 }] });
+  assert.equal(m.level, "yellow"); assert.deepEqual(m.items.map((i) => i.level), ["yellow", "info"]);
+  assert.match(m.items[0].text, /아직 다시 성공 못 한 3건/); assert.match(m.items[1].text, /실행 실패 13건 \(canary 13\)/);
+  const body = reportBody([m], NOW, { level: "yellow" });
+  const NOTE = "실행 실패 중 PR이 그 실패 뒤에 모두 닫힌(합쳐진 것 포함) 갈래의 것은 '아직 실패'로 세지 않고, 3건 이상이면 ℹ️ 줄로만 보여요. 열린 PR이 남았거나 PR 기록을 확인하지 못한 것은 그대로 실패로 세어요.";
+  assert.equal(body.split(NOTE).length - 1, 1);
+  const lines = body.split("\n"), i = lines.findIndex((l) => l.startsWith("지난 24시간에 일시정지가 있었으면"));
+  assert.ok(i > 0); assert.equal(lines[i + 1], NOTE); assert.ok(!NOTE.includes("|"));
+});
+
+test("끝난 갈래 실행 실패를 못 읽으면 /pulls를 묻지 않음", async () => {
+  const e502 = () => Object.assign(new Error("bad gateway"), { status: 502 });
+  const g = fakeGh({ [PATROL_KEY]: patrol72(hAt(1)), "/repos/o/q/actions/runs?status=": e502(), [pullsUrl("pm/c")]: [pr("pm/c", hAt(1))] });
+  await checkRepo(g, "o/q", NOW);
+  assert.equal(g.calls.filter(isPulls).length, 0);
 });
