@@ -29,6 +29,48 @@ test("2.210.0 [경로] 지시에 적은 명령 목록이 워크플로 --allowedT
   assert.deepEqual([...step.match(/--allowedTools "([^"]*)"/)[1].matchAll(/Bash(?:\([^)]*\))?/g)].map((m) => m[0]).sort(), PREREVIEW_BASH.map((x) => `Bash(${x}:*)`).sort(), "미리 검수");
 });
 
+/** claude-code-action 단계마다 claude_args 줄들(워크플로 전부). */
+function claudeSteps(dir = new URL("../../.github/workflows/", import.meta.url)) {
+  return fs.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).flatMap((f) => fs.readFileSync(new URL(f, dir), "utf8").split(/\n      - /)
+    .filter((s) => s.includes("uses: anthropics/claude-code-action"))
+    .map((s) => ({ f, args: (/\n {10}claude_args: >-\n((?: {12}.*(?:\n|$))+)/.exec(s)?.[1] ?? "").split("\n").map((l) => l.trim()).filter(Boolean) })));
+}
+
+test("2.247.0 [경로] 계획·검수·PM·회고·아이디어 검수 AI는 모두 목록 밖 명령을 막고, 구현 워크플로(미리 검수 포함)만 acceptEdits다 — 새 단계가 빠뜨려도, 더 넓은 모드로 바꿔도 잡음", () => {
+  const steps = claudeSteps();
+  const lock = steps.filter((s) => s.args.includes(LOCK_ARG)).map((s) => s.f).sort();
+  assert.deepEqual(lock, ["engine-claude-review.yml", "engine-plan-next.yml", "engine-plan-review.yml", "engine-plan-revise.yml", "engine-pm-merge.yml", "engine-pm-unblock.yml", "idea-review.yml", "retro.yml"]);
+  for (const { f, args } of steps) {
+    const modes = args.filter((l) => /permission-mode|dangerously|add-dir/.test(l));
+    assert.deepEqual(modes, [f === "engine-claude-work.yml" ? "--permission-mode acceptEdits" : LOCK_ARG], `${f}: 권한 모드가 없거나 다름`);
+  }
+});
+
+test("2.247.0 [경계·겹침] 막은 단계의 허용 목록은 상수와 글자까지 같다 — `gh pr view`처럼 한 줄 더하거나 --allowedTools를 두 번 적어도 잡음", () => {
+  const LISTS = { "engine-claude-review.yml": STEP_REVIEW_BASH, "engine-pm-merge.yml": PM_REVIEW_BASH };   // 나머지는 계획 쓰기와 같은 목록
+  const steps = claudeSteps().filter((s) => s.args.includes(LOCK_ARG));
+  assert.equal(steps.length, 8);
+  for (const { f, args } of steps) {
+    const all = args.join(" ");
+    assert.equal(all.match(/--allowed-?tools/gi)?.length, 1, `${f}: 목록은 한 번만`);
+    assert.doesNotMatch(all, /--settings(?! \$\{\{ runner\.temp \}\}\/orch-tool-time-settings\.json)|--add-dir/, f);
+    const tools = /--allowedTools "([^"]*)"/.exec(all)[1].split(",").filter((t) => !["Task", "Agent"].includes(t)).sort();
+    assert.deepEqual(tools, ["Read", "Glob", "Grep", "Write", ...(LISTS[f] ?? PLAN_BASH).map((x) => `Bash(${x}:*)`)].sort(), f);
+  }
+  // 상수 쪽을 넓혀도 잡는다: 인터넷·GitHub·지우기·복사·셸은 어느 목록에도 없다
+  for (const x of [...PLAN_BASH, ...PM_REVIEW_BASH, ...STEP_REVIEW_BASH]) assert.doesNotMatch(x, /^(?:$|\*|(?:gh|curl|wget|rm|rmdir|mv|cp|bash|sh|env|find|xargs|sed|awk)\b|git$|git (?:push|commit|reset|checkout|config)|npx(?! tsc$)|npm$)/, x);
+});
+
+test("2.247.0 [값] 끄는 스위치: ORCH_CMD_LOCK이 off일 때만 모드를 빼고, 없거나 다른 값이면 막는다", () => {
+  const m = /^\$\{\{ vars\.(\w+) != '(\w+)' && '([^']+)' \|\| '' \}\}$/.exec(LOCK_ARG);
+  assert.ok(m, "GitHub 식 모양");
+  const arg = (v) => (String(v ?? "").toLowerCase() !== m[2] ? m[3] : "");   // GitHub의 글자 비교는 대소문자를 가리지 않고, 없는 변수는 빈 글자
+  assert.equal(m[1], "ORCH_CMD_LOCK");
+  for (const v of [undefined, "", "on", "0"]) assert.equal(arg(v), "--permission-mode dontAsk", String(v));
+  for (const v of ["off", "OFF"]) assert.equal(arg(v), "");
+  assert.match(fs.readFileSync(new URL("../../docs/ORCH_MANUAL.md", import.meta.url), "utf8"), /\| `ORCH_CMD_LOCK` \|/, "끄는 법이 문서에 있어야 함");
+});
+
 test("2.216.0 [경로·경계] 스텝 검수·재검수·미리 검수 지시에 그 단계의 목록이 한 번 들어가고 Codex에는 없다 — 일부만 되는 npm·npx는 거절 목록에 적지 않는다", () => {
   const refused = (r) => r.split("\n").find((l) => l.startsWith("- 거절되는 것:"));
   const plan = { goal: "g", steps: [{ id: 1, title: "t", task: "x", done_when: ["d"], stop_if: [] }] };
@@ -97,40 +139,4 @@ test("2.210.0 [경로] 계획을 쓰는 AI와 Codex 분석에게 볼 수 없는 
     assert.doesNotMatch(make({ repo: "o/r", facts: "" }), /## 최근 끝난 계획/, "없으면 칸도 없음");
   }
   assert.doesNotMatch(pmReviewPrompt({ number: 1, title: "t", body: "" }, [{ path: "a", body: "CI 실패" }]), /실제 체크 결과/);
-});
-
-/** claude-code-action 단계마다 claude_args 줄들(워크플로 전부). */
-function claudeSteps(dir = new URL("../../.github/workflows/", import.meta.url)) {
-  return fs.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).flatMap((f) => fs.readFileSync(new URL(f, dir), "utf8").split(/\n      - /)
-    .filter((s) => s.includes("uses: anthropics/claude-code-action"))
-    .map((s) => ({ f, args: (/\n {10}claude_args: >-\n((?: {12}.*(?:\n|$))+)/.exec(s)?.[1] ?? "").split("\n").map((l) => l.trim()).filter(Boolean) })));
-}
-
-test("2.247.0 [경로] 파일을 고치지 않는 AI(계획·검수·PM·회고·아이디어 검수)는 모두 목록 밖 명령을 막는다 — 새 단계가 빠뜨려도, 더 넓은 모드로 바꿔도 잡음", () => {
-  const steps = claudeSteps();
-  const lock = steps.filter((s) => s.args.includes(LOCK_ARG)).map((s) => s.f).sort();
-  assert.deepEqual(lock, ["engine-claude-review.yml", "engine-plan-next.yml", "engine-plan-review.yml", "engine-plan-revise.yml", "engine-pm-merge.yml", "engine-pm-unblock.yml", "idea-review.yml", "retro.yml"]);
-  for (const { f, args } of steps) {
-    const modes = args.filter((l) => /permission-mode|dangerously|add-dir/.test(l));
-    assert.deepEqual(modes, [f === "engine-claude-work.yml" ? "--permission-mode acceptEdits" : LOCK_ARG], `${f}: 권한 모드가 없거나 다름`);
-  }
-});
-
-test("2.247.0 [경계] 막은 단계의 목록에는 GitHub·인터넷·지우기·옮기기나 통째로 허용(Bash, Bash(*))이 없다", () => {
-  const steps = claudeSteps().filter((s) => s.args.includes(LOCK_ARG));
-  assert.ok(steps.length >= 8);
-  for (const { f, args } of steps) {
-    const tools = args.join(" ").match(/--allowedTools "([^"]*)"/)[1];
-    assert.doesNotMatch(tools, /(?:^|,)Bash(?:,|$)|Bash\(\*|Bash\((?:gh|curl|wget|rm|mv|cp|bash|sh|env|git|npx|find|xargs|sed|awk)(?::|\))|Edit|WebFetch|WebSearch/, f);
-  }
-});
-
-test("2.247.0 [값] 끄는 스위치: ORCH_CMD_LOCK이 off일 때만 모드를 빼고, 없거나 다른 값이면 막는다", () => {
-  const m = /^\$\{\{ vars\.(\w+) != '(\w+)' && '([^']+)' \|\| '' \}\}$/.exec(LOCK_ARG);
-  assert.ok(m, "GitHub 식 모양");
-  const arg = (v) => (String(v ?? "").toLowerCase() !== m[2] ? m[3] : "");   // GitHub의 글자 비교는 대소문자를 가리지 않고, 없는 변수는 빈 글자
-  assert.equal(m[1], "ORCH_CMD_LOCK");
-  for (const v of [undefined, "", "on", "0"]) assert.equal(arg(v), "--permission-mode dontAsk", String(v));
-  for (const v of ["off", "OFF"]) assert.equal(arg(v), "");
-  assert.match(fs.readFileSync(new URL("../../docs/ORCH_MANUAL.md", import.meta.url), "utf8"), /\| `ORCH_CMD_LOCK` \|/, "끄는 법이 문서에 있어야 함");
 });
