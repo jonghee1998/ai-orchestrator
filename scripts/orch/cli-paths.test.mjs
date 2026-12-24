@@ -111,11 +111,11 @@ test("2.245.0 plan-next 실제 실행: 로드맵이 끝났으면 AI가 계획을
   const human0 = { number: 7, labels: [{ name: HUMAN_LABEL }], state: "open", title: "사람 할 일 (자동 모드)", body: "" };
   const listRun = (files, extra = []) => { const r = runCli("plan-next.mjs", ["publish"], [...extra, ...routes(human0)], { files, env }); assert.equal(r.status, 0, r.out); const st = readNextState(sent(r.calls, "PATCH", /^\/issues\/7$/).at(-1).body.body); return [st.none, !!st.failAt, !!st.listAt, st.reason]; };
   const F = (text) => ({ ".orch/FOUND.json": text }), found1 = F(wrote[".orch/FOUND.json"]), planOnly = { ".orch/NEXT_PLAN.md": wrote[".orch/NEXT_PLAN.md"] };
-  assert.deepEqual(listRun(found1), [true, false, true, "시작할 로드맵 단계 없음 — 찾은 일 1개"]);
+  assert.deepEqual(listRun(found1), [true, false, true, "로드맵에 남은 단계 없음 — 찾은 일 1개"]);
   for (const bad of [down, locked]) for (const files of [found1, { ...found1, ".orch/NEXT_NONE.md": "없음" }]) assert.deepEqual(listRun(files, [bad]), [false, true, false, "찾은 일을 아이디어함에 올리지 못함"]);
   assert.deepEqual(listRun(planOnly, [down]).slice(0, 3), [false, true, false], "쓴 계획을 올리지 못함");
   assert.deepEqual(listRun(planOnly).slice(0, 3), [true, false, true]);
-  assert.deepEqual(listRun(F("[]")), [true, false, true, "시작할 로드맵 단계 없음 — 찾은 일 없음"]);
+  assert.deepEqual(listRun(F("[]")), [true, false, true, "로드맵에 남은 단계 없음 — 찾은 일 없음"]);
   for (const files of [F("[{"), {}, { ...F("[{"), ".orch/NEXT_NONE.md": "적음" }, { ...F('{"items":[{"title":"가"}]}'), ".orch/NEXT_NONE.md": "적음" }]) assert.deepEqual(listRun(files).slice(0, 3), [false, true, false]);
   // Claude 한도에 걸려 끝났으면 찾은 일이 있어도 풀리는 시각까지 쉼(남은 단계가 있는 실행, 올리기까지 실패한 목록 실행 모두)
   const log = path.join(temp, "claude-execution-output.json"), resetsAt = Math.floor(Date.now() / 1000) + 4 * 3600;
@@ -129,11 +129,14 @@ test("2.245.0 plan-next 실제 실행: 로드맵이 끝났으면 AI가 계획을
   // 하루 상한 0이나 음수면 스스로 계획을 쓰지 않음(전에는 0이 기본값 8로 읽혔다). 빈 값·글자는 기본값
   for (const [v, skip] of [["0", true], ["-1", true], [" 0 ", true], ["", false], ["글자", false], ["3", false]]) assert.equal(/하루 상한\(0\)에 닿음/.test(runCli("plan-next.mjs", ["prepare"], planNextRoutes(), { env: { ...env, ORCH_DAILY_PLANS: v } }).out), skip, v);
   assert.deepEqual(titles(runCli("plan-next.mjs", ["publish"], planNextRoutes(), { files: wrote, env: { ...env, ORCH_DAILY_PLANS: "0" } })), []);
-  // 2.246.0: 사용자가 이 프로젝트의 로드맵을 멈춰 두었으면(auto: "hold") 남은 단계가 있어도 계획을 만들지 않음. 모르는 값이면 아무것도 안 함
-  const withAuto = (auto) => ({ ...roadmap(), body: { content: Buffer.from(JSON.stringify({ auto, phases: [{ id: "1", title: "첫 단계", status: "doing" }] })).toString("base64") } });
-  assert.deepEqual(titles(runCli("plan-next.mjs", ["publish"], routes(null, withAuto("hold")), { files: wrote, env })).slice(0, 2), ["[idea] 검수 지적 고치기", "[idea] 빈 값에서 멈춤"]);
-  assert.ok(titles(runCli("plan-next.mjs", ["publish"], routes(null, withAuto("on")), { files: wrote, env })).includes("[plan] 검수 지적 고치기"));
-  assert.match(runCli("plan-next.mjs", ["prepare"], routes(null, withAuto("멈춤")), { env }).out, /읽지 못함/);
+  // 2.246.0: 사용자가 이 프로젝트의 로드맵을 멈춰 두었으면(auto: "hold") 남은 단계가 있어도 AI를 부르지 않고, 쓰는 사이 멈췄으면 올리지 않음. 모르는 값도 같음
+  const withAuto = (auto) => routes(null, { ...roadmap(), body: { content: Buffer.from(JSON.stringify({ auto, phases: [{ id: "1", title: "첫 단계", status: "doing" }] })).toString("base64") } });
+  for (const [auto, why] of [["hold", /멈춰 둠/], ["멈춤", /읽지 못함/]]) {
+    assert.match(runCli("plan-next.mjs", ["prepare"], withAuto(auto), { env }).out, why);
+    const r = runCli("plan-next.mjs", ["publish"], withAuto(auto), { files: wrote, env });
+    assert.match(r.out, why); assert.deepEqual(titles(r), [], auto); assert.deepEqual(sent(r.calls, "PATCH"), [], auto);
+  }
+  assert.ok(titles(runCli("plan-next.mjs", ["publish"], withAuto("on"), { files: wrote, env })).includes("[plan] 검수 지적 고치기"));
   // 로드맵을 못 읽으면 쓰지도 올리지도 않음
   const blind = { method: "GET", path: "^/contents/docs/roadmap\\.json$", status: 500 };
   assert.match(runCli("plan-next.mjs", ["prepare"], routes(null, blind), { env }).out, /skip: docs\/roadmap\.json을 읽지 못함/);

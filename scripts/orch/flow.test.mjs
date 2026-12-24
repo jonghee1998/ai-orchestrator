@@ -6251,6 +6251,8 @@ test("2.237.0 [경로] 사람이 쓴 계획의 수정 실행이 두 시간도 �
     const back = () => { issue.updated_at = new Date(Date.now() - 200 * 60000).toISOString(); }, ideas = () => Object.values(db.issues).filter((i) => String(i.title).startsWith("[idea]")).length;
     db.roadmap = "fail"; assert.deepEqual(await look(...paths.ok, back, auto), nothing, "로드맵 못 읽음");
     const had = ideas();
+    db.roadmapAuto = "hold"; const held = await look(...paths.ok, back, auto); db.roadmapAuto = undefined;   // 2.246.0: 감사를 통과해도 멈춘 동안은 옮기지도 닫지도 않고 기다림
+    assert.deepEqual([held[0], held[4], ideas()], ["orch:wait", "open", had], "멈춤 → 기다림");
     db.roadmap = [{ id: "1", title: "t", status: "done" }]; const off = await look(...paths.ok, back, auto);
     assert.deepEqual([off[0], off[4], ideas()], ["", "closed", had + 1], "남은 단계 없음 → 시작 안 하고 목록에만");
     assert.equal((await look(...paths.ok))[0], "orch:go", "시킨 계획은 로드맵이 끝나도 시작");
@@ -8511,7 +8513,11 @@ test("2.246.0 로드맵 멈춤: 기다리던 자동 계획은 멈춘 동안(또�
     db.roadmapAuto = "hold";
     const asked = wait(plan(1)); await fire("schedule", {});
     assert.equal(state(asked.number)?.status, "implementing", "시킨 계획");
-    await cancel(asked);
+    // 시킨 계획이 도는 중에 멈춰 둔 자동 계획을 고르면(orch:go): 끝나면 시작한다고 하지 않고, 차례가 와도 시작하지 않음을 알림. 도는 것이 없으면 바로 시작
+    const pick = db.newIssue(`${AUTO_PLAN}\n${plan(1, { phase: "1" })}`), go = () => { pick.labels = [{ name: "orch:go" }]; return fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[pick.number] }); };
+    await go(); assert.ok(labels(pick.number).includes("orch:wait")); assert.match(db.comments[pick.number].at(-1).body, /차례가 와도 저절로 시작하지 않습니다/);
+    await cancel(asked); assert.equal(state(pick.number), null);
+    await go(); assert.equal(state(pick.number)?.status, "implementing", "고른 계획"); await cancel(pick);
   });
 });
 

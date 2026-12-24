@@ -25,7 +25,7 @@ import { checkOwnToken } from "./token-check.mjs";
 import { checkSetup, ENGINE_LABELS, HUB } from "./setup-check.mjs";
 import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
 import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
-import { startPlan, selfWritten, readAuto } from "./work-source.mjs";   // 2.245.0 저절로 시작해도 되는 일인지 한 곳
+import { startPlan, selfWritten, readAuto, tellHeld } from "./work-source.mjs";   // 2.245.0 저절로 시작해도 되는 일인지 한 곳
 import { nearlyDone, prewritten, baseLost } from "./prewrite.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
 import { previousReviews, planHash, autoNext, capAfter, MAX_ROUNDS } from "./plan-review.mjs";
@@ -1105,6 +1105,7 @@ const alongsideText = (alongside, verb) =>
 
 async function deferStart(run, busy, verb = "시작") {
   await setLabels(run.n, [C.LABELS.wait], []);
+  if (selfWritten(run.issue) && (await readAuto(ro())) === "hold") return void (await tell(run.n, "⏸ 다른 계획이 돌고 있고 이 프로젝트의 로드맵 일은 멈춰 두어, 차례가 와도 저절로 시작하지 않습니다. 돌던 계획이 끝난 뒤 `orch:go`를 다시 붙여 주시거나 멈춤을 풀어 주세요."));   // 2.246.0
   await tell(run.n, busy?.length
     ? `⏸ 자동 모드: 진행 중인 계획 ${busy.map((x) => `#${x}`).join(", ")}이 끝나면 ${verb}합니다 (한 저장소에서 바꾸는 경로가 겹치거나 경로를 모르는 계획은 하나씩, 동시 상한 ${C.parallelCap(env)}).`
     : `⏸ 다른 계획이 막 시작되는 중이라 잠시 기다립니다. 순찰 때 다시 ${verb}을 시도합니다.`);
@@ -2333,11 +2334,6 @@ async function pendingDeps(after) {
   return open;
 }
 
-/** 2.246.0: 멈춰 둬서 기다린다는 안내는 계획마다 한 번(순찰마다 되풀이하지 않게. 댓글을 못 읽으면 다음에). */
-async function tellHeld(n) {
-  const MARK = "<!-- orch-roadmap-held -->", cs = await gh().all(`/issues/${n}/comments`).catch(() => null);
-  if (cs && !cs.some((c) => String(c.body ?? "").includes(MARK))) await tell(n, `⏸ 이 프로젝트의 로드맵 일을 멈춰 두어 시작하지 않고 기다립니다. 멈춤을 풀면 자동으로 시작합니다. 이 계획만 지금 하시려면 다른 계획이 돌고 있지 않을 때 \`orch:go\`를 붙여 주세요.\n${MARK}`);
-}
 /** 방금 끝난 계획을 기다리던(orch:wait) 계획 중 선행 계획이 모두 끝난 것을 시작한다. */
 let STARTING_WAITING = false;
 async function startWaiting(doneN) {
@@ -2366,7 +2362,7 @@ async function startWaitingInner(doneN) {
     // 시작한다. 시작 라벨을 붙일 때만 보면, 미리 써 두고 기다리던 계획이 앞 계획이 끝나는 순간 시작한다(12-24 퀀트 #771이 #766 뒤에서 그랬음).
     if (!ls && selfWritten(w.issue)) {
       hold ??= { auto: await readAuto(ro()) };
-      if (hold.auto !== "on") { log(`startWaiting #${w.n} held: roadmap auto=${hold.auto}`); if (hold.auto === "hold") await tellHeld(w.n); continue; }
+      if (hold.auto !== "on") { log(`startWaiting #${w.n} held: roadmap auto=${hold.auto}`); if (hold.auto === "hold") await tellHeld(gh(), w.n); continue; }
     }
     // 미리 쓴 계획은 자동 모드면 아래 '하나씩·겹침' 규칙으로, 꺼져 있으면 사람이 쓴 계획처럼 바로 시작한다.
     if (!ls && w.plan.after?.length && !(SW().auto && prewritten(w.issue, w.plan))) {
