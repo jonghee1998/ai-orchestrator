@@ -25,7 +25,7 @@ import { writeMarker, readMarker, stripMarkers } from "./markers.mjs";   // 2.15
 import { kstDay } from "./iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { PLAN_MARK, nearlyDone, lookAt, baseNote, baseLost, withAfter } from "./prewrite.mjs";
-import { FOUND_MAX, readPhases, mayStart, readFound, openFound, fileFound, readFinds, planIdea, phaseSection, foundSection, foundRule, letters } from "./work-source.mjs";
+import { FOUND_MAX, readPhases, mayStart, readFound, openFound, fileFound, readFinds, settledFound, planIdea, phaseSection, foundSection, foundRule, letters } from "./work-source.mjs";
 import { PM_LABEL } from "./outside-work.mjs";
 import { SCREEN_ONLY_MARK } from "./screen-gate.mjs";
 
@@ -501,8 +501,8 @@ async function prepare() {
   setOutput("claude", g.claude === false ? "false" : "true");   // 2.98.0: Claude 모델이 모두 꺼지면 Codex만 씀
   const repo = env.GITHUB_REPOSITORY;
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-seen.json"), JSON.stringify({ at: new Date().toISOString(), mainSha, source, todos: todoMarks(human?.body) }));   // AI가 본 때의 상태 — 쓰는 동안 main·인수인계·할 일이 바뀌면 다음 차례에 다시 본다
-  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-codex.md"), codexPrompt({ repo, phases, found: found ?? [], failures: failureIssueInfo(failures), done: recentDone(issues), base }));
-  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-roadmap.json"), JSON.stringify({ phases, found: (found ?? []).map(({ number, title, state }) => ({ number, title, state })) }));   // 2.245.0
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-codex.md"), codexPrompt({ repo, phases, found: settledFound(found), failures: failureIssueInfo(failures), done: recentDone(issues), base }));
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-roadmap.json"), JSON.stringify({ phases, found: settledFound(found).map(({ number, title, state }) => ({ number, title, state })) }));   // 2.245.0
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-parked.json"), JSON.stringify(g.parked ?? []));
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-next-human.json"), JSON.stringify(openTodos(human?.body)));   // 2.95.0
   // 2.95.2: 열린 PR(파일 목록 포함). 읽기 실패는 계획을 막지 않고 빈 목록으로.
@@ -613,7 +613,7 @@ async function publish() {
   const body = next.ok ? `${PLAN_MARK}\n${base ? withAfter(next.body, base.number) : next.body}` : "";
   const judged = next.ok ? mayStart({ body }, base ? await readPhases(gh, (await lookAt(gh, front))?.ref ?? "main") : phases) : null;
   if (judged?.unknown) return console.log(`[plan-next] skip at publish: ${judged.why} — 다음 순찰이 새로 부름`);
-  if (judged && !judged.ok) finds.unshift(planIdea({ title: next.title, plan: next.plan, why: judged.why }));
+  if (judged && !judged.ok) finds.unshift(planIdea({ title: next.title, plan: next.plan, why: judged.why, held: judged.held }));
   const { filed: listed, failed } = await listFinds(gh, finds, found);
   const outside = judged && !judged.ok ? `쓴 계획이 로드맵 일이 아님(${judged.why})${listed.length ? "" : " — 아이디어함에 올리지 못함"}` : "";
   const end = runResult({ list: !!g.list, planOk: !!judged?.ok, wrote: !!read(".orch/NEXT_PLAN.md").trim(), error: next.error, outside, none, found: foundState, filed: listed.length, failed });

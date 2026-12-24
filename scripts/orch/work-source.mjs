@@ -20,37 +20,43 @@ const LEFT = ["doing", "todo"];
 /** 자동 모드가 스스로 쓴 계획인가. */
 export const selfWritten = (issue) => String(issue?.body ?? "").includes(PLAN_MARK);
 
+async function readText(gh, ref) {   // 파일이 없으면 null
+  const f = await gh.get(`/contents/${ROADMAP}?ref=${encodeURIComponent(ref)}`, { allow404: true });
+  if (f && typeof f.content !== "string") throw new Error("내용 없음");
+  return f && Buffer.from(f.content, "base64").toString("utf8");
+}
 const parseRoadmap = (text) => { try { const j = JSON.parse(text); return j && typeof j === "object" && !Array.isArray(j) ? j : null; } catch { return null; } };
 /** 이 프로젝트의 로드맵 일을 저절로 해도 되나(맨 위 `auto` 칸): "on"(칸이 없어도) · "hold"(사용자가 멈춰 둠) · null(깨졌거나 모르는 값). */
 export function roadmapAuto(text) {
   const raw = parseRoadmap(text);
   return !raw ? null : raw.auto === undefined ? "on" : ["on", "hold"].includes(raw.auto) ? raw.auto : null;
 }
-/** 로드맵 글에서 저절로 시작해도 되는 단계(status가 doing·todo). phases가 없거나 멈춰 두었으면 [], 글이 깨졌거나 모양이 다르면 null(모름). */
+/** main의 멈춤 값을 GitHub에서: "on" · "hold" · null(못 읽음·모르는 값). 파일이 없으면 "on"(멈춘 적 없음). 기다리던 자동 계획을 시작하기 직전에도 본다(main.mjs startWaiting). */
+export async function readAuto(gh) {
+  try { const text = await readText(gh, "main"); return text === null ? "on" : roadmapAuto(text); } catch { return null; }
+}
+/** 멈춰 둔 프로젝트의 단계 목록: 저절로 시작할 것이 없다(빈 목록). 로드맵이 끝나서 빈 것과 가리려고 따로 둔다. */
+export const HELD = Object.freeze([]);
+/** 로드맵 글에서 남은 단계(status가 doing·todo). phases가 없으면 [], 글이 깨졌거나 모양이 다르면 null(모름). 멈춤(auto)은 보지 않는다 — readPhases가 main의 것만 본다. */
 export function openPhases(text) {
-  const raw = parseRoadmap(text), auto = roadmapAuto(text);
-  if (auto === null) return null;
-  if (auto === "hold" || raw.phases === undefined || raw.phases === null) return [];
+  const raw = parseRoadmap(text);
+  if (!raw) return null;
+  if (raw.phases === undefined || raw.phases === null) return [];
   if (!Array.isArray(raw.phases)) return null;
   return raw.phases.filter((p) => LEFT.includes(p?.status) && ["string", "number"].includes(typeof p.id))
     .map((p) => ({ id: String(p.id).trim(), title: C.oneLine(p.title, 80), status: p.status, note: C.oneLine(p.note, 600) })).filter((p) => p.id);
 }
 
 /**
- * GitHub에서 읽은 남은 단계. 파일이 없으면 [], 못 읽거나 깨졌으면 null.
+ * GitHub에서 읽은 남은 단계. 파일이 없으면 [], 멈춰 두었으면 HELD, 못 읽거나 깨졌으면 null.
  * 멈춤(auto)은 언제나 main의 것을 따른다 — 앞 계획의 갈래는 멈추기 전에 갈라졌을 수 있다.
  * @param ref 앞 계획이 끝나는 중이면 그 갈래(prewrite.lookAt). 갈래가 그새 합쳐져 지워졌으면 main을 본다.
  */
 export async function readPhases(gh, ref = "main") {
-  const text = async (r) => {   // 파일이 없으면 null
-    const f = await gh.get(`/contents/${ROADMAP}?ref=${encodeURIComponent(r)}`, { allow404: true });
-    if (f && typeof f.content !== "string") throw new Error("내용 없음");
-    return f && Buffer.from(f.content, "base64").toString("utf8");
-  };
   try {
-    const main = await text("main"), auto = main === null ? "on" : roadmapAuto(main);
-    if (auto !== "on") return auto && [];   // 멈춰 둠 → 없음, 모름 → 모름
-    const own = ref === "main" ? main : (await text(ref)) ?? main;
+    const main = await readText(gh, "main"), auto = main === null ? "on" : roadmapAuto(main);
+    if (auto !== "on") return auto && HELD;
+    const own = ref === "main" ? main : (await readText(gh, ref)) ?? main;
     return own === null ? [] : openPhases(own);
   } catch (e) {
     console.log(`[work-source] 로드맵 읽기 실패 (${e?.status ?? e?.message ?? "오류"})`);
@@ -62,12 +68,13 @@ export async function readPhases(gh, ref = "main") {
  * 이 계획을 저절로 시작해도 되나.
  * @param phases openPhases 결과(null = 못 읽음)
  * @param review 마지막 감사(plan-review.previousReviews). 아직 감사 전(계획을 올릴 때)이면 null → 단계만 본다. 시작할 때는 startPlan이 감사의 답까지 확인한다
- * @returns {{ ok: boolean, unknown?: boolean, why: string }} unknown = 모름: 시작도 목록에 옮기기도 하지 않고 다음에 다시 본다
+ * @returns {{ ok: boolean, unknown?: boolean, held?: boolean, why: string }} held = 로드맵을 멈춰 둬서(풀면 다시 계획할 수 있는 일) unknown = 모름: 시작도 목록에 옮기기도 하지 않고 다음에 다시 본다
  */
 export function mayStart(issue, phases, review = null) {
   if (!selfWritten(issue)) return { ok: true, why: "시킨 일" };
   if (!Array.isArray(phases)) return { ok: false, unknown: true, why: `${ROADMAP}을 읽지 못해 로드맵 일인지 확인할 수 없음` };
-  if (!phases.length) return { ok: false, why: "저절로 시작할 로드맵 단계가 없음(모두 끝났거나 멈춰 둠)" };
+  if (phases === HELD) return { ok: false, held: true, why: "이 프로젝트의 로드맵 일을 멈춰 둠" };
+  if (!phases.length) return { ok: false, why: "로드맵에 남은 단계가 없음" };
   // 시안은 AI 감사를 거치지 않아 로드맵 일인지 답할 감사가 없다 — 자동 모드가 스스로 만든 시안은 시작하지 않는다
   if (C.isMockupIssue(issue)) return { ok: false, why: "화면 시안은 시키신 것만 시작함" };
   const id = String(C.boardFields(issue.body).phase ?? "").trim(), phase = phases.find((p) => p.id === id);
@@ -92,7 +99,7 @@ export async function startPlan(gh, issue, review = null) {
     if (!j.ok) {
       const now = await gh.get(`/issues/${n}`);
       if (now.state !== "open" || C.planStopLabel(now)) return "held";
-      const idea = await fileFound(gh, planIdea({ title: issue.title, plan: p.ok ? p.plan : null, why: j.why, from: n }));
+      const idea = await fileFound(gh, planIdea({ title: issue.title, plan: p.ok ? p.plan : null, why: j.why, from: n, held: j.held }));
       await gh.post(`/issues/${n}/comments`, { body: `📋 시작하지 않고 아이디어함으로 옮겼습니다(#${idea}): ${j.why}. 자동 모드는 시키신 일과 로드맵에 남은 일만 저절로 시작합니다.\n\n하시려면 PM에게 말씀해 주세요. 이 계획 그대로면 Issue를 다시 열고 \`orch:go\`를 붙여도 됩니다.` });
       await gh.patch(`/issues/${n}`, { state: "closed", state_reason: "not_planned" });
       console.log(`[work-source] #${n}: ${j.why} → #${idea}`);
@@ -112,6 +119,8 @@ const HEAD_RE = /^\[(idea|plan)\]\s*/i;
 export const foundKey = (title) => letters(String(title ?? "").replace(HEAD_RE, ""));
 /** 라벨 orch:found가 붙은 Issue 전부(닫힌 것 = 하기로 했거나 안 하기로 한 것). */
 export const readFound = async (gh) => (await gh.all(`/issues?labels=${encodeURIComponent(FOUND_LABEL)}&state=all`)).filter((i) => !i.pull_request);
+/** AI에게 '다시 계획하지 말라'고 보여 줄 것만: 로드맵을 멈춰 둬서 옮긴 일(held)은 뺀다 — 멈춤을 풀면 그 일을 다시 계획해야 한다. */
+export const settledFound = (found) => (found ?? []).filter((i) => !readMarker(i.body, "found")?.held);
 export const openFound = (found) => (found ?? []).filter((i) => i.state === "open");
 
 const FOUND_KEYS = [["why", "왜"], ["how", "무엇을 어떻게"]];
@@ -129,9 +138,9 @@ export function readFinds(text) {
   return { items, state: items.length ? "items" : Array.isArray(j) && !j.length ? "empty" : "broken" };
 }
 /** 쓴 계획을 찾은 일 하나로. from이 있으면 그 Issue 번호(같은 계획을 두 번 올리지 않게). */
-export function planIdea({ title, plan, why, from = null }) {
+export function planIdea({ title, plan, why, from = null, held = false }) {
   const steps = (plan?.steps ?? []).map((s, i) => `${i + 1}. ${C.oneLine(s.title, 160)}`).join("\n");
-  return { title: C.oneLine(String(title ?? "").replace(HEAD_RE, ""), 80), why: `${why}.`, how: [plan?.goal, steps, from ? `써 둔 계획: #${from}` : ""].filter(Boolean).join("\n"), ...(from ? { from } : {}) };
+  return { title: C.oneLine(String(title ?? "").replace(HEAD_RE, ""), 80), why: `${why}.`, how: [plan?.goal, steps, from ? `써 둔 계획: #${from}` : ""].filter(Boolean).join("\n"), ...(from ? { from } : {}), ...(held ? { held } : {}) };
 }
 // 찾은 일의 글은 AI가 쓴다 — 자동 계획 표시·엔진 표식을 흉내 낸 글이 섞이지 않게 HTML 주석은 지운다.
 // 한 번만 지우면 겹쳐 쓴 글("<!<!----")이 지운 뒤 다시 주석이 되므로 더 없을 때까지.
@@ -140,7 +149,7 @@ export function foundBody(item) {
   return [
     "자동 모드가 찾은 일입니다. **아직 시작하지 않았고, 저절로 시작하지 않습니다.** 하시려면 PM에게 번호로 말씀해 주세요. 안 하실 거면 '계획 안 함(not planned)'으로 닫아 주세요.",
     ...FOUND_KEYS.filter(([k]) => item[k]).map(([k, name]) => `**${name}**\n${plainText(item[k])}`),
-    writeMarker("found", { from: item.from ?? null }),
+    writeMarker("found", { from: item.from ?? null, ...(item.held ? { held: true } : {}) }),
   ].join("\n\n");
 }
 /** 찾은 일 하나를 아이디어함에. 같은 계획(from)이나 같은 제목이 이미 있으면(닫힌 것 포함) 새로 만들지 않고 그 번호. */

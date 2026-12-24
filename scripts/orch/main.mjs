@@ -25,7 +25,7 @@ import { checkOwnToken } from "./token-check.mjs";
 import { checkSetup, ENGINE_LABELS, HUB } from "./setup-check.mjs";
 import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
 import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
-import { startPlan } from "./work-source.mjs";   // 2.245.0 저절로 시작해도 되는 일인지 한 곳
+import { startPlan, selfWritten, readAuto } from "./work-source.mjs";   // 2.245.0 저절로 시작해도 되는 일인지 한 곳
 import { nearlyDone, prewritten, baseLost } from "./prewrite.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
 import { previousReviews, planHash, autoNext, capAfter, MAX_ROUNDS } from "./plan-review.mjs";
@@ -2333,6 +2333,11 @@ async function pendingDeps(after) {
   return open;
 }
 
+/** 2.246.0: 멈춰 둬서 기다린다는 안내는 계획마다 한 번(순찰마다 되풀이하지 않게. 댓글을 못 읽으면 다음에). */
+async function tellHeld(n) {
+  const MARK = "<!-- orch-roadmap-held -->", cs = await gh().all(`/issues/${n}/comments`).catch(() => null);
+  if (cs && !cs.some((c) => String(c.body ?? "").includes(MARK))) await tell(n, `⏸ 이 프로젝트의 로드맵 일을 멈춰 두어 시작하지 않고 기다립니다. 멈춤을 풀면 자동으로 시작합니다. 이 계획만 지금 하시려면 다른 계획이 돌고 있지 않을 때 \`orch:go\`를 붙여 주세요.\n${MARK}`);
+}
 /** 방금 끝난 계획을 기다리던(orch:wait) 계획 중 선행 계획이 모두 끝난 것을 시작한다. */
 let STARTING_WAITING = false;
 async function startWaiting(doneN) {
@@ -2344,6 +2349,7 @@ async function startWaitingInner(doneN) {
   // 사람이 쓴 계획·사람이 orch:go로 재개한 멈춘 run은 사람의 판단이라 그대로 둔다.
   const alert = openAlert(await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => []));
   const waiting = await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.wait)}&state=open&per_page=50`).catch(() => []);
+  let hold = null;   // 2.246.0 로드맵 멈춤(필요할 때 한 번만 읽음)
   const startedNow = [];   // 2.191.0: 이번에 시작한 run(라벨이 목록에 늦게 보일 수 있어 따로 셈)
   for (const is of [...(waiting ?? [])].sort((a, b) => a.number - b.number)) {
     if (is.pull_request) continue;
@@ -2355,6 +2361,12 @@ async function startWaitingInner(doneN) {
     if (!ls && w.plan.after?.length) {
       if (await dropPrewritten(w)) continue;   // 2.221.0
       if ((await pendingDeps(w.plan.after)).length) continue;
+    }
+    // 2.246.0: 기다리는 사이 사용자가 이 프로젝트의 로드맵을 멈췄으면(또는 멈췄는지 못 읽으면) 자동 모드가 쓴 계획은 시작하지 않는다 — 멈춤을 풀면 다음 순찰(G1)이
+    // 시작한다. 시작 라벨을 붙일 때만 보면, 미리 써 두고 기다리던 계획이 앞 계획이 끝나는 순간 시작한다(12-24 퀀트 #771이 #766 뒤에서 그랬음).
+    if (!ls && selfWritten(w.issue)) {
+      hold ??= { auto: await readAuto(ro()) };
+      if (hold.auto !== "on") { log(`startWaiting #${w.n} held: roadmap auto=${hold.auto}`); if (hold.auto === "hold") await tellHeld(w.n); continue; }
     }
     // 미리 쓴 계획은 자동 모드면 아래 '하나씩·겹침' 규칙으로, 꺼져 있으면 사람이 쓴 계획처럼 바로 시작한다.
     if (!ls && w.plan.after?.length && !(SW().auto && prewritten(w.issue, w.plan))) {

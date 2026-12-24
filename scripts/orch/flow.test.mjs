@@ -204,7 +204,7 @@ function fakeGitHub() {
       return json(200, c);
     }
     if (p === "/contents/scripts/screens/run.mjs") return db.screensRun ? json(200, { sha: "screens-run", content: "" }) : json(404, {});   // 2.141.0 화면 시안
-    if (p === "/contents/docs/roadmap.json") return db.roadmap === "fail" ? json(500, {}) : db.roadmap ? json(200, { content: Buffer.from(JSON.stringify({ phases: db.roadmap })).toString("base64") }) : json(404, {});   // 2.245.0
+    if (p === "/contents/docs/roadmap.json") return db.roadmap === "fail" ? json(500, {}) : db.roadmap ? json(200, { content: Buffer.from(JSON.stringify({ auto: db.roadmapAuto, phases: db.roadmap })).toString("base64") }) : json(404, {});   // 2.245.0
     if (p === "/contents/docs/impact-map.json" && db.impactFail) return json(500, {});
     if (p === "/contents/docs/impact-map.json") return db.impactMap ? json(200, { content: Buffer.from(JSON.stringify(db.impactMap)).toString("base64") }) : json(404, {});   // 2.120.0
     if (p === "/contents/package.json") {
@@ -8482,6 +8482,37 @@ test("2.214.0 [시간] Claude 대체 검수가 사용량 한도로 판정 없이
   assert.equal(state(n).status, "finalizing");
   // 한도 시각이 없는 ERROR는 예전처럼(다시 시도 → 중단): 위 'fallback review ERROR' 테스트가 지킴
   assert.match(C.claudeReviewComment({ sha: "a".repeat(40), verdict: "ERROR", summary: "s", findings: [], runUrl: "u", limitUntil: until }), /Claude 사용량 한도:.*다시 검수/);
+});
+
+// 재발 방지: 12-24 퀀트 #771은 미리 써 두고 #766을 기다리다, 멈추라고 하신 뒤 #766이 끝나는 순간 시작했다(#1003 검수 지적).
+test("2.246.0 로드맵 멈춤: 기다리던 자동 계획은 멈춘 동안(또는 멈췄는지 못 읽으면) 시작하지 않고, 풀면 순찰이 시작한다. 시킨 계획은 멈춰도 시작", async (t) => {
+  t.after(() => { db.roadmap = null; db.roadmapAuto = undefined; });
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    const wait = (body) => { closeOthers(); const p = db.newIssue(body); p.labels.push({ name: "orch:wait" }); return p; };
+    const notes = (n) => (db.comments[n] ?? []).filter((c) => c.body.includes("orch-roadmap-held")).length;
+    const cancel = (p) => fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[p.number] });
+    db.roadmap = [{ id: "1", title: "t", status: "doing" }];
+    const front = db.newIssue(plan(1)); front.body = C.composeBody(front.body, C.parsePlan(front.body).plan, { v: 1, issue: front.number, status: "done", step: 1, updatedAt: new Date().toISOString() });
+    Object.assign(front, { state: "closed", closed_at: new Date().toISOString(), labels: [{ name: "orch:done" }] });
+    for (const [name, extra] of [["차례를 기다림", {}], ["앞 계획(after)을 기다림", { after: [front.number] }]]) {
+      db.roadmapAuto = "hold";
+      const p = wait(`${AUTO_PLAN}\n${plan(1, { phase: "1", ...extra })}`);
+      await fire("schedule", {}); await fire("schedule", {});
+      assert.equal(state(p.number), null, name); assert.ok(labels(p.number).includes("orch:wait"), name);
+      assert.equal(notes(p.number), 1, `${name}: 안내는 한 번`);
+      db.roadmapAuto = "모르는 값"; await fire("schedule", {});
+      assert.equal(state(p.number), null, `${name}: 모르는 값`);
+      const map = db.roadmap; db.roadmap = "fail"; await fire("schedule", {}); db.roadmap = map;
+      assert.equal(state(p.number), null, `${name}: 못 읽음`);
+      db.roadmapAuto = undefined; await fire("schedule", {});
+      assert.equal(state(p.number)?.status, "implementing", `${name}: 풀면 시작`);
+      await cancel(p);
+    }
+    db.roadmapAuto = "hold";
+    const asked = wait(plan(1)); await fire("schedule", {});
+    assert.equal(state(asked.number)?.status, "implementing", "시킨 계획");
+    await cancel(asked);
+  });
 });
 
 test("2.221.0 다음 계획 미리 쓰기: 마지막 스텝 PR이 열리면 부르고, 써 둔 계획은 앞 계획이 끝나야 시작한다", async (t) => {
