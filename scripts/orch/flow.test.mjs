@@ -5383,13 +5383,14 @@ test("2.253.0 [순서·설정] 초안: 감사받는 동안 쓴 것을 진짜 준
 });
 
 test("2.253.0 [겹침·순서] 감사 중인 계획을 취소하거나 닫으면 도는 초안 실행을 멈추고 갈래를 지운다. 다른 계획의 초안은 그대로다", async () => {
-  for (const how of ["취소", "닫기"]) {
+  for (const how of ["취소", "본문이 깨진 뒤 취소", "닫기", "차례를 기다리다 닫기"]) {
     closeOthers();
-    const issue = db.newIssue(plan(1), OWNER, { labels: [{ name: "orch:plan" }], title: "[plan] 감사 중" }), n = issue.number, ref = `orch/draft-${n}`, other = `orch/draft-${n + 900}`;
+    const issue = db.newIssue(how.startsWith("본문") ? "계획\n\n```json\n{깨짐\n```" : plan(1), OWNER, { labels: [{ name: "orch:plan" }], title: "[plan] 감사 중" }), n = issue.number, ref = `orch/draft-${n}`, other = `orch/draft-${n + 900}`;
     db.refs[ref] = db.refs[other] = H("dd"); db.cancelledRuns = [];
     db.workRuns = [n, n + 900].map((x, i) => ({ id: 9600 + i, status: "in_progress", display_title: `claude-work #${x} implement step draft`, created_at: new Date().toISOString() }));
     try {
-      if (how === "취소") { issue.labels.push({ name: C.LABELS.cancel }); await fire("issues", { action: "labeled", label: { name: C.LABELS.cancel }, sender: OWNER, issue }); assert.equal(state(n).status, "cancelled"); }
+      if (how.startsWith("차례")) issue.labels.push({ name: C.LABELS.wait });
+      if (how.endsWith("취소")) { issue.labels.push({ name: C.LABELS.cancel }); await fire("issues", { action: "labeled", label: { name: C.LABELS.cancel }, sender: OWNER, issue }); if (how === "취소") assert.equal(state(n).status, "cancelled"); }
       else { issue.state = "closed"; await fire("issues", { action: "closed", sender: OWNER, issue }); }
       assert.deepEqual(db.cancelledRuns, [9600], how); assert.equal(db.refs[ref], undefined, how); assert.ok(db.refs[other], how);
     } finally { db.workRuns = []; delete db.refs[other]; issue.state = "closed"; }

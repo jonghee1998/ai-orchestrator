@@ -1202,10 +1202,10 @@ async function cancel(run, sender, why, byLabel = false) {
   if (unstarted && !run.plan) {
     await setLabels(run.n, [], [C.LABELS.go, C.LABELS.starting, C.LABELS.cancel]);   // 순찰(G10·G13)이 다시 시작하지 않게 시작 라벨도
     await tell(run.n, `ℹ️ 계획을 읽을 수 없어 취소 표시를 남기지 못했어요(${run.planError}). 그만두려면 Issue를 닫아 주세요.`);
-    return;
+    return stopDraft(run.n);
   }
   // 2.253.0: 시작 전에 닫은 계획에는 저장할 상태가 없지만, 감사와 나란히 쓰던 초안은 멈춘다.
-  if (!waiting && !unstarted && !st && run.issue.state === "closed" && C.isPlanIssue(run.issue)) { await stopRunJobs(run.n); return dropDraft(run.n); }
+  if (!waiting && !unstarted && !st && run.issue.state === "closed" && C.isPlanIssue(run.issue)) return stopDraft(run.n);
   if (!waiting && !unstarted && (!st || R.ENDED.includes(st.status))) return;
   // 2.238.0: 기다림·시작 라벨은 취소 상태를 저장하기 전에 뗀다 — 'cancelled + orch:wait'가 잠깐이라도 보이면 그 사이 순찰이 '취소 뒤 다시 orch:go'로 읽고 시작한다.
   // 뗀 뒤 다시 읽는다: 떼기 전에 순찰이 이미 시작했으면 진행 중인 run으로 취소한다.
@@ -1221,8 +1221,7 @@ async function cancel(run, sender, why, byLabel = false) {
     await setLabels(run.n, [], drop);   // 저장하기 전에 떼고 뒤에 한 번 더 — 그 사이 끼어든 기다림·시작이 붙인 라벨까지
     await closeCancelledAutoPlan(run);
     await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
-    await stopRunJobs(run.n);   // 2.253.0: 시작 전에 도는 작업은 감사와 나란히 쓰던 초안뿐이다
-    return dropDraft(run.n);
+    return stopDraft(run.n);
   }
   // 동시 실행 run은 모든 레인 PR을 닫는다(2.23.0).
   const prs = isLaneRun(st) ? Object.values(st.lanes).map((l) => l.pr).filter(Boolean) : st.pr ? [st.pr] : [];
@@ -1256,6 +1255,11 @@ async function stopRunJobs(n) {
   }
 }
 
+/** 2.253.0: 시작 전에 취소·닫힌 계획에 도는 작업은 감사와 나란히 쓰던 초안뿐이다 — 멈추고 갈래도 지운다. */
+async function stopDraft(n) {
+  await stopRunJobs(n);
+  await dropDraft(n);
+}
 /** 2.253.0: 취소·닫힘이면 초안 갈래를 지운다 — 이미 끝나 가던 초안이 올라가거나(draft.save) 다음 시작이 줍지 않게. */
 async function dropDraft(n) {
   const ref = `/heads/${encodeURIComponent(draftBranch(n))}`;
