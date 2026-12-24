@@ -168,7 +168,7 @@ async function save(run, patch, logLine, { mark = null } = {}) {
       }
       const pick = C.saveBase(run.state, fresh, patch, R.LANE_HALTED);
       if (pick.race) throw new HaltedRace(run.n, pick.race);
-      // 2.184.0 검수 #875: 다시 읽은 상태 위에 쓸 때도 이 이벤트가 메모리에서만 바꾼 값(예: 마지막 스텝 passed·stepInfo)은 살린다.
+      // 2.184.0 검수 #875: 다시 읽은 상태 위에 쓸 때도 이 이벤트가 메모리에서만 바꾼 값(예: 이미 합쳐진 PR 재개가 onPass 전에 고친 status·reason·engineSha)은 살린다.
       // persisted를 모르는 run(직접 만든 보기)은 메모리 값을 고를 수 없으니 예전처럼 처음 읽은 상태 위에 쓴다.
       if (pick.base !== run.state && run.persisted) { base = { ...pick.base, ...C.localDelta(run.state, run.persisted) }; issueBody = live.body; }
     }
@@ -850,13 +850,21 @@ async function resumePlanBlock(run) {
     `▶️ 재개: 계획을 다시 읽었습니다. ${lanes ? "레인마다 멈춘 곳부터" : `멈춘 곳(${from})부터`} 이어 갑니다.`);
   await markRunning(run);
   const fresh = await loadRun(run.n);
-  if (R.finalLeft(fresh.state, fresh.plan)) return openFinal(fresh);   // 2.258.2: 모두 통과한 뒤 멈춘 것
+  if (R.passedNext(fresh.state, fresh.plan)) return afterPassed(fresh);   // 2.258.2: 통과한 뒤 멈춘 것
   if (!lanes) {
     if (["implementing", "fixing", "reviewing"].includes(from)) return continueAt(fresh);
     return watchOne(run.n);
   }
   for (const k of Object.keys(fresh.state.lanes ?? {})) await continueAt(laneView(fresh, k));
   return withRunLock(run.n, async () => schedule(await loadShared(run.n)));
+}
+
+/** 2.258.2: 지금 스텝이 이미 통과한 계획(R.passedNext)을 이어 간다 — 최종 PR, 그새 사람이 스텝을 더했으면 그 스텝부터. */
+async function afterPassed(run) {
+  const next = R.passedNext(run.state, run.plan);
+  if (next === "final") return openFinal(run);
+  await save(run, { step: next, attempt: 1, retries: 0, impl: null, requestedAt: now(), redispatchedAt: null, conflictRedo: 0, ...pinNow() }, `▶️ 계획에 단계가 더해져 Step ${next} 구현을 시작합니다.`);
+  return dispatchWork(run, "implement");
 }
 
 /** PM 진단(pm-unblock)을 지금 부를 수 있나: 자동 모드, Codex나 Opus가 켜짐, 일시정지·주간 잠금이 아님. */
@@ -1024,11 +1032,11 @@ async function startRun(run, sender) {
   // 동시 실행 run도 레인별 자리·PR을 그대로 둔다(일반 레인 재개는 열린 PR을 닫고 새로 구현하므로 그보다 먼저 본다).
   if (st?.status === "blocked" && st.blockKind === "plan" && st.planFrom) return resumePlanBlock(run);
   if (st?.status === "blocked" && isLaneRun(st)) return resumeLanes(run);
-  // 2.258.2: 모든 스텝을 합친 뒤 최종 PR을 못 열어 멈춘 계획 — 마지막 스텝을 다시 만들지 않고 최종 PR부터(실패하면 L2가 다시 한다)
-  if (st?.status === "blocked" && R.finalLeft({ ...st, status: "implementing" }, run.plan)) {
-    await save(run, { status: "implementing", reason: null, requestedAt: now(), ...pinNow() }, "▶️ 재개: 모든 단계가 통과했으므로 최종 PR을 엽니다.");
+  // 2.258.2: 모든 스텝을 합친 뒤 최종 PR을 못 열어 멈춘 계획 — 마지막 스텝을 다시 만들지 않고 이어 간다(실패하면 L2가 다시 한다)
+  if (st?.status === "blocked" && R.passedNext({ ...st, status: "implementing" }, run.plan)) {
+    await save(run, { status: "implementing", reason: null, requestedAt: now(), ...pinNow() }, "▶️ 재개: 통과한 단계는 다시 만들지 않고 그다음부터 이어 갑니다.");
     await markRunning(run, [C.LABELS.blocked, C.LABELS.wait]);
-    return openFinal(await loadRun(run.n));
+    return afterPassed(run);   // 다시 읽지 않는다: 그새 취소됐으면 다음 저장이 알아채고 그만둔다(새로 읽은 '취소됨' 위에는 덮어쓴다)
   }
   if (st?.status === "blocked") {
     const pr = st.pr ? await gh().get(`/pulls/${st.pr}`, { allow404: true }) : null;
@@ -3113,10 +3121,11 @@ async function watchOne(n) {
   const base = await loadRun(n);
   if (await haltBrokenPlan(base)) return;   // 2.100.9
   if (!base?.state || !base.plan) return;
-  if (R.finalLeft(base.state, base.plan)) {
+  const next = R.passedNext(base.state, base.plan);
+  if (next) {
     if (!R.recoverMergedDue(base.state.updatedAt)) return;   // 방금 합친 것 — 그 실행이 최종 PR을 여는 중. 아래 규칙은 맡긴 시각을 봐서 합친 단계를 다시 만든다
-    log(`patrol #${n} L2: openFinal`);
-    try { await openFinal(base); } catch (e) {   // 계속 못 열면 말없이 되풀이하지 않고 멈추고 알린다(전에는 R8이 하던 일)
+    log(`patrol #${n} L2: ${next === "final" ? "openFinal" : `step ${next}`}`);
+    try { await afterPassed(base); } catch (e) {   // 계속 못 열면 말없이 되풀이하지 않고 멈추고 알린다(전에는 R8이 하던 일)
       if (RACE_ERRORS.has(e?.name) || R.minutesSince(base.state.updatedAt) <= R.TIMERS.workIdleMin) throw e;
       return block(base, `모든 단계가 통과했지만 최종 PR을 열지 못했습니다: ${C.oneLine(e.message, 300)}`, null, "work");
     }

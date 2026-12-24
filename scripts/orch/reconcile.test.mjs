@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { alertBody, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
-import { finalLeft, cutStart, CUT_START_MARK, CUT_START_MAX, labelRepair, TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, missedGo, planOpen, planNextBusy, stalePlan, cancelledState, staleRetries, STALE_PLAN_MARK, PLAN_RETRY_MAX, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
+import { finalLeft, passedNext, cutStart, CUT_START_MARK, CUT_START_MAX, labelRepair, TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, missedGo, planOpen, planNextBusy, stalePlan, cancelledState, staleRetries, STALE_PLAN_MARK, PLAN_RETRY_MAX, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
 import * as C from "./core.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -129,8 +129,9 @@ const CASES = {
          assert.equal(laneIdle({ status: "implementing" }), false, "순차 run(예전 상태)");
          for (const status of LANE_HALTED) assert.equal(laneIdle({ status, lanes: {} }), false, `${status}는 건드리지 않음`);
        }],
-  L2: [() => assert.equal(finalLeft({ status: "implementing", pr: null, lanes: null, passed: { 1: 5 } }, { steps: [{ id: 1 }] }), true, "모두 통과했는데 최종 PR이 없음"),
+  L2: [() => { assert.equal(passedNext({ status: "implementing", step: 1, passed: { 1: 5 } }, { steps: [{ id: 1 }, { id: 2 }] }), 2, "그새 스텝이 늘면 그 스텝부터"); assert.equal(finalLeft({ status: "implementing", pr: null, lanes: null, passed: { 1: 5 } }, { steps: [{ id: 1 }] }), true, "모두 통과했는데 최종 PR이 없음"); },
        () => {
+         assert.equal(passedNext({ status: "implementing", step: 2, passed: { 1: 5 } }, { steps: [{ id: 1 }, { id: 2 }] }), null, "다음 스텝을 만드는 중");
          assert.equal(finalLeft({ status: "implementing", passed: {} }, { steps: [{ id: 1 }] }), false, "아직 만드는 중");
          assert.equal(finalLeft({ status: "finalizing", finalPr: 9, passed: { 1: 5 } }, { steps: [{ id: 1 }] }), false, "최종 PR이 있음");
          assert.equal(finalLeft({ status: "implementing", passed: { 1: 5 } }, null), false, "계획을 못 읽음");

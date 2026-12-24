@@ -75,7 +75,7 @@ export function cancelledUnderneath(loaded, fresh, patch) {
 
 /**
  * 2.184.0 검수 #875: 이 이벤트가 메모리에서만 바꾼(아직 저장 안 한) 값 — 저장 기준을 다시 읽은 상태로 바꿔도 잃지 않게 얹는다.
- * 예: 한 스텝씩 도는 run의 onPass는 마지막 스텝 통과 기록(passed·stepInfo)을 run.state에만 넣고 openFinal 저장 patch에는 안 넣음.
+ * 예: 이미 합쳐진 스텝 PR의 재개는 status·reason·engineSha를 run.state에만 고쳐 두고 onPass 저장에 함께 싣는다.
  * current·persisted: 지금 메모리 상태와 마지막으로 읽거나 저장한 상태. 키마다 JSON으로 비교해 다른 키만 돌려준다(지운 키는 null).
  */
 export function localDelta(current, persisted) {

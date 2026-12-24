@@ -78,7 +78,7 @@ export const RULES = Object.freeze([
   { id: "R14", status: "reviewing", when: `스텝 PR이 합쳐졌는데 ${TIMERS.recoverMergedMin}분째 '검수 중'`, then: "통과 마무리(다음 스텝으로)" },
   { id: "R15", status: "blocked", when: "중단 때 관문(일시정지·자동 모드)이 닫혔거나 진단할 AI가 모두 사용량 한도라(2.214.0) PM 진단을 못 불렀고 지금은 열림(중단당 한 번)", then: "PM 진단(pm-unblock) 부르기" },
   { id: "L1", status: "레인", when: "병렬 run(2.23.0)인데 진행 중인 레인이 없고 끝나지도 않음", then: "다음 스텝 시작 또는 최종 PR" },
-  { id: "L2", status: "implementing", when: `모든 스텝이 통과했는데 최종 PR이 ${TIMERS.recoverMergedMin}분째 없음(2.258.2)`, then: `최종 PR 열기, ${TIMERS.workIdleMin}분 넘게 못 열면 이유를 적고 중단` },
+  { id: "L2", status: "implementing", when: `모든 스텝이 통과했는데 최종 PR이 ${TIMERS.recoverMergedMin}분째 없음(2.258.2)`, then: `최종 PR 열기(그새 스텝이 늘었으면 그 스텝부터), ${TIMERS.workIdleMin}분 넘게 못 열면 이유를 적고 중단` },
   { id: "P", status: "blocked", when: `중단된 지 ${TIMERS.parkMin}분`, then: "사람 판단 대기 — 다음 계획·순찰을 막지 않음" },
   { id: "G1", status: "-", when: "자동 모드, 진행 중인 run 없음 — 또는 진행 중이어도 기다리는 계획(시안·코드)이 있음(2.191.1)", then: "기다리던 계획 시작(진행 중이면 시안과, 진행 중인 run과 경로가 안 겹치고 상한 안인 코드 계획만)" },
   { id: "G2", status: "-", when: "자동 모드, 진행 중인 run과 열린 계획 없음", then: "다음 계획 쓰기(plan-next)" },
@@ -220,8 +220,13 @@ export function laneIdle(st) {
  * L2(2.258.2): 모든 스텝이 통과했는데 최종 PR을 열기 전에 실행이 끊겼나. 동시 실행 계획은 레인을 비우고 '구현 중'으로 저장한 뒤 최종 PR을 연다 —
  * 그 사이에 끊기면 R6이 이미 합친 마지막 스텝의 갈래로 PR을 또 열어 검수를 한 번 더 했다(한 자리씩 죽여 보는 시험이 찾음).
  */
-export const finalLeft = (st, plan) => st?.status === "implementing" && !st.pr && !st.finalPr && !(st.lanes && typeof st.lanes === "object")
-  && !!plan?.steps?.length && plan.steps.every((s) => st.passed?.[s.id]);
+export const finalLeft = (st, plan) => passedNext(st, plan) === "final";
+/** 지금 스텝이 이미 통과한 계획이 이어 갈 곳: "final"(모두 통과 — 최종 PR) | 다음 스텝 번호(최종 PR을 못 연 사이 사람이 스텝을 더함) | null(해당 없음). 순찰(L2)과 재개가 같이 쓴다. */
+export function passedNext(st, plan) {
+  if (st?.status !== "implementing" || st.pr || st.finalPr || (st.lanes && typeof st.lanes === "object") || !plan?.steps?.length) return null;
+  const left = plan.steps.find((s) => !st.passed?.[s.id]);
+  return !left ? "final" : st.passed?.[st.step] ? left.id : null;
+}
 
 /**
  * 저장소 전체 규칙(G1·G2). active: 사람 판단 대기가 아닌 진행 중 run이 있음.
