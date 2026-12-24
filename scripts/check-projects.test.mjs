@@ -453,3 +453,11 @@ test("U4 (2.130.0): 데이터만 기준 모드가 꺼졌거나 못 켜지면 WAR
   assert.match(lightTestProblems(d, [...files, "tests/test_x.py"]).warn.join(" "), /못 켜짐\(파이썬 데이터 테스트 쪽 tests\/test_x\.py/);
   fs.rmSync(d, { recursive: true, force: true });
 });
+
+test("2.246.0 로드맵 멈춤 칸(auto)은 on·hold만 — 잘못 적으면 자동 모드가 조용히 로드맵 일을 안 하므로 알린다", () => {
+  const d = makeProject(), f = path.join(d, "docs/roadmap.json"), map = JSON.parse(fs.readFileSync(f, "utf8"));
+  for (const [auto, level] of [[undefined, "OK"], ["on", "OK"], ["hold", "OK"], ["멈춤", "FAIL"], ["", "FAIL"], [true, "FAIL"]]) {
+    fs.writeFileSync(f, JSON.stringify({ ...map, auto }));
+    assert.equal(byId(checkProject(PROJ, d, reg))["D3 로드맵·구조"].level, level, String(auto));
+  }
+});

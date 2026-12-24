@@ -66,11 +66,11 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
   if (!Array.isArray(phases)) return { skip: true, reason: "docs/roadmap.json을 읽지 못함 — 로드맵에 남은 일인지 확인할 수 없어 쓰지 않음" };
   const list = !phases.length, st = readNextState(human?.body);
   if (list) {   // 2.245.0: 로드맵이 끝난 저장소 — 저절로 할 일이 없다. 찾은 일을 하루 한 번, 목록이 찰 때까지만 적는다
-    if (base) return { skip: true, reason: `진행 중인 run 이 있음 (#${blocker.number}) — 로드맵에 남은 단계가 없어 미리 쓸 것이 없음` };
+    if (base) return { skip: true, reason: `진행 중인 run 이 있음 (#${blocker.number}) — 저절로 시작할 로드맵 단계가 없어 미리 쓸 것이 없음` };
     if (found === null) return { skip: true, reason: "아이디어함의 찾은 일을 읽지 못함" };
-    if (found >= FOUND_MAX) return { skip: true, reason: `로드맵에 남은 단계가 없고, 찾은 일 ${found}개가 아이디어함에서 결정을 기다림` };
+    if (found >= FOUND_MAX) return { skip: true, reason: `저절로 시작할 로드맵 단계가 없고(모두 끝났거나 멈춰 둠), 찾은 일 ${found}개가 아이디어함에서 결정을 기다림` };
     const since = nowMs - Date.parse(st?.listAt ?? "");   // 기록이 없거나 깨졌거나(NaN) 앞날이면 쉬지 않음
-    if (since >= 0 && since < LIST_REST_H * 3600_000) return { skip: true, reason: `로드맵에 남은 단계가 없음 — 찾은 일은 ${LIST_REST_H}시간에 한 번만 살펴봄` };
+    if (since >= 0 && since < LIST_REST_H * 3600_000) return { skip: true, reason: `저절로 시작할 로드맵 단계가 없음(모두 끝났거나 멈춰 둠) — 찾은 일은 ${LIST_REST_H}시간에 한 번만 살펴봄` };
   }
   const today = kstDay(nowMs);
   const made = real.filter((i) => (i.body ?? "").includes(PLAN_MARK) && i.created_at && kstDay(Date.parse(i.created_at)) === today).length;
@@ -258,7 +258,7 @@ export function codexPrompt({ repo, phases = [], found = [], failures = [], done
     `## 읽을 것\n${CONTEXT_FILES}, 그리고 관련 소스·테스트.`,
     "## 정리할 것 (마크다운, 3000자 안팎)",
     phases.length ? "1. 지금 진행 중인 단계(아래 '로드맵에 남은 단계'의 첫 단계)와, 그 단계에서 아직 안 끝난 일 목록(완료 근거가 된 PR·파일을 함께)."
-      : "1. 로드맵에 남은 단계가 없다. 자동 모드는 새 계획을 쓰지 않고, 찾은 일을 목록으로만 사용자에게 보여 준다.",
+      : "1. 저절로 시작할 로드맵 단계가 없다(모두 끝났거나 사용자가 멈춰 둠). 자동 모드는 새 계획을 쓰지 않고, 찾은 일을 목록으로만 사용자에게 보여 준다.",
     "2. 다음에 할 만한 일 1~3개 후보: 각각 관련 파일·함수·줄 번호, 기존 테스트 파일과 바뀔 기대값, 재사용할 수 있는 기존 코드, 영향 범위, 위험(DB·인증·배포·외부 서비스). 후보마다 로드맵 남은 단계의 일인지(어느 단계, 근거가 된 문장), 아니면 그 밖(인수인계 '다음 할 일'·검수 지적·실패 알림)에서 본 일인지 적는다.",
     "   후보마다 **이미 된 일인지** 먼저 확인한다(2.72.0): 같은 기능의 파일·함수·워크플로가 이미 있는지, `docs/changes/`(변경 기록 파일)·`src/lib/patchnotes.ts`(있으면)·최근 머지된 PR에 같은 일이 있는지. 이미 됐으면 후보에서 빼고 '이미 됨: 인수인계 N번 — 근거(파일·패치노트 버전)'로 따로 적는다.",
     "3. 사람이 해야 하는 일(운영 배포, 비밀값·환경변수 설정, 외부 콘솔 작업, 사용자 확인)이 섞여 있으면 따로 표시.",
@@ -278,7 +278,7 @@ export function codexPrompt({ repo, phases = [], found = [], failures = [], done
 export function claudePrompt({ repo, facts, phases = [], found = [], parked = [], todos = [], prs = [], failures = [], done = [], handoff = "", codex = false, base = null }) {
   const room = Math.max(0, FOUND_MAX - openFound(found).length), list = !phases.length;
   return [
-    list ? `너는 ${repo} 의 PM(Claude)이다. 로드맵에 남은 단계가 없어 **새 계획을 쓰지 않는다**. 저장소를 살펴 고칠 만한 실제 문제를 찾아 목록으로만 적는다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일만 쓴다).`
+    list ? `너는 ${repo} 의 PM(Claude)이다. 저절로 시작할 로드맵 단계가 없어(모두 끝났거나 사용자가 멈춰 둠) **새 계획을 쓰지 않는다**. 저장소를 살펴 고칠 만한 실제 문제를 찾아 목록으로만 적는다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일만 쓴다).`
       : `너는 ${repo} 의 PM(Claude)이다. 자동 모드라 사람 없이 다음 계획을 쓴다. 저장소 코드는 바꾸지 않는다(.orch/ 결과 파일만 쓴다).`,
     `## 읽을 것\n${CONTEXT_FILES}. 아래 Codex 사전 분석을 참고하되, 계획에 쓰는 파일·함수·줄 번호는 직접 열어 확인한다.`,
     "## Codex 사전 분석",
@@ -492,7 +492,7 @@ async function prepare() {
     base = await lookAt(gh, issues.find((i) => i.number === g.base.number));
     if (!base) { const reason = `진행 중인 run 이 있음 (#${g.base.number})`; console.log(`[plan-next] skip: ${reason}`); setOutput("skip", "true"); setOutput("reason", reason); return; }
     phases = await readPhases(gh, base.ref);   // 앞 계획이 단계를 넘기는 중일 수 있어 그 갈래의 로드맵을 본다
-    if (!phases?.length) { const reason = `앞 계획 #${base.number}이 끝나면 로드맵에 남은 단계가 없음(또는 읽지 못함) — 미리 쓰지 않음`; console.log(`[plan-next] skip: ${reason}`); setOutput("skip", "true"); setOutput("reason", reason); return; }
+    if (!phases?.length) { const reason = `앞 계획 #${base.number}이 끝나면 저절로 시작할 로드맵 단계가 없음(또는 읽지 못함) — 미리 쓰지 않음`; console.log(`[plan-next] skip: ${reason}`); setOutput("skip", "true"); setOutput("reason", reason); return; }
     console.log(`[plan-next] 앞 계획 #${base.number}이 끝나는 중 — ${base.ref}를 보고 미리 씀${base.missing.length ? `(아직 없는 스텝 ${base.missing.map((s) => s.id).join(", ")})` : ""}`);
   }
   setOutput("base_ref", base?.ref ?? "");
@@ -584,9 +584,9 @@ export function runResult({ list, planOk = false, wrote = false, error = "비어
   if (found === "broken") return { kind: "fail", reason: "찾은 일 파일(.orch/FOUND.json)을 읽지 못함" };
   if (!list) return none ? { kind: "quiet", reason: none } : { kind: "fail", reason: outside || error };   // 남은 단계가 있는데 쓸 계획이 없음
   if (outside) return { kind: "quiet", reason: outside };
-  if (found === "items") return { kind: "quiet", reason: `로드맵에 남은 단계 없음 — ${filed ? `찾은 일 ${filed}개` : "아이디어함이 차서 더 올리지 않음"}` };
+  if (found === "items") return { kind: "quiet", reason: `시작할 로드맵 단계 없음 — ${filed ? `찾은 일 ${filed}개` : "아이디어함이 차서 더 올리지 않음"}` };
   if (none) return { kind: "quiet", reason: none };
-  return found === "empty" && !wrote ? { kind: "quiet", reason: "로드맵에 남은 단계 없음 — 찾은 일 없음" } : { kind: "fail", reason: error };
+  return found === "empty" && !wrote ? { kind: "quiet", reason: "시작할 로드맵 단계 없음 — 찾은 일 없음" } : { kind: "fail", reason: error };
 }
 
 async function publish() {

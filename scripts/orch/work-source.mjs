@@ -3,6 +3,7 @@
 // 인수인계·실패 알림에서 일을 골라 계속 시작했다(허브 #991). 승인은 자동으로 두고, 저절로 시작하는 일을 둘로 줄인다:
 //   (1) 시킨 일 — 사람이나 사람 대신 PM 대화가 쓴 계획(자동 계획 표시 PLAN_MARK가 없음)
 //   (2) 로드맵 일 — 자동 모드가 쓴 계획 중, 적힌 단계(phase)가 docs/roadmap.json에 아직 남아 있고(엔진이 직접 읽음) 감사도 그 단계의 일이라고 본 것
+//   로드맵 일도 사용자가 그 프로젝트를 멈춰 두었으면(docs/roadmap.json 맨 위 "auto": "hold", 2.246.0) 시작하지 않는다. 시킨 일은 그대로 시작한다.
 // 그 밖의 일은 시작하지 않고 아이디어함([idea] Issue, 라벨 orch:found)에 목록으로만 남긴다. 사용자가 고르면 PM이 계획을 새로 써 (1)이 된다.
 // 엔진이 계획에 시작 라벨을 붙이는 곳(감사 뒤·수정 뒤·순찰 G7)은 모두 startPlan을 거친다(work-source.test가 다른 길이 생기면 실패).
 // 사람이 직접 붙인 orch:go는 고른 것이므로 여기서 보지 않는다.
@@ -19,12 +20,17 @@ const LEFT = ["doing", "todo"];
 /** 자동 모드가 스스로 쓴 계획인가. */
 export const selfWritten = (issue) => String(issue?.body ?? "").includes(PLAN_MARK);
 
-/** 로드맵 글에서 남은 단계(status가 doing·todo). phases가 없으면 [](남은 단계 없음), 글이 깨졌거나 모양이 다르면 null(모름). */
+const parseRoadmap = (text) => { try { const j = JSON.parse(text); return j && typeof j === "object" && !Array.isArray(j) ? j : null; } catch { return null; } };
+/** 이 프로젝트의 로드맵 일을 저절로 해도 되나(맨 위 `auto` 칸): "on"(칸이 없어도) · "hold"(사용자가 멈춰 둠) · null(깨졌거나 모르는 값). */
+export function roadmapAuto(text) {
+  const raw = parseRoadmap(text);
+  return !raw ? null : raw.auto === undefined ? "on" : ["on", "hold"].includes(raw.auto) ? raw.auto : null;
+}
+/** 로드맵 글에서 저절로 시작해도 되는 단계(status가 doing·todo). phases가 없거나 멈춰 두었으면 [], 글이 깨졌거나 모양이 다르면 null(모름). */
 export function openPhases(text) {
-  let raw;
-  try { raw = JSON.parse(text); } catch { return null; }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  if (raw.phases === undefined || raw.phases === null) return [];
+  const raw = parseRoadmap(text), auto = roadmapAuto(text);
+  if (auto === null) return null;
+  if (auto === "hold" || raw.phases === undefined || raw.phases === null) return [];
   if (!Array.isArray(raw.phases)) return null;
   return raw.phases.filter((p) => LEFT.includes(p?.status) && ["string", "number"].includes(typeof p.id))
     .map((p) => ({ id: String(p.id).trim(), title: C.oneLine(p.title, 80), status: p.status, note: C.oneLine(p.note, 600) })).filter((p) => p.id);
@@ -32,13 +38,20 @@ export function openPhases(text) {
 
 /**
  * GitHub에서 읽은 남은 단계. 파일이 없으면 [], 못 읽거나 깨졌으면 null.
+ * 멈춤(auto)은 언제나 main의 것을 따른다 — 앞 계획의 갈래는 멈추기 전에 갈라졌을 수 있다.
  * @param ref 앞 계획이 끝나는 중이면 그 갈래(prewrite.lookAt). 갈래가 그새 합쳐져 지워졌으면 main을 본다.
  */
 export async function readPhases(gh, ref = "main") {
+  const text = async (r) => {   // 파일이 없으면 null
+    const f = await gh.get(`/contents/${ROADMAP}?ref=${encodeURIComponent(r)}`, { allow404: true });
+    if (f && typeof f.content !== "string") throw new Error("내용 없음");
+    return f && Buffer.from(f.content, "base64").toString("utf8");
+  };
   try {
-    const f = await gh.get(`/contents/${ROADMAP}?ref=${encodeURIComponent(ref)}`, { allow404: true });
-    if (!f) return ref === "main" ? [] : await readPhases(gh);
-    return typeof f.content === "string" ? openPhases(Buffer.from(f.content, "base64").toString("utf8")) : null;
+    const main = await text("main"), auto = main === null ? "on" : roadmapAuto(main);
+    if (auto !== "on") return auto && [];   // 멈춰 둠 → 없음, 모름 → 모름
+    const own = ref === "main" ? main : (await text(ref)) ?? main;
+    return own === null ? [] : openPhases(own);
   } catch (e) {
     console.log(`[work-source] 로드맵 읽기 실패 (${e?.status ?? e?.message ?? "오류"})`);
     return null;
@@ -54,7 +67,7 @@ export async function readPhases(gh, ref = "main") {
 export function mayStart(issue, phases, review = null) {
   if (!selfWritten(issue)) return { ok: true, why: "시킨 일" };
   if (!Array.isArray(phases)) return { ok: false, unknown: true, why: `${ROADMAP}을 읽지 못해 로드맵 일인지 확인할 수 없음` };
-  if (!phases.length) return { ok: false, why: "로드맵에 남은 단계가 없음" };
+  if (!phases.length) return { ok: false, why: "저절로 시작할 로드맵 단계가 없음(모두 끝났거나 멈춰 둠)" };
   // 시안은 AI 감사를 거치지 않아 로드맵 일인지 답할 감사가 없다 — 자동 모드가 스스로 만든 시안은 시작하지 않는다
   if (C.isMockupIssue(issue)) return { ok: false, why: "화면 시안은 시키신 것만 시작함" };
   const id = String(C.boardFields(issue.body).phase ?? "").trim(), phase = phases.find((p) => p.id === id);

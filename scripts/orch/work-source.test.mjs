@@ -57,6 +57,25 @@ test("readPhases [없음·실패·경로]: 파일이 없으면 빈 목록, 못 �
   assert.deepEqual((await read(both, "orch/run-8")).map((p) => p.id), ["4"]);
 });
 
+test("2.246.0 로드맵 멈춤(auto): 멈춰 두면 남은 단계가 없는 것과 같고, 모르는 값은 모름. 갈래가 아니라 main의 것을 따르고, 시킨 계획은 그대로 시작", async () => {
+  const of = (auto) => W.openPhases(JSON.stringify({ auto, phases: PHASES }));
+  assert.equal(of("on").length, of(undefined).length); assert.ok(of("on").length);
+  assert.deepEqual(of("hold"), []);
+  for (const bad of ["", "off", "HOLD", true, false, null, 0, {}]) assert.equal(of(bad), null, JSON.stringify(bad));
+  const read = (main, run) => quiet(() => W.readPhases(fake({ roadmap: { main, "orch/run-3": run } }), "orch/run-3"));
+  const go = { phases: PHASES }, hold = { auto: "hold", phases: PHASES };
+  assert.deepEqual(await read(hold, go), [], "갈라진 뒤에 멈춤");
+  assert.equal((await read(go, undefined)).length, of("on").length, "갈래가 지워졌으면 main");
+  assert.deepEqual(await read(go, hold), []);
+  assert.equal(await read({ auto: "?" }, go), null);
+  assert.equal(await read(new Error("500"), go), null);
+  const roadmap = { main: hold };
+  let gh = fake({ issues: [asked], roadmap });
+  assert.equal(await W.startPlan(gh, asked), "started");
+  gh = fake({ issues: [auto({ phase: "4" })], roadmap });
+  assert.equal(await quiet(() => W.startPlan(gh, auto({ phase: "4" }), { inRoadmap: true })), "listed");
+});
+
 test("mayStart: 시킨 계획은 늘 시작, 자동 계획은 적힌 단계가 남아 있고 감사가 로드맵 일이라고 볼 때만. 모르면 시작도 목록도 아님", () => {
   for (const phases of [null, [], PHASES]) assert.equal(W.mayStart(asked, phases, { inRoadmap: false }).ok, true);
   const j = (extra, phases = PHASES, review = null) => W.mayStart(auto(extra), phases, review);
