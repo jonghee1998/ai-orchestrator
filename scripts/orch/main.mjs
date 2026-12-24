@@ -927,8 +927,8 @@ async function startRun(run, sender) {
   await ensureLabels();
   // 2.226.0: orch:go를 떼고 상태를 저장하기 전에 끊기면 계획이 라벨도 상태도 없이 남아 아무도 잇지 않았다 → '시작 중' 표시를 먼저 붙인다(순찰 G13이 이어 줌).
   if (C.hasLabel(run.issue, C.LABELS.starting)) await setLabels(run.n, [], [C.LABELS.starting]);   // 앞 시작이 남긴 것 — 붙은 시각을 새로
-  await setLabels(run.n, [C.LABELS.starting], [C.LABELS.wait, C.LABELS.go]);   // orch:go를 맨 끝에: 그 전에 끊기면 남은 시작 라벨을 보고 다시 한다
-  if (run.state?.status === "cancelled" && C.hasLabel(run.issue, C.LABELS.cancel)) await setLabels(run.n, [], [C.LABELS.cancel]).catch((e) => log(`#${run.n}: ${C.LABELS.cancel} left behind (${e.message})`));   // 덜 뗀 취소 — 남으면 다시 붙여도 이벤트가 안 와 취소할 수 없다
+  // 덜 뗀 취소도 뗀다(남으면 다시 붙여도 이벤트가 안 와 취소할 수 없다). orch:go는 맨 끝에: 그 전에 끊기면 남은 시작 라벨을 보고 다시 한다
+  await setLabels(run.n, [C.LABELS.starting], [C.LABELS.wait, ...(run.state?.status === "cancelled" ? [C.LABELS.cancel] : []), C.LABELS.go]);
   // 2.97.0: 닫힌 계획은 시작하지 않는다. 2026-12-06 ai-teaching #190은 최종 PR로 끝나 닫힌 직후 orch:go가 다시 붙어 한 번 더 돌았고,
   // 할 일이 이미 main에 있어 '변경 사항 없이 끝남'으로 멈춘 표시가 본문에 남았다. 다시 돌리려면 Issue를 먼저 다시 연다.
   if (run.issue.state !== "open") {
@@ -1217,7 +1217,8 @@ async function cancel(run, sender, why, byLabel = false) {
   if (!waiting && !unstarted && (!st || R.ENDED.includes(st.status))) return;
   // 2.238.0: 기다림·시작 라벨은 취소 상태를 저장하기 전에 뗀다 — 'cancelled + orch:wait'가 잠깐이라도 보이면 그 사이 순찰이 '취소 뒤 다시 orch:go'로 읽고 시작한다.
   // 뗀 뒤 다시 읽는다: 떼기 전에 순찰이 이미 시작했으면 진행 중인 run으로 취소한다.
-  await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go, C.LABELS.starting]);
+  // 2.256.0: Issue를 닫아 취소하는 기다리던 계획에는 남을 라벨이 없다 → orch:cancel을 표시로 붙여 두고 finishCancel이 맨 끝에 뗀다. 그 사이 끊기면 순찰(G12)이 마저 한다
+  await setLabels(run.n, byLabel || !waiting ? [] : [C.LABELS.cancel], [C.LABELS.wait, C.LABELS.go, C.LABELS.starting]);
   const seen = st?.updatedAt;
   run = (await loadRun(run.n)) ?? run;
   st = run.state;
@@ -2829,10 +2830,10 @@ async function startMissedGo(list) {
   for (const issue of list) {
     const events = await gh().all(`/issues/${issue.number}/events`).catch(() => []);
     const goActor = [...(events ?? [])].reverse().find((e) => e?.event === "labeled" && e.label?.name === C.LABELS.go)?.actor?.login ?? null;
-    if (!R.missedGo({ issue, owner: OWNER, goActor })) continue;
+    if (!R.missedGo({ issue, owner: OWNER, goActor, events })) continue;
     log(`patrol G10: #${issue.number} orch:go left unhandled — starting`);
     const run = await loadRun(issue.number);
-    if (!run || !R.missedGo({ issue: run.issue, owner: OWNER, goActor })) continue;   // 2.238.0: 목록은 순찰 맨 앞에서 읽은 것 — 그새 취소됐거나 처리됐으면 놔둠
+    if (!run || C.hasLabel(run.issue, C.LABELS.cancel) !== C.hasLabel(issue, C.LABELS.cancel) || !R.missedGo({ issue: run.issue, owner: OWNER, goActor, events })) continue;   // 2.238.0: 목록은 순찰 맨 앞에서 읽은 것 — 그새 취소됐거나 처리됐으면 놔둠
     await tell(issue.number, `▶️ 붙인 \`orch:go\`를 처리하지 못한 채 ${R.TIMERS.missedGoMin}분이 지나(시작 실행 실패) 순찰이 대신 시작합니다.`);
     await start(run, OWNER);
   }
@@ -2848,7 +2849,7 @@ async function settleCutStarts(list) {
       const act = R.cutStart({ issue: run.issue, state: run.state, events, comments, owner: OWNER });
       if (!act) continue;
       log(`patrol G13: #${n} ${C.LABELS.starting} left -> ${act}`);
-      if (act !== "clear" && (await calledOff(n))) continue;
+      if (act !== "clear" && !C.hasLabel(run.issue, C.LABELS.cancel) && (await calledOff(n))) continue;   // 읽은 뒤 취소를 붙임(처음부터 있던 것은 cutStart가 봤다)
       if (act === "again") {
         await setLabels(n, [C.LABELS.go, ...(run.state?.status === "blocked" ? [C.LABELS.blocked] : [])], []);
         await tell(n, `${R.CUT_START_MARK}\n▶️ 시작하다 끊긴 계획이라 순찰이 다시 시작합니다.`);   // 붙인 뒤에 적는다 — 못 붙인 것은 세지 않게
