@@ -127,7 +127,7 @@ function fakeGitHub() {
       const it = db.issues[m[1]];
       if (!it) return json(404, {});
       if (method === "PATCH" && db.failIssuePatch > 0) { db.failIssuePatch--; return json(500, { message: "Server Error" }); }
-      if (method === "PATCH") { Object.assign(it, body); db.afterIssuePatch?.(it); }   // 2.184.0 저장 경합 시험 고리
+      if (method === "PATCH") { Object.assign(it, body, body.labels ? { labels: body.labels.map((name) => ({ name })) } : {}); db.afterIssuePatch?.(it); }   // 2.184.0 저장 경합 시험 고리
       const stale = db.staleReads?.[m[1]];   // 2.23.1: GitHub이 방금 쓴 본문 대신 예전 본문을 돌려주는 경우
       if (method === "GET" && stale?.left > 0) { stale.left--; return json(200, { ...it, body: stale.body }); }
       return json(200, it);
@@ -9349,10 +9349,12 @@ test("2.258.2 [순서·실패] 기다리던 계획을 실수로 닫았다 바로
       if (auto && i.state === "closed") i.state = "open";   // 자동 계획은 취소하면 엔진이 닫는다(전과 같음) — 다시 열고 붙인 것부터
       await goOn(i); begun(i, `${auto} ${at}`);
     }
-    for (let at = 1, dead = true; dead; at++) for (const patrol of [false, true]) {
-      const i = waiting(auto); let calls = at; db.outage = { left: Infinity, hit: () => --calls < 0 }; await closed(i); db.outage = null; dead = calls < 0;
-      if (patrol) { i.updated_at = new Date(Date.now() - 15 * 60_000).toISOString(); await fire("schedule", {}); assert.ok(labels(i.number).every((l) => l === "orch:wait"), `${at}: ${labels(i.number)}`); }
-      i.state = "open"; await goOn(i); begun(i, `${auto} ${at}번째에서 끊김${patrol ? ", 순찰 뒤" : ""}`);
+    for (let at = 1, dead = true; dead; at++) for (const first of ["", "순찰", "다시 열고 순찰"]) {
+      const i = waiting(auto), n = i.number, why = `${auto} ${at}번째에서 끊김 ${first}`; let calls = at; db.outage = { left: Infinity, hit: () => --calls < 0 }; await closed(i); db.outage = null; dead = calls < 0;
+      if (state(n)?.status !== "cancelled") assert.ok(!labels(n).includes("orch:run"), `${why}: 취소를 저장하기 전에는 표시가 없다(시작도 안 한 계획이 도는 중으로 보여 다른 계획을 막는다)`);
+      if (first === "다시 열고 순찰") { i.state = "open"; i.labels = i.labels.filter((l) => l.name !== "orch:wait"); }
+      if (first) { i.updated_at = new Date(Date.now() - 15 * 60_000).toISOString(); await fire("schedule", {}); assert.ok(labels(n).every((l) => l === "orch:wait"), `${why}: ${labels(n)}`); assert.equal(C.blocksOtherRuns(i), false, `${why}: 다른 계획을 막지 않음`); }
+      i.state = "open"; await goOn(i); begun(i, why);
     }
   }
   closeAll();
