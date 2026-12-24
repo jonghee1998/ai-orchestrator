@@ -1203,7 +1203,7 @@ export function deployEveryFromVars(vars: { name: string; value: string }[]): nu
 }
 
 /** 'Step 2/3', 스텝 수를 모르면(total 0) 'Step 2'. */
-export function stepRef(step: number, total: number): string {
+export function stepRef(step: number | string, total: number): string {
   return total > 0 ? `Step ${step}/${total}` : `Step ${step}`;
 }
 

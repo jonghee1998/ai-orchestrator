@@ -6,7 +6,7 @@ import { AGENT_ORDER } from "./agents";
 import type { OrchRun, UsageView } from "./model";
 import { PATCH_NOTES } from "../patchnotes";
 import {
-  columnUnknown, phaseHeadText, phaseUpcomingText, remainingHeadText,
+  columnUnknown, hiddenPlansText, phaseHeadText, phaseUpcomingText, plansEmpty, plansUnknown, remainingHeadText,
   agentsReadLines, decisionRuns, decisionsCountText, decisionsEmptyText, idleText, retroEmptyText, runsReadLines, usageEmptyText, usageReadLines,
 } from "./readNotes";
 
@@ -235,4 +235,71 @@ test("readNotes: 소스 — 칸·줄 모름 표시", () => {
   assert.match(panels, /unknown \? "\?" : n \?\? 0/);
   // 정상일 때 글은 그대로
   for (const t of ["개발 남은 일 없음", "이 단계에서 남은 일 없음", "지금 없음", "예정 단계", "단계별"]) assert.ok(panels.includes(t), t);
+});
+
+const BROKEN = [{ repo: "o/a", number: 18, url: "https://example.test/18", name: "계획 #18", error: "형식 오류" }];
+
+test("readNotes: columnUnknown은 brokenPlans·plansHidden이 있을 때만 2번 칸을 모름으로 친다 (완료 1)", () => {
+  const rows: [string, object, boolean][] = [
+    ["brokenPlans 1개", { brokenPlans: BROKEN }, true],
+    ["plansHidden 1", { plansHidden: 1 }, true],
+    ["brokenPlans []·plansHidden 0", { brokenPlans: [], plansHidden: 0 }, false],
+    ["칸 없음", {}, false],
+    ["plansHidden 음수", { plansHidden: -1 }, false],
+  ];
+  for (const [name, e, want] of rows) {
+    assert.equal(columnUnknown(e, 2), want, name);
+    assert.equal(plansUnknown(e), want, `plansUnknown ${name}`);
+    for (const n of [1, 3, 4]) assert.equal(columnUnknown(e, n), false, `${name} 칸${n}은 그대로`);
+  }
+  assert.equal(plansUnknown({ runsError: "e" }), true);
+  assert.equal(plansUnknown({ plansError: "e" }), true);
+  assert.equal(phaseHeadText({ done: 1, total: 2 }, true, { brokenPlans: BROKEN, plansHidden: 2 }), "단계 1/2 완료 · ");
+  assert.equal(phaseUpcomingText({ plansHidden: 1 } as object), "예정");
+});
+
+test("readNotes: plansEmpty 표 (완료 2)", () => {
+  const plan = { repo: "o/a", number: 1 } as never;
+  const rows: [string, object[], boolean][] = [
+    ["모두 없음", [{ repo: "o/a", plans: [], plansError: null, brokenPlans: [], plansHidden: 0 }], true],
+    ["brokenPlans만", [{ repo: "o/a", plans: [], plansError: null, brokenPlans: BROKEN, plansHidden: 0 }], false],
+    ["plansHidden만", [{ repo: "o/a", plans: [], plansError: null, brokenPlans: [], plansHidden: 1 }], false],
+    ["plansError만", [{ repo: "o/a", plans: [], plansError: "HTTP 500", brokenPlans: [], plansHidden: 0 }], false],
+    ["plans 1개만", [{ repo: "o/a", plans: [plan], plansError: null, brokenPlans: [], plansHidden: 0 }], false],
+    ["옛 응답(두 칸 없음)", [{ repo: "o/a", plans: [], plansError: null }], true],
+    ["옛 응답(plans도 없음)", [{ repo: "o/a" }], true],
+    ["저장소 하나만 brokenPlans", [{ repo: "o/a", plans: [] }, { repo: "o/b", plans: [], brokenPlans: BROKEN }], false],
+    ["저장소 목록 없음", [], true],
+  ];
+  for (const [name, repos, want] of rows) assert.equal(plansEmpty(repos as never), want, name);
+});
+
+test("readNotes: hiddenPlansText와 decisionsEmptyText·remainingHeadText (완료 3)", () => {
+  assert.equal(remainingHeadText(null, { brokenPlans: BROKEN }), "남은 할 일 확인 불가");
+  assert.equal(remainingHeadText(26, { plansHidden: 1 }), "남은 할 일 26과정 · 일부 확인 불가");
+  assert.equal(remainingHeadText(26, { brokenPlans: [], plansHidden: 0 }), "남은 할 일 26과정");
+  const both = [{ repo: "o/a", runsError: "HTTP 500", brokenPlans: BROKEN }];
+  assert.equal(decisionsEmptyText(both), "확인 불가 — 작업을 읽지 못한 프로젝트가 있습니다.");
+  assert.equal(decisionsEmptyText([{ repo: "o/a", brokenPlans: BROKEN }]), "형식을 읽지 못한 계획이 있습니다 — 승인 대기 계획 칸을 확인하세요.");
+  assert.equal(decisionsEmptyText([{ repo: "o/a", brokenPlans: [] }, { repo: "o/b" }]), "없음 — 모든 작업이 자동으로 진행 중입니다.");
+  for (const n of [undefined, 0, -1]) assert.equal(hiddenPlansText("o/a", n), null, String(n));
+  assert.equal(hiddenPlansText("o/orch-screens", 3), "orch-screens 승인 대기 계획 3개 더 있음");
+});
+
+test("readNotes: 소스 — 읽지 못한 계획·숨은 수 표시 (완료 5)", () => {
+  for (const f of ["runStepText(", "stepRef(", "plansUnknown(", "plansEmpty(", "hiddenPlansText("]) assert.ok(panels.includes(f), f);
+  assert.ok(!panels.includes("`스텝 ${r.passed}/${r.total} 통과"), "스텝 글을 직접 만들지 않음");
+  assert.ok(!panels.includes("`Step ${r.step}/${r.total}`") && !/`Step \$\{[^}]*\}\/\$\{r\.total\}`/.test(panels), "Step 글을 직접 만들지 않음");
+  for (const t of ["orch-broken-plan-", "형식 오류"]) assert.ok(panels.includes(t), t);
+  assert.match(panels, /\{!errors\.length && plansEmpty\(repos\) && <p /);
+  // 이른 return 갈래도 깨진 계획 줄을 그린다
+  const def = /const (\w+) = broken\.map\(/.exec(panels);
+  assert.ok(def, "깨진 계획 줄 변수");
+  const early = /if \(!plans\.length\) return [^\n]*/.exec(panels)?.[0] ?? "";
+  assert.ok(early.includes(`{${def[1]}}`), "이른 return 갈래가 깨진 계획 줄 변수를 쓴다");
+  assert.ok(early.includes("{hiddenLines}"), "이른 return 갈래가 숨은 수 줄을 쓴다");
+  assert.ok(early.includes("plansTitle"), "이른 return 갈래가 제목을 그린다");
+  assert.match(panels, /<WorkName className="font-semibold">\{b\.name\}<\/WorkName>/);
+  assert.match(panels, /계획 #\{b\.number\} 형식을 읽지 못함 · PM 브리핑에서 확인/);
+  assert.match(panels, /issues\?q=is%3Aissue\+is%3Aopen\+in%3Atitle\+plan/);
 });
