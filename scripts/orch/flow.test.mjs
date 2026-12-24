@@ -17,9 +17,12 @@ process.env.ORCH_JOIN_STEPS = "off";   // 2.249.0: 여기 계획들은 한 스�
 
 // 2.260.0: one-queue-flow-*.test.mjs가 이 파일을 한 줄(ORCH_ONE_QUEUE=on)로 한 번 더 돌린다 — 파일 하나의 시간 상한 때문에 FLOW_PART="몇째/몇 묶음"으로 나눠서.
 const PART = process.env.FLOW_PART?.split("/").map(Number); let nth = 0;
-const test = Object.assign((...a) => (process.env.FLOW_KILL ? undefined : !PART || nth++ % PART[1] === PART[0] ? nodeTest(...a) : undefined), { beforeEach: nodeTest.beforeEach });
-/** 실행을 자리마다 죽여 보는 긴 시험 — one-queue-kill.test.mjs가 따로 돌린다(여기서 바로 보려면 FLOW_KILL=on). */
-const killTest = (name, fn) => (process.env.FLOW_KILL ? nodeTest(name, fn) : test(name, { skip: "one-queue-kill.test.mjs에서 돌림" }, fn));
+// 나란히 돌릴 묶음: 보통 시험은 적힌 차례대로 이어서 자른다(앞 시험이 남긴 가짜 GitHub 모습을 바로 뒤 시험이 치우는 곳이 있다). 긴 시험 몇 개는 서로 상관없어 돌아가며 나눈다
+const total = PART && fs.readFileSync(new URL(import.meta.url), "utf8").match(/^(?:kill)?[tT]est\(/gm).length;
+const mine = (...a) => { const i = nth++, part = !PART ? 0 : process.env.FLOW_KILL ? i % PART[1] : Math.min(Math.floor((i * PART[1]) / total), PART[1] - 1); return !PART || part === PART[0] ? nodeTest(...a) : undefined; };
+const test = Object.assign((...a) => (process.env.FLOW_KILL ? undefined : mine(...a)), { beforeEach: nodeTest.beforeEach });
+/** 실행을 자리마다 죽여 보는 긴 시험 — one-queue-kill-*.test.mjs가 따로 돌린다(여기서 바로 보려면 FLOW_KILL=on). */
+const killTest = (name, fn) => (process.env.FLOW_KILL ? mine(name, fn) : test(name, { skip: "one-queue-kill-*.test.mjs에서 돌림" }, fn));
 
 const OWNER = { login: "owner", id: 1, type: "User" };
 const CODEX = { login: C.CODEX_BOT.login, id: C.CODEX_BOT.id, type: "Bot" };
@@ -9364,7 +9367,7 @@ test("2.258.2 [실패·순서] 자동 계획(도는 중·기다림·시작 전)�
     db.cancelledRuns = []; db.workRuns = [{ id: 9700, status: "in_progress", display_title: `claude-work #${n} implement step 1`, created_at: new Date().toISOString() }];
     const pr = db.newIssue("스텝", OWNER, { pull_request: {}, head: { ref: C.stepBranch(n, 1), sha: sha("a") }, base: { ref: C.runBranch(n) } }), left = () => labels(n).length, was = state(n)?.updatedAt;
     const tidy = () => { assert.equal(state(n).status, "cancelled", why); assert.equal(i.state, "closed", why); assert.equal(pr.state, "closed", why); assert.deepEqual([...new Set(db.cancelledRuns)], [9700], why); assert.equal(db.refs[`orch/draft-${n}`], undefined, why); };
-    if (cut) db.outage = { left: Infinity, hit: (m, p) => state(n)?.status === "cancelled" && state(n).updatedAt !== was && (cut === "모두" || (m === "DELETE" && p.includes(`/issues/${n}/labels/`))) };   // 취소를 저장한 뒤의 모든 요청 또는 라벨 떼기부터 실패
+    if (cut) db.outage = { left: Infinity, hit: (m, p) => state(n)?.status === "cancelled" && (state(n).updatedAt !== was || process.env.ORCH_ONE_QUEUE === "on") && (cut === "모두" || (m === "DELETE" && p.includes(`/issues/${n}/labels/`))) };   // 취소를 저장한 뒤의 모든 요청 또는 라벨 떼기부터 실패
     await fire("issues", { action: shut ? "closed" : "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: i }).catch(() => {}); db.outage = null;
     if (cut !== "모두") tidy(); else assert.equal(i.state, shut ? "closed" : "open", why);
     assert.equal(left() > 0, !!cut, `${why}: ${labels(n)}`); i.updated_at = new Date(Date.now() - 15 * 60_000).toISOString(); await fire("schedule", {}); tidy(); assert.equal(left(), 0, `${why}: ${labels(n)}`);
@@ -9576,7 +9579,7 @@ test("2.260.0 한 줄 [실패]: 시작 전에 닫은 계획의 초안 AI를 멈�
   });
 });
 
-test("2.260.0 한 줄 [겹침]: 취소를 처리하는 어느 순간에 시작 라벨을 붙여도, 시작을 처리하는 어느 순간에 취소 라벨을 붙여도 나중에 붙인 뜻대로 끝난다", async () => {
+killTest("2.260.0 한 줄 [겹침]: 취소를 처리하는 어느 순간에 시작 라벨을 붙여도, 시작을 처리하는 어느 순간에 취소 라벨을 붙여도 나중에 붙인 뜻대로 끝난다", async () => {
   const old = { q: process.env.ORCH_ONE_QUEUE, s: process.env.ORCH_CLOCK_SKEW_MS }; Object.assign(process.env, { ORCH_ONE_QUEUE: "on", ORCH_CLOCK_SKEW_MS: "0" });
   const mark = (i, name) => { i.labels = i.labels.filter((l) => l.name !== name).concat({ name }); ((db.events ??= {})[i.number] ??= []).push({ event: "labeled", label: { name }, actor: { login: "o" }, created_at: new Date().toISOString() }); };
   try {
