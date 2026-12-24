@@ -187,9 +187,9 @@ test("OrchPanels 원문: 작업 이름은 WorkName 안에서만 그리고 자르
   assert.doesNotMatch(def, CUT);
   assert.match(def, /data-testid="orch-work-name"/);
   assert.match(def, /min-w-0 break-words/);
-  // 쓰는 자리 다섯: 지금 일하는 AI · 결정 필요 · 승인 대기 계획 · 프로젝트 작업 카드 · 단계 묶음 항목
+  // 쓰는 자리 여섯: 지금 일하는 AI · 결정 필요 · 승인 대기 계획 · 형식을 읽지 못한 계획 · 프로젝트 작업 카드 · 단계 묶음 항목
   const uses = [...src.matchAll(/<WorkName\b([^>]*)>([^<]*)<\/WorkName>/g)];
-  assert.deepEqual(uses.map((m) => m[2]).sort(), ["#{number} {item.title}", "{it.name}", "{item.title}", "{p.name}", "{r.name}"]);
+  assert.deepEqual(uses.map((m) => m[2]).sort(), ["#{number} {item.title}", "{b.name}", "{it.name}", "{item.title}", "{p.name}", "{r.name}"]);
   // '지금 일하는 AI'만 한 줄이고, 누르면 온전히 펴진다
   for (const m of uses) {
     if (m[2] === "{it.name}") assert.match(m[1], /"truncate .*group-open:whitespace-normal"/, m[0]);
@@ -197,7 +197,7 @@ test("OrchPanels 원문: 작업 이름은 WorkName 안에서만 그리고 자르
   }
   // WorkName 밖에서는 '목표' 줄을 보일지 비교할 때만 쓴다
   const rest = src.replace(/<WorkName\b[^>]*>[^<]*<\/WorkName>/g, "").replace(/\b(r|p)\.goal !== \1\.name\b/g, "");
-  assert.doesNotMatch(rest, /\b(r|p|it)\.name\b|\bitem\.title\b/);
+  assert.doesNotMatch(rest, /\b(r|p|it|b)\.name\b|\bitem\.title\b/);
   assert.equal(src.match(/\{(r|p)\.goal !== \1\.name && <p className="[^"]*break-words text-xs text-text-muted">목표 · \{\1\.goal\}<\/p>\}/g)?.length, 2, "PlanCard·RunDetails의 목표 줄");
   assert.equal(src.match(/\{(r|p)\.goal\}/g)?.length, 2, "goal은 목표 줄에서만 그린다");
   // '지금 일하는 AI'의 긴 설명은 접힌 곳(</summary> 뒤)에만 있다
