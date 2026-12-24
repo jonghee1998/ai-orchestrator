@@ -46,15 +46,25 @@ export function docsPassMain(annotations) {
   return out;
 }
 
-/** 대상 갈래에 따라 돌지 말지가 달라지는 PR 워크플로가 있나(`pull_request: branches`, 조건의 `base_ref`). 있으면 스텝 PR의 검사만으로는 모자랄 수 있다. */
+/** PR의 대상 갈래를 보는 글자. 단계 출력 이름(`steps.….outputs.base_ref`)은 아니다. */
+const BASE_READ = /\bgithub\.base_ref\b|\bpull_request\.base\.ref\b|\bGITHUB_BASE_REF\b/;
+/** 비교할 갈래를 값으로만 넘기는 꼴(`origin/${{ github.base_ref || 'main' }}`, `format('origin/{0}', github.base_ref)`, 값 하나짜리 `BASE: ${{ github.base_ref }}`). 도는 검사가 달라지지 않는다. */
+const BASE_VALUE = /origin\/\$\{\{\s*github\.base_ref(?:\s*\|\|\s*'[^']*')?\s*\}\}|format\('origin\/\{0\}',\s*github\.base_ref\)|^\s*[\w-]+:\s*["']?\$\{\{\s*github\.base_ref(?:\s*\|\|\s*'[^']*')?\s*\}\}["']?\s*$/g;
+
+/**
+ * 대상 갈래에 따라 돌지 말지가 달라지는 PR 워크플로가 있나(`pull_request: branches`, 조건이나 명령이 대상 갈래를 봄). 있으면 스텝 PR의 검사만으로는 모자랄 수 있다.
+ * PR로 도는 워크플로와 불려서 도는 것(workflow_call은 부른 쪽의 대상 갈래를 그대로 봄)만 본다. 저장소 안의 스크립트가 넘겨받은 값으로 스스로 가르는 것은 보지 못한다.
+ */
 export function baseFiltered(texts) {
   return (texts ?? []).some((text) => {
+    if (!/\b(?:pull_request(?:_target)?|workflow_call)\b/.test(String(text ?? ""))) return false;
     const lines = String(text ?? "").split("\n").filter((l) => l.trim() && !l.trimStart().startsWith("#")).map((l) => l.replace(/\s+#.*$/, "")), ind = (l) => l.length - l.trimStart().length;
     return lines.some((l, i) => {
       if (/^\s*(?:-\s+)?["']?if["']?\s*:/.test(l)) {   // 잡·단계 조건이 대상 갈래를 봄(여러 줄로 쓴 조건도)
         let e = i + 1; while (e < lines.length && ind(lines[e]) > ind(l)) e++;
-        return /\bbase(?:_ref\b|\.ref\b)/.test(lines.slice(i, e).join("\n"));
+        return BASE_READ.test(lines.slice(i, e).join("\n"));
       }
+      if (BASE_READ.test(l.replace(BASE_VALUE, ""))) return true;   // 명령 안의 셸 조건 등 — 무엇을 하는지 모르면 다르다고 본다
       if (!/\bpull_request(_target)?["']?\s*:/.test(l)) return false;
       if (/\bpull_request(_target)?["']?\s*:.*\bbranches(-ignore)?\b/.test(l)) return true;   // 한 줄 표기
       for (let k = i + 1; k < lines.length && ind(lines[k]) > ind(l); k++) if (/^\s*["']?branches(-ignore)?["']?\s*:/.test(lines[k])) return true;

@@ -69,6 +69,7 @@ test("2.252.0 [순서] 미리 쓰는 다음 계획은 최종 PR로 쓰는 스텝
   const issue = (st) => ({ number: 7, state: "open", labels: [{ name: "orch:run" }], body: composeBody(`\`\`\`json\n${JSON.stringify(plan)}\n\`\`\``, plan, { v: 1, issue: 7, status: "finalizing", step: 2, attempt: 2, passed: { 1: 10, 2: 11 }, finalPr: 11, updatedAt: new Date().toISOString(), ...st }) });
   assert.equal(nearlyDone(issue({ onePr: "a".repeat(40) }))?.branch, stepBranch(7, 2, 2));
   assert.equal(nearlyDone(issue({ onePr: null }))?.branch, null);
+  assert.equal(nearlyDone(issue({ onePr: "a".repeat(40), finalPr: 12 }))?.branch, null, "옛 표시가 남았어도 최종 PR이 따로 있으면 통합 갈래");
   assert.notEqual(stepBranch(7, 2, 2), runBranch(7));
 });
 
@@ -90,6 +91,27 @@ test("2.252.0 [경로] 대상 갈래로 거르는 PR 워크플로만 찾는다",
   assert.equal(baseFiltered(["on: { pull_request: { branches: [main] } }\njobs: {}"]), true);
   assert.equal(baseFiltered([wf("  pull_request:") + "    env:\n      BASE: origin/${{ github.base_ref || 'main' }}\n"]), false, "값으로만 쓰는 것은 괜찮음");
   assert.equal(baseFiltered([]), false);
+});
+
+test("2.252.0 [경로] 대상 갈래: 허브의 실제 워크플로는 모두 괜찮고(단계 출력 base_ref는 대상 갈래가 아님), 명령 안에서 대상 갈래를 보면 모르는 것으로 본다", () => {
+  const dir = new URL("../../.github/workflows/", import.meta.url), all = fs.readdirSync(dir).map((f) => [f, fs.readFileSync(new URL(f, dir), "utf8")]);
+  assert.ok(all.length > 10);
+  assert.deepEqual(all.filter(([, t]) => baseFiltered([t])).map(([f]) => f), []);
+  const run = (cmd, on = "  pull_request:") => `on:\n${on}\njobs:\n  a:\n    steps:\n      - run: |\n          ${cmd}\n`;
+  for (const yes of ['if [ "$GITHUB_BASE_REF" = "main" ]; then npm run e2e; fi', '[ "${{ github.base_ref }}" = "main" ] && npm run e2e', 'echo "${{ github.event.pull_request.base.ref }}"']) assert.equal(baseFiltered([run(yes)]), true, yes);
+  assert.equal(baseFiltered([run('[ "$GITHUB_BASE_REF" = main ]', "  workflow_call:")]), true, "불려서 도는 것도 부른 쪽의 대상 갈래를 봄");
+  assert.equal(baseFiltered([run('[ "$GITHUB_BASE_REF" = main ]', "  push:")]), false, "PR로 돌지 않음");
+  for (const no of ["BASE=origin/${{ github.base_ref || 'main' }} node check.mjs", "B: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}", "gh api x --jq '.[]|[.head.ref,.base.ref]'"]) assert.equal(baseFiltered([run(no)]), false, no);
+});
+
+test("2.252.0 [겹침] 그대로 최종 PR이 된 스텝 PR도 도구 사용·막힌 호출·화면 경고를 셀 때 스텝 PR 하나로 똑같이 센다", async () => {
+  const { countUses } = await import("./tool-usage.mjs"), { deniedTexts, deniedCount } = await import("../health.mjs"), { screenWarnedStepPr } = await import("../pm-ledger.mjs"), { SCREEN_HEADING } = await import("./tool-rules.mjs");
+  const step = `${prMarker(7, 1)}\n## 변경 요약\n- 가\n\n### 도구 사용 (자동 기록)\n스킬: \`a\`, \`b\` | 보조 에이전트: \`c\` | 권한에 막힌 호출 5번: \`mv\`\n\n${SCREEN_HEADING}\n- 화면 안 열음`;
+  const of = (body) => { const pr = { number: 9, created_at: "2026-12-25T00:00:00Z", body }, c = { issue_url: "https://x/issues/9", created_at: pr.created_at, body: "권한에 막힌 호출 2번: `rm`" }, t = deniedTexts([pr], [c], 0); return [countUses([pr], null), t, deniedCount(t), screenWarnedStepPr(body)]; };
+  const was = of(step);
+  assert.equal(was[0].prs, 1); assert.equal(was[2].total, 7); assert.equal(was[1].length, 2); assert.equal(was[3], true);
+  assert.deepEqual(of(finalBodyWith(`${finalMarker(7)}\n## 완공 보고서\n### 도구 사용 (자동 기록)\n스킬: \`딴것\``, step)), was);
+  assert.equal(of(`${finalMarker(7)}\n## 완공 보고서`)[0].prs, 0, "보통 최종 PR은 세지 않음");
 });
 
 test("2.252.0 [실패] doc-sync: 스텝 PR에서 경고만 한 것이 main 대상으로는 실패면 알림이 false, 문서를 고치면 true", () => {

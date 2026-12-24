@@ -32,6 +32,7 @@ import { isoTime, kstDay, kstHour, kst, KST_DAY_START_HOUR } from "./orch/iso-ti
 import { pauseSpans, patrolLow, inPause } from "./orch/pause-log.mjs";
 import { writeMarker, readMarker } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
 import { STEP_PR_RE } from "./orch/tool-usage.mjs"; export { STEP_PR_RE };
+import { stepBodyOf } from "./orch/one-pr.mjs";
 import { SETUP_LABEL } from "./orch/setup-check.mjs";
 
 export const HEALTH_LABEL = "orch:health";
@@ -406,7 +407,7 @@ export function deniedTexts(prs, comments, sinceMs) {
   const after = (x) => !Number.isFinite(t(x)) || t(x) >= sinceMs;   // 깨진 시각은 기간 안으로 보고 센다(많이 세는 쪽이 경고 쪽)
   const steps = p.filter((x) => STEP_PR_RE.test(String(x?.body ?? "")));
   const nums = new Set(steps.map((x) => Number(x.number)));
-  const out = steps.filter(after).map((x) => String(x.body));
+  const out = steps.filter(after).map((x) => stepBodyOf(x.body));
   for (const x of c) {
     const m = /\/issues\/(\d+)$/.exec(String(x?.issue_url ?? ""));
     if (m && nums.has(Number(m[1])) && after(x)) out.push(String(x.body ?? ""));

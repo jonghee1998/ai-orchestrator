@@ -30,6 +30,20 @@ function readers(src, files, read) {
   return files.filter((f) => isTestPath(f) && /\.py$/.test(f)).filter((f) => { try { return re.test(String(read(f))); } catch { return false; } });
 }
 
+const CODE = /\.d\.ts$|\.[cm]?[jt]sx?$/;
+/** 바뀐 코드를 확장자 없이 가져다 쓰는 테스트(`from "./model"`, `@/lib/orch/model`, 폴더의 index). 파일 이름 글자로는 못 찾는다. */
+function importers(src, files, read) {
+  const want = new Set(src.filter((f) => CODE.test(f)).flatMap((f) => { const bare = f.replace(CODE, ""); return bare.endsWith("/index") ? [bare, bare.slice(0, -6)] : [bare]; }));
+  if (!want.size) return [];
+  return files.filter((t) => isTestPath(t) && CODE.test(t)).filter((t) => {
+    let text = ""; try { text = String(read(t)); } catch { return false; }
+    return [...text.matchAll(/(?:\bfrom|\bimport|\brequire|\bmock)\s*\(?\s*["'`]([^"'`\n]+)["'`]/g)].some(([, spec]) => {
+      const at = spec.startsWith(".") ? [path.posix.join(path.posix.dirname(t), spec)] : /^[@~]\//.test(spec) ? [`src/${spec.slice(2)}`, spec.slice(2)] : [];
+      return at.some((p) => want.has(p.replace(CODE, "").replace(/\/$/, "")));
+    });
+  });
+}
+
 /**
  * 돌릴 테스트와 CI에 맡길 테스트.
  * @param changed 바뀐 파일, files 저장소의 파일, read(파일)→글, size(파일)→바이트
@@ -38,7 +52,7 @@ function readers(src, files, read) {
 export function pickTests(changed, files, read, size = () => 0, max = MAX_FILES) {
   // 파이썬 테스트 폴더의 도우미(conftest.py·helpers.py)는 테스트가 아니다 — 돌리지 않고, 그것을 읽는 테스트를 고른다.
   const runs = (f) => isTestPath(f) && (!/\.py$/.test(f) || /(^test_|_test\.py$)/.test(base(f)));
-  const src = changed.filter((f) => !runs(f)), all = [...changed.filter((f) => runs(f) && files.includes(f)), ...readers(src, files, read), ...testsReferencing(changed, files, read)].filter(runs);
+  const src = changed.filter((f) => !runs(f)), all = [...changed.filter((f) => runs(f) && files.includes(f)), ...readers(src, files, read), ...testsReferencing(changed, files, read), ...importers(src, files, read)].filter(runs);
   const stems = new Set(src.map(stem).filter((s) => s.length > 2 && s !== "index"));
   const rank = (t) => (changed.includes(t) ? 0 : stems.has(stem(t)) ? 1 : 2);
   const hits = (t) => { let s = ""; try { s = String(read(t)); } catch { /* 못 읽음 */ } return src.filter((f) => s.includes(base(f))).length; };

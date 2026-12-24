@@ -1184,7 +1184,7 @@ async function freshStart(run) {
   await save(
     run,
     { v: 1, status: "implementing", step: 1, attempt: 1, retries: 0, pr: null, finalPr: null, passed: {}, stepInfo: {}, startedAt: now(), requestedAt: now(), reason: null, engineSha: engineSha(),
-      parallel: parallel ? cap : null, lanes: parallel ? {} : null, joined: run.joined ?? null, ...SCREEN_ASK_RESET },   // 2.189.0 검수 #885: 취소 뒤 재시작에 옛 화면 확인 부탁을 쓰지 않게
+      parallel: parallel ? cap : null, lanes: parallel ? {} : null, joined: run.joined ?? null, onePr: null, onePrOff: null, ...SCREEN_ASK_RESET },   // 2.189.0 검수 #885: 취소 뒤 재시작에 옛 화면 확인 부탁을 쓰지 않게
     parallel
       ? `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. 경로가 겹치지 않는 스텝은 최대 ${cap}개까지 동시에 진행합니다.${joinNote}`
       : `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. ${C.startWhoLine(first)}${C.parallelWhyNot(run.plan, cap) ? `\n\n↪ 동시 실행 안 됨: ${C.parallelWhyNot(run.plan, cap)}.` : ""}${joinNote}`,
@@ -1861,7 +1861,7 @@ async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto, scree
     const why = auto && (risk.level !== "low" || plan.auto_merge === false)
       ? `자동 모드 → 확인 필요 항목(${risk.reasons.map((r) => r.reason).join(", ") || "auto_merge: false"})도 완공 보고서에 남기고 자동 반영`
       : "위험 낮음";
-    await save(run, { status: "finalizing", pr: null, finalPr: final.number, risk: risk.level, screenGate },
+    await save(run, { status: "finalizing", pr: null, finalPr: final.number, risk: risk.level, screenGate, onePr: null },
       `🎉 전체 ${plan.steps.length}개 스텝 통과. ${why} → 최종 PR #${final.number}의 CI가 통과하면 자동 반영합니다.`);
     await prewriteNext(run.n);   // 마지막 스텝 둘이 같이 돌다 끝났거나 앞서 못 불렀을 때
     // 2.115.0: 같은 코드의 스텝 CI로 바로 반영할 수 있는지 지금 본다(안 되면 최종 PR CI 완료 이벤트가 다시 봄). 2.120.0: 스텝 여럿도.
@@ -1872,7 +1872,7 @@ async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto, scree
     return;
   }
   const why = risk.reasons.length ? risk.reasons.map((r) => r.reason).join(", ") : "auto_merge: false";
-  await save(run, { status: "awaiting_merge", pr: null, finalPr: final.number, risk: risk.level, screenGate },
+  await save(run, { status: "awaiting_merge", pr: null, finalPr: final.number, risk: risk.level, screenGate, onePr: null },
     `🟡 전체 ${plan.steps.length}개 스텝 통과. **확인 필요** (${why}) → 최종 PR #${final.number}의 완공 보고서를 보고 반영해 주세요 (PR의 Merge 버튼).`);
 }
 

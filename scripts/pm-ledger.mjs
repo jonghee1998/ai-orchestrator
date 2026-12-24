@@ -9,6 +9,7 @@
 // 값·비밀은 읽지도 쓰지도 않는다(파일 이름·라벨·PR 본문의 '재발 방지' 글자, 설정의 플러그인 이름만 본다).
 import fs from "node:fs";
 import { DRIFT_MARK, STEP_PR_RE } from "./health.mjs";
+import { stepBodyOf } from "./orch/one-pr.mjs";
 import { SCREEN_HEADING } from "./orch/tool-rules.mjs";
 import { kstDate, DAY_RE } from "./orch/iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 import { escRe } from "./orch/data-files.mjs";
@@ -93,7 +94,7 @@ export const missingWhy = (text) => WHY_LABELS.filter(([, re]) => !re.test(Strin
  * 글 속에 제목을 인용만 한 PM·문서 PR은 세지 않는다(검수 지적: 이 PR 본문 자체가 1건으로 셈).
  */
 const SCREEN_LINE = new RegExp(`^${escRe(SCREEN_HEADING)}\\s*$`, "m");
-export const screenWarnedStepPr = (body) => STEP_PR_RE.test(String(body ?? "")) && SCREEN_LINE.test(String(body ?? ""));
+export const screenWarnedStepPr = (body) => STEP_PR_RE.test(String(body ?? "")) && SCREEN_LINE.test(stepBodyOf(body));
 
 /** 2.93.1 R17: `.claude/settings.json` 에서 플러그인을 켜거나 마켓을 더한 설정 → ["enabledPlugins: a@m", "extraKnownMarketplaces: m"]. */
 export function pluginSettings(settingsText) {

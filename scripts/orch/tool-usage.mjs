@@ -3,12 +3,14 @@
 // 기록은 2.20.0(2026-12-11 07:54Z)부터라, 기록이 쌓인 기간과 설치 뒤 기간이 모두 30일 이상인 도구만 판정한다.
 // 후보는 '제안'일 뿐이다. 빼는 건 사용자가 정한다(회고 Issue에 목록만 남김).
 import { client } from "./github.mjs";
+import { stepBodyOf } from "./one-pr.mjs";
 
 export const UNUSED_DAYS = 30;
 /** 도구 사용 기록(엔진 2.20.0)이 시작된 때. 이보다 앞 기간은 기록이 없어 '안 씀'으로 보지 않는다. */
 export const RECORD_START = "2026-12-11T07:54:00Z";
 const DAY = 24 * 3600 * 1000;
-export const STEP_PR_RE = /<!-- orch-run:\d+:\d+ -->/;
+/** 스텝 PR의 표식. 2.252.0: 그대로 최종 PR이 된 스텝 PR(one-pr.mjs)은 이름이 orch-was-run으로 바뀌어 있다. 본문을 셀 때는 stepBodyOf로 스텝 몫만. */
+export const STEP_PR_RE = /<!-- orch-(?:was-)?run:\d+:\d+ -->/;
 
 /** PR 본문 → { skills, agents } (도구 사용 줄이 없으면 null). */
 export function parseToolLine(body) {
@@ -30,7 +32,7 @@ export function countUses(prs, sinceIso) {
   for (const p of prs ?? []) {
     if (sinceIso && String(p.created_at ?? "") < sinceIso) continue;
     if (!STEP_PR_RE.test(String(p.body ?? ""))) continue;
-    const t = parseToolLine(p.body);
+    const t = parseToolLine(stepBodyOf(p.body));
     if (!t) continue;
     n++;
     for (const s of t.skills) skills[s] = (skills[s] ?? 0) + 1;

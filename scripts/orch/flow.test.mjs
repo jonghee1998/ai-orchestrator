@@ -5100,6 +5100,14 @@ test("2.252.0 [겹침] 마지막 스텝이 통과하는 도중 소유자가 취�
       assert.ok(!inMain(), `${k}: main에 합쳐짐`);
       await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: OWNER, issue: db.issues[n] });
       assert.equal(state(n).status, "cancelled", k); assert.ok(!inMain(), k);
+      if (k === "대상을 바꿀 때") {   // 다시 시작한 계획에 옛 표시가 남으면 다음 계획을 옛 스텝 갈래를 보고 미리 쓴다
+        assert.ok(state(n).onePr, "취소 때는 남아 있음");
+        for (const x of mainPrs(n)) x.state = "closed";
+        db.issues[n].labels = db.issues[n].labels.filter((l) => l.name !== "orch:cancel");
+        await go(db.issues[n]);
+        assert.equal(state(n).status, "implementing"); assert.equal(state(n).onePr ?? null, null); assert.equal(state(n).onePrOff ?? null, null);
+        db.issues[n].state = "closed";
+      }
     } else { assert.equal(state(n).status, "done", k); assert.ok(inMain(), k); }
     for (const x of mainPrs(n)) x.state = "closed";
   });

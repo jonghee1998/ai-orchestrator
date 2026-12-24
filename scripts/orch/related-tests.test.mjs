@@ -31,6 +31,21 @@ test("2.252.0 [없음·빈 값] 바뀐 것이 없거나 이어진 테스트가 �
   assert.deepEqual(pickTests(["docs/x.md"], ["docs/x.md", "a.test.mjs"], () => { throw new Error("x"); }), { run: [], left: [] });
 });
 
+test("2.252.0 [경로] 확장자 없는 TS import(같은 폴더·위 폴더·@/ 별칭·폴더의 index)도 찾고, 상한을 넘은 것은 남은 목록에 알린다", () => {
+  const text = { "src/lib/orch/model.ts": "", "src/lib/orch/index.ts": "", "src/lib/orch/lanes.test.ts": 'import { a } from "./model";', "src/lib/x.test.tsx": 'import type { A } from "./orch/model";', "src/app/p.test.ts": 'const m = await import("@/lib/orch/model");',
+    "src/lib/r.test.js": "const m = require('./orch/model.js')", "src/lib/i.test.ts": 'import x from "./orch";', "src/lib/no.test.ts": 'import y from "./other/model"; // model', "src/lib/orch/models.test.ts": 'import { z } from "./models";' };
+  const files = Object.keys(text), pick = (c, f = files, t = text) => pickTests(c, f, (x) => t[x]);
+  assert.deepEqual(pick(["src/lib/orch/model.ts"]).run.sort(), ["src/app/p.test.ts", "src/lib/orch/lanes.test.ts", "src/lib/r.test.js", "src/lib/x.test.tsx"]);
+  assert.deepEqual(pick(["src/lib/orch/index.ts"]).run, ["src/lib/i.test.ts"]);
+  const many = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`src/t${i}.test.ts`, 'from "./m"']));
+  const r = pick(["src/m.ts"], [...Object.keys(many), "src/m.ts"], { ...many, "src/m.ts": "" });
+  assert.equal(r.run.length, MAX_FILES); assert.equal(r.left.length, 20 - MAX_FILES);
+  // 허브의 실제 파일: 화면 모델을 가져다 쓰는 테스트를 하나도 빠뜨리지 않는다
+  const root = new URL("../../", import.meta.url), dir = "src/lib/orch", real = fs.readdirSync(new URL(dir, root)).map((f) => `${dir}/${f}`), body = (f) => fs.readFileSync(new URL(f, root), "utf8");
+  const users = real.filter((f) => /\.test\.ts$/.test(f) && /from "\.\/model"/.test(body(f))), got = pickTests([`${dir}/model.ts`], real, body);
+  assert.ok(users.length > MAX_FILES); assert.deepEqual(users.filter((f) => ![...got.run, ...got.left].includes(f)), []);
+});
+
 test("2.252.0 [경로] 파이썬 테스트 폴더의 도우미만 바꾸면 도우미는 돌리지 않고 그것을 쓰는 테스트를 고른다", () => {
   const text = { "tests/helpers.py": "x=1", "tests/conftest.py": "", "tests/test_a.py": "from tests.helpers import x\n", "tests/test_b.py": "import os\n", "tests/__init__.py": "" };
   const files = Object.keys(text), read = (f) => text[f];
