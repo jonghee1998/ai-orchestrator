@@ -20,6 +20,7 @@ import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { planBase, baseNote, prewritten } from "./prewrite.mjs";
 import { startPlan } from "./work-source.mjs";
 import { askedBy, ASK_ONE_STEP } from "./ask.mjs";
+import { withTestSwitches } from "./test-switches.mjs";
 import { PM_REVISE_MARK as NOTE_MARK } from "./reconcile.mjs"; export { NOTE_MARK };
 
 
@@ -52,10 +53,46 @@ export const CHANGES_RULE = [
   "   - 하나라도 맞지 않으면(find가 없거나 두 번 나옴, 없는 id, 모르는 칸, 적은 것이 하나도 바꾸지 않음) 아무것도 넣지 않고 처음부터 다시 쓰게 된다.",
   "   - **스텝을 넣거나 빼거나 순서를 바꾸면, 또는 한 스텝을 처음부터 다시 쓰면** 고친 계획 전체를 적고 맨 앞에 `\"partial\":false`를 넣는다(`edits` 없이).",
 ].join("\n");
+const NOTES_RULE = "2. `.orch/PLAN_REVISE_NOTES.md`: 지적 번호마다 한 줄씩 '반영: 무엇을 어떻게' 또는 '반영 안 함: 근거'. 쉬운 한국어로.";
 export const WHOLE_RULE = "1. `.orch/PLAN_REVISED.json`: 고친 계획 JSON 전체(코드 블록 없이 JSON만).";
 
 /** 2.244.0: 짧은 이름이 없거나 규칙과 다르면 이번에 채우게 하고, 있으면 지우지 않게 한다. */
 const plainNote = (plain) => { const why = C.plainProblem(plain); return why ? `- 지금 계획의 \`plain\`: ${why}. 지적에 없어도 이번에 쓰거나 고친다(맨 위 칸이라 \`"plain":"…"\`처럼 바로 적는다).` : "- 지금 계획의 `plain`은 되도록 그대로 둔다(고친 곳만 적을 때는 적지 않는다). 목표가 바뀌어 맞지 않게 됐거나 파일·함수 이름, 번호가 들어 있을 때만 고친다."; };
+
+/** 계획을 고칠 때의 규칙 — 따로 고치는 AI(revisePrompt)와 감사한 AI가 이어서 고칠 때(auditFixText)가 같이 쓴다. */
+const reviseRules = (plan, asked = false) => [
+    "- 지적에 동의하지 않으면 바꾸지 않아도 되지만, 코드 근거를 노트에 적는다.",
+    "- **같은 종류는 계획 전체에서(2.91.0)**: 지적 하나를 고칠 때 같은 종류(같은 명령·같은 경로·같은 문서·같은 약한 기준·같은 빠진 경우)가 다른 스텝에도 있는지 찾아 함께 고친다. 지적된 자리만 고치면 다음 라운드가 같은 종류로 다시 '고쳐 와'를 낸다.",
+    "- `.github/`·`scripts/orch/` 수정, push·PR 생성을 스텝에 넣지 않는다(구현 Claude가 할 수 없음).",
+    "- **이미 된 일(2.95.2)**: 저장소를 읽어 보니 계획의 일이 이미 main에 들어가 있거나 열린 PR이 하고 있으면, '확인만 하고 닫기'처럼 코드를 안 바꾸는 계획으로 고치지 않는다(엔진은 커밋이 없는 스텝을 '변경 사항 없이 끝남'으로 멈춰 사람을 부른다). 대신 `.orch/PLAN_ALREADY_DONE.md`에 근거(열어 본 파일·줄, 또는 PR 번호)를 두세 줄로 쓰고 `.orch/PLAN_REVISED.json`은 쓰지 않는다. 엔진이 계획을 '이미 됨'으로 닫는다. 일부만 되어 있으면 남은 부분만 하는 계획으로 고친다.",
+    "- 계획 형식: goal, steps(최대 10개, 각 id·title·task·done_when, 선택 stop_if·model·paths·needs), 선택 phase·plain·context·max_retries(0~3)·auto_merge·try. 기존 필드는 유지한다. paths(스텝이 바꿀 파일·폴더)·needs(먼저 끝나야 할 스텝 id, 없으면 [])가 빠진 스텝은 채우고, 스텝을 고치면 그 paths·needs도 맞춘다(동시 실행 판단에 쓰임).",
+    C.PLAN_PLAIN_RULE,
+    plainNote(plan.plain),
+    ...(asked ? [ASK_ONE_STEP] : []),   // 2.250.0
+    ...C.planSelfCheckBlock(),
+];
+
+/** 켜져 있나(ORCH_AUDIT_FIX, 기본 켬). 읽을 수 없는 값은 끔 — 모르면 예전처럼 따로 고친다. */
+export function auditFixOn(e = {}) {
+  const raw = String(withTestSwitches(e).ORCH_AUDIT_FIX ?? "").trim().toLowerCase();
+  return raw === "" || raw === "on" || raw === "true" || raw === "1";
+}
+/** 감사한 AI가 고친 것이 있나(고친 계획 또는 '이미 된 일'). */
+export const auditFixReady = (read) => !!(read(".orch/PLAN_REVISED.json").trim() || read(".orch/PLAN_ALREADY_DONE.md").trim());
+/**
+ * 2.252.0 [시간]: 감사한 AI가 같은 대화에서 계획까지 고치게 하는 지시. 전에는 '수정 필요'마다 다른 AI를 새로 띄워 같은 코드를 처음부터 다시 읽혔다
+ * (12-21~24 계획 46개: 감사 68번 181분, 고치기 51번 138분). 결과 파일과 확인(checkRevised)은 따로 고칠 때와 같고, 다음 라운드 감사도 새 AI가 그대로 한다.
+ */
+export const auditFixText = (plan, asked = false) => [
+  "## 이어서 고치기 (판정이 REVISE일 때만, 엔진 2.252.0)",
+  "감사 결과를 쓴 다음 이 대화에서 바로 계획을 고친다. 이미 연 코드는 다시 열지 않고, 고치는 데 더 필요한 것만 본다. 저장소 코드는 바꾸지 않는다. 판정이 OK면 아래 파일을 쓰지 않는다.",
+  "- 감사 결과의 `body`에는 무엇이 왜 문제인지만 짧게 적는다. 어떻게 고쳤는지는 아래 노트에만 적는다.",
+  "- 목표(goal) 문장은 한 글자도 바꾸지 않고 범위도 넓히지 않는다. 목표를 바꿔야만 반영되는 지적이 있으면 아래 파일을 하나도 쓰지 않는다(다른 AI가 고친다).",
+  ...reviseRules(plan, asked),
+  "### 쓸 파일 (둘 다 — 이미 된 일이면 PLAN_ALREADY_DONE.md 하나만)",
+  CHANGES_RULE,
+  NOTES_RULE,
+].join("\n\n");
 
 export function revisePrompt({ plan, review, final, whole = false, codex = false, base = null, asked = false }) {
   return [
@@ -71,19 +108,11 @@ export function revisePrompt({ plan, review, final, whole = false, codex = false
     final
       ? "- 마지막 라운드라 목표(goal) 문장은 한 글자도 바꾸지 않는다(바꾸면 거절된다). 범위도 넓히지 않는다. 목표를 바꿔야만 반영되는 지적은 '반영 안 함: 목표를 바꿔야 함'으로 노트에 적는다."
       : "- 목표(goal)와 범위는 되도록 그대로 둔다. 지적을 반영하려면 목표 문장을 고쳐야 할 때만 고치고, 노트에 '목표 바꿈: 전 → 후, 이유'를 적는다(다음 라운드 감사가 다시 본다). 지적이 범위를 넓히라고 하면, 필요한 최소만 넣거나 범위 밖이라고 노트에 적는다.",
-    "- 지적에 동의하지 않으면 바꾸지 않아도 되지만, 코드 근거를 노트에 적는다.",
-    "- **같은 종류는 계획 전체에서(2.91.0)**: 지적 하나를 고칠 때 같은 종류(같은 명령·같은 경로·같은 문서·같은 약한 기준·같은 빠진 경우)가 다른 스텝에도 있는지 찾아 함께 고친다. 지적된 자리만 고치면 다음 라운드가 같은 종류로 다시 '고쳐 와'를 낸다.",
-    "- `.github/`·`scripts/orch/` 수정, push·PR 생성을 스텝에 넣지 않는다(구현 Claude가 할 수 없음).",
-    "- **이미 된 일(2.95.2)**: 저장소를 읽어 보니 계획의 일이 이미 main에 들어가 있거나 열린 PR이 하고 있으면, '확인만 하고 닫기'처럼 코드를 안 바꾸는 계획으로 고치지 않는다(엔진은 커밋이 없는 스텝을 '변경 사항 없이 끝남'으로 멈춰 사람을 부른다). 대신 `.orch/PLAN_ALREADY_DONE.md`에 근거(열어 본 파일·줄, 또는 PR 번호)를 두세 줄로 쓰고 `.orch/PLAN_REVISED.json`은 쓰지 않는다. 엔진이 계획을 '이미 됨'으로 닫는다. 일부만 되어 있으면 남은 부분만 하는 계획으로 고친다.",
-    "- 계획 형식: goal, steps(최대 10개, 각 id·title·task·done_when, 선택 stop_if·model·paths·needs), 선택 phase·plain·context·max_retries(0~3)·auto_merge·try. 기존 필드는 유지한다. paths(스텝이 바꿀 파일·폴더)·needs(먼저 끝나야 할 스텝 id, 없으면 [])가 빠진 스텝은 채우고, 스텝을 고치면 그 paths·needs도 맞춘다(동시 실행 판단에 쓰임).",
-    C.PLAN_PLAIN_RULE,
-    plainNote(plan.plain),
-    ...(asked ? [ASK_ONE_STEP] : []),   // 2.250.0
-    ...C.planSelfCheckBlock(),
+    ...reviseRules(plan, asked),
     ...(codex ? [] : [bashRule(PLAN_BASH)]),
     "## 결과 (둘 다 반드시 작성 — 이미 된 일이면 위 규칙대로 PLAN_ALREADY_DONE.md 하나만)",
     whole ? WHOLE_RULE : CHANGES_RULE,
-    "2. `.orch/PLAN_REVISE_NOTES.md`: 지적 번호마다 한 줄씩 '반영: 무엇을 어떻게' 또는 '반영 안 함: 근거'. 쉬운 한국어로.",
+    NOTES_RULE,
   ].join("\n\n");
 }
 
@@ -292,10 +321,14 @@ const seenOf = (d) => { const { plain: _plain, ...plan } = d.plan; return JSON.s
 const plainSeen = () => { try { return JSON.parse(fs.readFileSync(`${seenFile()}-plain`, "utf8")); } catch { return undefined; } };
 export const keepHumanPlain = (next, now, seen) => (typeof now?.plain === "string" && now.plain.trim() && now.plain !== seen ? { ...next, plain: now.plain } : next);
 const seenFile = () => path.join(env.RUNNER_TEMP ?? ".", "plan-revise-seen");
+/** AI에게 보인 짧은 이름을 남긴다(plainSeen이 읽음). 감사한 AI가 고칠 때는 plan-review가 부른다. */
+export const rememberPlain = (plain) => fs.writeFileSync(`${seenFile()}-plain`, JSON.stringify(plain ?? null));
 /** 이 워크플로를 다시 부른다. BOT_PAT에는 Actions 권한이 없어 워크플로 토큰으로. mode는 final 입력으로 넘기고 REVISE_MODE로 받는다. */
 const WHOLE = "whole";
 /** 2.213.0: 결과 파일 없이 끝나 한 번 더 부른 실행(고친 곳만 적는 방식은 그대로). 이 실행도 결과가 없으면 멈춘다. */
 const AGAIN = "again";
+/** 2.252.0: 감사한 AI가 같은 대화에서 고친 결과를 넣는 실행(plan-review 워크플로). */
+const INLINE = "inline";
 /**
  * AI가 결과 파일을 하나도 안 쓰고 끝났나 — 한 번 더 부를 만한가. 12-23 퀀트 #728(약 2만 자)은 계획을 스크립트로 고치려다 막힌 명령만 되풀이하고
  * 결과 없이 끝나 계획이 멈췄다. 사용량 한도나 로그인 만료로 끝났거나 AI가 아예 안 돌았으면(기록 없음) 다시 불러도 같으므로 부르지 않는다.
@@ -314,7 +347,7 @@ async function prepare() {
   const { gh, n, issue, d } = await load();
   if (d.skip) { console.log(`[plan-revise] skip #${n}: ${d.reason}`); setOutput("skip", "true"); return; }
   fs.writeFileSync(seenFile(), seenOf(d));
-  fs.writeFileSync(`${seenFile()}-plain`, JSON.stringify(d.plan.plain ?? null));
+  rememberPlain(d.plan.plain);
   // 2.98.0: 일시정지·모델 스위치(엔진 스텝과 같은 규칙). 건너뛰면 순찰 G7이 나중에 다시 부른다.
   const sw = C.readSwitches(env), codex = sw.codexDev && (await codexOpen(gh, sw, env));
   const w = writerGate("plan-revise", sw, Date.now(), codex);
@@ -331,7 +364,11 @@ async function prepare() {
 
 async function publish() {
   const { gh, n, issue, d } = await load();
+  // 2.252.0: 감사한 AI가 이어서 고친 결과(INLINE). 그대로 넣을 수 없으면 실패로 끝내 워크플로가 예전처럼 따로 고치는 AI를 부르게 한다.
+  const inline = env.REVISE_MODE === INLINE, elsewhere = (why) => { throw new Error(`이어서 고친 것을 넣지 않음 — ${why}. 따로 고치는 실행이 맡음`); };
+  if (d.skip && inline) elsewhere(d.reason);
   if (d.skip) return console.log(`[plan-revise] skip #${n} at publish: ${d.reason}`);
+  if (inline && planHash(C.withoutBoardFields(d.plan)) !== d.review.hash) elsewhere("감사한 뒤 계획이 바뀜");
   const read = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { return ""; } };
   const seen = read(seenFile());   // 없으면(기록 실패) 예전처럼 진행
   if (seen && seen !== seenOf(d)) {
@@ -347,10 +384,12 @@ async function publish() {
     return console.log(`[plan-revise] #${n} round ${d.review.round}: 이미 된 일 → 닫음`);
   }
   const notes = read(".orch/PLAN_REVISE_NOTES.md");
-  const r = checkRevised(read(".orch/PLAN_REVISED.json"), d.plan, { final: d.final, whole: env.REVISE_MODE === WHOLE });
+  const r = checkRevised(read(".orch/PLAN_REVISED.json"), d.plan, { final: d.final || inline, whole: env.REVISE_MODE === WHOLE });
   if (r.retryWhole && (await again(n, WHOLE))) {   // 한 번만: 다시 부른 실행은 계획 전체를 쓴다. 다시 부르지 못하면 아래로 내려가 예전처럼 알린다
     return console.log(`[plan-revise] #${n}: ${r.error} → 계획 전체를 쓰는 방식으로 다시 부름`);
   }
+  if (inline && !r.ok) elsewhere(r.error);
+  if (inline && samePlan(r.plan, d.plan)) elsewhere("감사가 본 계획에서 바뀐 것이 없음");
   const transcript = read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json")), until = limitUntil(transcript);
   // 2.213.0: 한도로 못 고친 것은 '못 고침' 댓글을 달지 않는다 — 달면 순찰이 계획을 닫고, 마지막 라운드면 안 고친 채 시작했다. 아무것도 안 남기면 순찰 G7이 다시 부른다(5시간 한도는 보통 풀린 뒤 이어 감. 다시 부르기 횟수가 다 차면 — 처음이면 7시간쯤, G7이 앞서 부른 적이 있으면 2시간~5시간 20분 — 닫고 새로 쓴다. 사람이 쓴 계획은 감사 한 번에 3번 부르고 한 번 알린 뒤 멈추며 닫지 않는다, 2.237.0).
   if (!r.ok && until) return console.log(`[plan-revise] #${n}: Claude 사용량 한도(${until}까지)로 고치지 못함 — 순찰이 다시 부름`);
@@ -363,7 +402,7 @@ async function publish() {
   let changed = false, plainOnly = false, saved = issue.body;
   if (r.ok && !samePlan(r.plan, d.plan)) {
     const body = replacePlan(issue.body, r.plan);
-    if (body) { await gh.patch(`/issues/${n}`, { body }); changed = true; saved = body; }   // owner PAT → issues.edited → next audit round
+    if (body) { await gh.patch(`/issues/${n}`, { body }); changed = true; saved = body; setOutput("applied", "true"); }   // owner PAT → issues.edited → next audit round
   } else if (r.ok && plainChanged(r.plan, d.plan)) {
     // 2.244.0: 짧은 이름만 고침 — 감사가 보는 글은 그대로라 다음 감사가 열리지 않는다. 본문만 고치고 '바뀐 것 없음'과 같은 길(바로 시작)로 간다.
     const body = replacePlan(issue.body, r.plan);

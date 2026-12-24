@@ -145,7 +145,7 @@ export function planTimeline({ issue, comments, planRunStart = null, prevDone = 
       lost: mins(s.firstFail, s.pass) ?? (s.firstFail != null && s.pass == null ? null : 0),
     };
   }).sort((a, b) => a.step - b.step);
-  const fin = st.finalPr ? ci[st.finalPr] : null;
+  const fin = st.finalPr && !Object.values(passed).includes(st.finalPr) ? ci[st.finalPr] : null;   // 2.252.0: 스텝 PR을 그대로 썼으면 최종 CI가 따로 없다
   const engineSha = st.engineSha ?? null;
   if (!seen.has("codexError") && Object.values(st.stepInfo ?? {}).some((i) => i.reviewer === "claude" && i.recheckedFrom !== "merged")) seen.add("codexOff");   // 2.188.0: 화면 시안(screen)·판정 없이 합쳐진 스텝(merged, 재검수 뒤 recheckedFrom)은 Codex 한도가 아님
   if (Object.values(st.stepInfo ?? {}).some((i) => i.appLimit)) seen.add("codexOff");   // 2.106.0: 마지막 스텝은 ✅ 줄 없이 🎉로 가서 기록 글자로 못 셈

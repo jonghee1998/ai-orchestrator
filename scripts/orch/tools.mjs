@@ -28,6 +28,7 @@ export const VERIFY_PATTERNS = [
   // (시험장 #648: TypeScript 테스트를 이렇게 돌렸는데 검증 0번으로 잡혀 '도구 규칙 위반' FAIL).
   ["node --test", /\b(?:node|tsx)\s+(?:--?[\w-]+(?:=\S+|\s+(?!--)[^\s-]\S*)?\s+)*--test\b/],
   ["pytest", py("pytest")],
+  ["이어진 테스트", /\brelated-tests\.mjs\b/],   // 2.252.0
   ["ruff", py("ruff\\s+(?:check|format\\s+--check)")],
   ["mypy", py("mypy")],
   ["unittest", /\bpython3?\s+-m\s+unittest\b/],
