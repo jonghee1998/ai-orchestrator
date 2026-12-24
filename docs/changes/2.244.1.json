@@ -1,0 +1,13 @@
+{
+  "version": "2.244.1",
+  "date": "2026-12-24",
+  "engine": false,
+  "title": "합쳐지거나 닫힌 PR 갈래의 실패는 경고가 아니라 참고 줄로만 보여요",
+  "items": [
+    "계기: 합쳐진 PR 갈래의 실패는 그 갈래가 다시 돌지 않아 나을 방법이 없는데, 건강검진과 주간 회고에서 하루 내내 경고로 남았어요.",
+    "이제 PR이 실패 뒤 모두 닫힌 갈래의 실패는 '아직 다시 성공 못 한' 수에서 빼고 참고 줄로만 보여요. 주간 회고 경고에는 '(PR이 이미 닫힌 갈래 N건 뺌)'이 붙어요. 확인하지 못한 것(조회 실패·빈 목록·열린 PR·저장소 정보 없음·100갈래 초과)은 전처럼 실패로 세요.",
+    "재발 방지: scripts/health.test.mjs의 '끝난 갈래' 시험들과 scripts/retro.test.mjs의 '2.244.1 회고 닫힌 PR 갈래' 시험들이 닫힌 갈래 제외, 모를 때 실패로 셈, 다시 성공한 것과 겹치지 않음, 100갈래 조회 상한, 값이 없을 때 글이 그대로임을 지켜요."
+  ],
+  "dev": "endedFailIds, countRuns, judgeRepo, reportBody, summarizeActions, opsWarnings",
+  "docs": "none - 건강검진 기준 설명은 [health] Issue 본문에 넣었고, docs/ORCH_MANUAL.md는 다른 열린 PR이 고치는 중이라 PM이 이어서 한 줄 더함"
+}

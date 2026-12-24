@@ -471,7 +471,7 @@ test("loadActions asks per status (avoids the 1000-run cap) plus patrol events; 
   const asked = [];
   const gh = { all: async (p) => { asked.push(p); if (p.includes("event=repository_dispatch")) throw Object.assign(new Error("nf"), { status: 404 }); return p.includes("status=failure") ? [{ id: 1, name: "ci", path: "x/ci.yml", event: "push", conclusion: "failure", created_at: W.since, html_url: "u", extra: "dropped" }] : []; } };
   const runs = await loadActions(gh, W.since, W.until);
-  assert.deepEqual([...runs], [{ id: 1, name: "ci", path: "x/ci.yml", event: "push", conclusion: "failure", created_at: W.since, html_url: "u", workflow_id: undefined, head_branch: undefined }]);
+  assert.deepEqual([...runs], [{ id: 1, name: "ci", path: "x/ci.yml", event: "push", conclusion: "failure", created_at: W.since, html_url: "u", workflow_id: undefined, head_branch: undefined, head_repository: undefined }]);
   assert.deepEqual(runs.missing, [], "nothing unread");
   assert.equal(asked.filter((p) => p.startsWith("/actions/runs?status=")).length, 4);
   assert.ok(asked.every((p) => p.includes(`created=${encodeURIComponent(`${W.since}..${W.until}`)}`)));
@@ -731,6 +731,100 @@ test("2.232.0 [실패·없음·경계] 회고 실행 실패: 그 뒤 다시 성�
   const wide = Array.from({ length: 302 }, (_, i) => run(i + 1, 1, { head_branch: `b${i}` }));
   const d = await loadRepo("t", "o/r", W.since, W.until, () => ({ ...mk(true)(), all: async (p) => p.includes("status=failure") ? wide : [] }));
   assert.equal(d.actions.unasked, 2); assert.match(opsWarnings([d]).join("\n"), /실패 묶음 2개는 다시 성공했는지 확인하지 못해/);
+});
+
+// 2.244.1: PR이 실패 뒤 모두 닫힌 갈래의 실패는 '아직 다시 성공 못 한'에서 빼고 참고로만 센다
+const endedHarness = async () => {
+  const { loadRepo, opsWarnings } = await import("./retro.mjs");
+  const at = (h) => new Date(Date.parse(W.since) + h * 3600000).toISOString();
+  const run = (id, h, branch, extra = {}) => ({ id, name: "ci", path: ".github/workflows/ci.yml", event: "push", conclusion: "failure", created_at: at(h), html_url: `u${id}`, workflow_id: 7, head_branch: branch, head_repository: { full_name: "o/r" }, ...extra });
+  const closedPr = (branch, h = 20) => [{ head: { ref: branch, repo: { full_name: "o/r" } }, state: "closed", closed_at: at(h) }];
+  const mk = (fails, pulls, success = () => ({ workflow_runs: [] })) => {
+    const asked = [];
+    const client = () => ({
+      all: async (p) => (p.includes("status=failure") ? fails : []),
+      get: async (p) => {
+        if (p.startsWith("/issues/comments?")) return [];
+        if (p.includes("/pulls?state=all&head=")) { asked.push(p); return pulls(p); }
+        return success(p);
+      },
+    });
+    return { client, asked };
+  };
+  const load = (h) => loadRepo("t", "o/r", W.since, W.until, h.client);
+  const sum = (o) => Object.values(o).reduce((x, y) => x + y, 0);
+  return { run, closedPr, mk, load, sum, opsWarnings, at };
+};
+
+test("2.244.1 회고 닫힌 PR 갈래: 합쳐진 갈래 실패는 참고로만 빼고 전체 실패 수는 그대로", async () => {
+  const { run, closedPr, mk, load, sum, opsWarnings } = await endedHarness();
+  const fails = [1, 2, 3, 4].map((i) => run(i, i, "pm/x")).concat([5, 6, 7].map((i) => run(i, i, "main")));
+  const h = mk(fails, () => closedPr("pm/x"));
+  const m = await load(h);
+  assert.deepEqual([m.actions.ended, sum(m.actions.open), sum(m.actions.failed), m.actions.fixed], [4, 3, 7, 0]);
+  assert.equal(m.actions.failLinks.length, 3, "닫힌 갈래 실패는 링크에도 안 넣음");
+  const w = opsWarnings([m]).join("\n");
+  assert.match(w, /실행 실패 3건/);
+  assert.match(w, /\(PR이 이미 닫힌 갈래 4건 뺌\)/);
+  assert.equal(h.asked.length, 1, "갈래마다 한 번");
+});
+
+test("2.244.1 회고 닫힌 PR 갈래: 모름은 실패로 셈", async () => {
+  const { run, closedPr, mk, load, opsWarnings } = await endedHarness();
+  const fails = [1, 2, 3, 4].map((i) => run(i, i, "pm/x")).concat([5, 6, 7].map((i) => run(i, i, "main")));
+  const open = [{ head: { ref: "pm/x", repo: { full_name: "o/r" } }, state: "open", closed_at: null }];
+  const cases = { 예외: () => { throw Object.assign(new Error("x"), { status: 500 }); }, "빈 배열": () => [], "열린 PR": () => open, "열림이 섞임(닫힘 앞)": () => [...closedPr("pm/x"), ...open], "열림이 섞임(닫힘 뒤)": () => [...open, ...closedPr("pm/x")] };
+  for (const [label, pulls] of Object.entries(cases)) {
+    const m = await load(mk(fails, pulls));
+    assert.equal(m.actions.ended, 0, label);
+    const w = opsWarnings([m]).join("\n");
+    assert.match(w, /실행 실패 7건/, label);
+    assert.doesNotMatch(w, /닫힌 갈래/, label);
+  }
+  const noRepo = fails.map((r) => ({ ...r, head_repository: undefined }));
+  assert.equal((await load(mk(noRepo, () => closedPr("pm/x")))).actions.ended, 0, "저장소 정보 없음");
+});
+
+test("2.244.1 회고 닫힌 PR 갈래: 다시 성공한 실패는 fixed에만 셈", async () => {
+  const { run, closedPr, mk, load, sum } = await endedHarness();
+  const fails = [1, 2, 3, 4].map((i) => run(i, i, "pm/x"));
+  const success = (p) => ({ workflow_runs: p.includes("branch=pm") ? [{ workflow_id: 7, head_branch: "pm/x", conclusion: "success", created_at: new Date(Date.parse(W.since) + 2.5 * 3600000).toISOString() }] : [] });
+  const m = await load(mk(fails, () => closedPr("pm/x"), success));
+  assert.equal(m.actions.fixed, 2, "1·2번이 성공보다 이름");
+  assert.equal(m.actions.ended, 2, "남은 3·4번만 ended — fixed와 겹치지 않음");
+  assert.equal(m.actions.fixed + m.actions.ended + sum(m.actions.open), sum(m.actions.failed));
+  const one = await load(mk([run(1, 1, "pm/x")], () => closedPr("pm/x"), (p) => ({ workflow_runs: [{ workflow_id: 7, head_branch: "pm/x", conclusion: "success", created_at: new Date(Date.parse(W.since) + 2 * 3600000).toISOString() }] })));
+  assert.deepEqual([one.actions.fixed, one.actions.ended], [1, 0], "다시 성공+PR 닫힘이면 fixed에만 1번");
+});
+
+test("2.244.1 회고 닫힌 PR 갈래: 100갈래까지만 묻고 나머지는 실패로 남음", async () => {
+  const { run, closedPr, mk, load, sum } = await endedHarness();
+  const fails = Array.from({ length: 101 }, (_, i) => run(i + 1, 1 + (i % 20), `pm/b${i}`));
+  const h = mk(fails, (p) => closedPr(decodeURIComponent(/head=o%3A([^&]+)/.exec(p)[1]), 40));
+  const m = await load(h);
+  assert.equal(h.asked.length, 100);
+  assert.equal(m.actions.ended, 100);
+  assert.equal(sum(m.actions.open), 1);
+  assert.equal(sum(m.actions.failed), 101);
+});
+
+test("2.244.1 회고 닫힌 PR 갈래: ended가 없으면 키도 글도 없음", async () => {
+  const { opsWarnings } = await endedHarness();
+  const { summarizeActions } = await import("./retro.mjs");
+  const base = { id: 1, name: "ci", conclusion: "failure", created_at: W.since, workflow_id: 7, head_branch: "pm/x" };
+  const runs = [1, 2, 3].map((i) => ({ ...base, id: i }));
+  const a = summarizeActions(runs, W.since, W.until);
+  assert.equal("ended" in a, false);
+  assert.doesNotMatch(opsWarnings([{ repo: "o/r", actions: a }]).join("\n"), /\(PR이 이미 닫힌 갈래/);
+  runs.fixed = new Set(); runs.ended = new Set();
+  const b = summarizeActions(runs, W.since, W.until);
+  assert.equal(b.ended, 0);
+  assert.doesNotMatch(opsWarnings([{ repo: "o/r", actions: b }]).join("\n"), /닫힌 갈래/, "0이면 글이 같음");
+});
+
+test("2.244.1 회고 AI 설명 글에 ended 설명이 있음", async () => {
+  const src = fs.readFileSync(new URL("./retro.mjs", import.meta.url), "utf8");
+  assert.match(src, /fixed=그 뒤 같은 작업이 다시 성공한 수, ended=PR이 실패 뒤 모두 닫힌 갈래의 실패 수\(open에 없음\), open=/);
 });
 
 test("2.232.0 [잘림·경로] 회고 댓글은 저장소에서 한꺼번에 읽어 번호별로 나눔 — PR이 많아도 부르는 수가 안 늘고, 100쪽을 넘으면 일부만 셌다고 적음", async () => {

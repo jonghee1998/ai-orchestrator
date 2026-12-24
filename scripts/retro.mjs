@@ -20,7 +20,7 @@ import { outputWriter } from "./orch/gh-output.mjs";
 import { verifyFailKind, VERIFY_FAIL } from "./orch/log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부(속도 기록과 같은 판별)
 import { previousReviews } from "./orch/plan-review.mjs";   // 2.157.0 감사 판정과 같은 작성자 확인(Actions 봇만)
 import { latestReview as latestIdeaReview } from "./orch/idea-review.mjs";
-import { failGroups, fixedFailIds, FAILS, PATROL_EVENTS, isPatrol } from "./health.mjs";   // 2.232.0 '그 뒤 다시 성공'은 건강검진과 같은 판단
+import { failGroups, fixedFailIds, endedFailIds, FAILS, PATROL_EVENTS, isPatrol } from "./health.mjs";   // 2.232.0 '그 뒤 다시 성공'은 건강검진과 같은 판단
 import { pauseSpans, patrolLow, activeMs, inPause } from "./orch/pause-log.mjs";   // 2.204.0 일시정지였던 시간(건강검진과 같은 판단)
 import { writeMarker, readMarker, replaceMarker } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
 import { kst, KST_OFFSET } from "./orch/iso-time.mjs";   // 2.159.0 한국 시각 한 곳
@@ -149,6 +149,8 @@ const judgeDay = (n, start, spans) => patrolLow({ n, spans, from: start, to: sta
 
 /** 한 주에 '그 뒤 다시 성공했나'를 물을 실패 묶음 수(워크플로×갈래). 건강검진의 하루치 40보다 넉넉히 — 넘으면 경고에 적는다(2.232.0). */
 const FIX_CHECK_WEEK = 300;
+/** PR이 이미 닫힌 갈래를 찾는 조회(갈래마다 1번)의 한 주 상한. Actions 토큰은 시간당 1,000번이라 저장소 네 곳의 회복 조회(저장소마다 최대 300번)에 더해지는 수를 줄임. 100갈래를 넘은 것은 실패로 남는다(경고 쪽). */
+const ENDED_CHECK_WEEK = 100;
 /** 실패가 아직 나는지는 기간 끝에서 이만큼으로 본다. */
 const RECENT_DAYS = 2;
 /** Actions 실행 목록 → { failed: {워크플로: 건수}, cancelled, failLinks, patrol: {runs, expected, lowDays, byDay} }. 기간 밖·중복은 버린다. */
@@ -159,6 +161,7 @@ export function summarizeActions(runs, since, until, spans = []) {
   const byDay = Array(days).fill(0), live = Array(days).fill(0);   // live: 일시정지 중에 돈 순찰을 뺀 수(모자란지 판단용)
   const seen = new Set();
   if (runs?.fixed) a.fixed = 0;
+  if (runs?.ended) a.ended = 0;
   for (const r of runs ?? []) {
     const t = Date.parse(r?.created_at ?? "");
     if (!(t >= from && t < to) || seen.has(r.id)) continue;
@@ -168,6 +171,7 @@ export function summarizeActions(runs, since, until, spans = []) {
       a.failed[wf] = (a.failed[wf] ?? 0) + 1;
       a.failedBy[r.conclusion] = (a.failedBy[r.conclusion] ?? 0) + 1;
       if (runs.fixed?.has(r.id)) a.fixed++;   // 2.232.0: 그 뒤 같은 작업이 다시 성공 — 지금 볼 것이 아님(#870)
+      else if (runs.ended?.has(r.id)) a.ended++;   // 2.244.1: PR이 실패 뒤 모두 닫힌 갈래 — 나을 방법이 없어 참고로만
       else {
         a.open[wf] = (a.open[wf] ?? 0) + 1;
         if (r.conclusion === "startup_failure") a.openStartup++;
@@ -198,8 +202,8 @@ export function opsWarnings(repos) {
     if (a.missing?.length) out.push(`${r.repo}: Actions 기록 일부를 못 읽음(${a.missing.join(", ")}) — 실패·취소 수가 실제보다 적을 수 있음`);
     if (a.capped?.length) out.push(`${r.repo}: Actions 기록이 1000개를 넘어 일부만 집계(${a.capped.join(", ")}) — 실제 수는 더 많음`);
     if (a.patrol.lowDays) out.push(`${r.repo}: 순찰이 절반도 못 돈 날 ${a.patrol.lowDays}일 (${a.patrol.runs}/${a.patrol.expected}회${a.patrol.pausedH ? `, 일시정지 ${a.patrol.pausedH}시간 뺌` : ""})`);
-    const f = sumFailed(a) - (a.fixed ?? 0);
-    if (f >= MIN_RUNS) out.push(`${r.repo}: 실행 실패 ${f}건${a.fixed ? `(그 뒤 다시 성공한 ${a.fixed}건 뺌)` : ""} (${Object.entries(a.open ?? a.failed).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([k, v]) => `${k} ${v}`).join(", ")}${(a.openStartup ?? a.failedBy?.startup_failure) ? ` · 시작도 못 함 ${a.openStartup ?? a.failedBy.startup_failure}` : ""}${a.failedRecent === undefined ? "" : a.failedRecent ? ` · 마지막 ${RECENT_DAYS}일 ${a.failedRecent}건` : a.missing?.some((m) => FAILS.includes(m)) ? "" : ` · 마지막 ${RECENT_DAYS}일에는 없음`})`);
+    const f = sumFailed(a) - (a.fixed ?? 0) - (a.ended ?? 0);
+    if (f >= MIN_RUNS) out.push(`${r.repo}: 실행 실패 ${f}건${a.fixed ? `(그 뒤 다시 성공한 ${a.fixed}건 뺌)` : ""}${a.ended > 0 ? `(PR이 이미 닫힌 갈래 ${a.ended}건 뺌)` : ""} (${Object.entries(a.open ?? a.failed).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([k, v]) => `${k} ${v}`).join(", ")}${(a.openStartup ?? a.failedBy?.startup_failure) ? ` · 시작도 못 함 ${a.openStartup ?? a.failedBy.startup_failure}` : ""}${a.failedRecent === undefined ? "" : a.failedRecent ? ` · 마지막 ${RECENT_DAYS}일 ${a.failedRecent}건` : a.missing?.some((m) => FAILS.includes(m)) ? "" : ` · 마지막 ${RECENT_DAYS}일에는 없음`})`);
   }
   return out;
 }
@@ -338,7 +342,7 @@ const ROLE_GUIDE = [
   "- PM(Claude): 계획 작성·감사 라운드·계획 수정·다음 계획·인수인계 문서. 지표: planAuditRounds/plansAudited, 감사 3라운드 비율.",
   "- 구현(Sonnet·Opus·Fable·Codex 대체): 지표: fix_round(모델별 fixModels), verify_fail_ci·verify_fail_review와 이유, empty_run.",
   "- 검수(Codex 기본, Opus 대체): fallback_review(Claude가 대신 검수. 이유는 fallbackWhy: limit·error·login만 장애이고 independent·off는 정상), recheck_fail.",
-  "- 운영(엔진·사람): blocked, conflict·conflict_blocked(최종 PR 충돌), limit_hold(한도 대기), user_merge_wait(사람 반영 대기), patrol_catch(이벤트를 놓쳐 순찰이 이어 간 일 — 한 건마다 최대 순찰 간격만큼 늦음), checkProjects(문서·엔진 버전 점검 결과), actions(저장소별 Actions 실행 기록: failed=워크플로별 실패·startup_failure·timed_out, failedBy=실패 종류별, fixed=그 뒤 같은 작업이 다시 성공한 수, open=아직 다시 성공 못 한 실패(워크플로별), unasked=다시 성공했는지 못 물은 묶음 수(open에 들어 있음), failedRecent=open 중 기간 마지막 2일, cancelled=취소, patrol=순찰 실행 수/기대(하루 72회에서 일시정지였던 시간을 뺀 수), pausedH=일시정지였던 시간, lowDays=켜져 있던 시간의 절반도 못 돈 날), noPrs=PR을 못 읽어 fix_round·fixModels가 0이 아니라 모름, warnings(숫자로 뽑은 운영 경고), patrol(저장소별 정기 cron·지킴이 repository_dispatch 순찰 실행 수, 성공·실패·취소, 하루 72번 예정(일시정지였던 시간은 뺌)의 절반 미만인 날 shortDays).",
+  "- 운영(엔진·사람): blocked, conflict·conflict_blocked(최종 PR 충돌), limit_hold(한도 대기), user_merge_wait(사람 반영 대기), patrol_catch(이벤트를 놓쳐 순찰이 이어 간 일 — 한 건마다 최대 순찰 간격만큼 늦음), checkProjects(문서·엔진 버전 점검 결과), actions(저장소별 Actions 실행 기록: failed=워크플로별 실패·startup_failure·timed_out, failedBy=실패 종류별, fixed=그 뒤 같은 작업이 다시 성공한 수, ended=PR이 실패 뒤 모두 닫힌 갈래의 실패 수(open에 없음), open=아직 다시 성공 못 한 실패(워크플로별), unasked=다시 성공했는지 못 물은 묶음 수(open에 들어 있음), failedRecent=open 중 기간 마지막 2일, cancelled=취소, patrol=순찰 실행 수/기대(하루 72회에서 일시정지였던 시간을 뺀 수), pausedH=일시정지였던 시간, lowDays=켜져 있던 시간의 절반도 못 돈 날), noPrs=PR을 못 읽어 fix_round·fixModels가 0이 아니라 모름, warnings(숫자로 뽑은 운영 경고), patrol(저장소별 정기 cron·지킴이 repository_dispatch 순찰 실행 수, 성공·실패·취소, 하루 72번 예정(일시정지였던 시간은 뺌)의 절반 미만인 날 shortDays).",
   "- 운영 경고(warnings)가 있으면 운영 병목 1순위로 보고, 원인과 막을 방법을 개선안(priority now)으로 낸다.",
   "- pmLedger: 사용자가 PM에게 준 지침(docs/pm/rules.md) 어김(checks.violations)과 지난 PM 점검 제안 반영률(adoption). 어김이 있으면 PM 역할 병목으로 다룬다.",
   "- adoption: 지난 회고 제안이 어떻게 됐는지(done 반영·moving 계획이나 PR로 이어짐·dropped 접음·untouched 손 안 댐). 손 안 댄 제안을 그대로 다시 내지 말고, 왜 안 됐는지(너무 큼·근거 약함·결정 대기) 보고 더 작게 쪼개 낸다.",
@@ -579,6 +583,7 @@ export async function loadRepo(token, repo, since, until, mk = client, spans = [
     const runs = await loadActions(gh, since, until);
     const groups = failGroups(runs, Date.parse(since));
     runs.fixed = await fixedFailIds(gh, repo, groups, FIX_CHECK_WEEK);
+    runs.ended = await endedFailIds(gh, repo, runs, groups, runs.fixed, ENDED_CHECK_WEEK);
     m.actions = summarizeActions(runs, since, until, spans);
     if (groups.length > FIX_CHECK_WEEK) m.actions.unasked = groups.length - FIX_CHECK_WEEK;
     if (runs.missing?.length) m.actions.missing = runs.missing;
@@ -637,7 +642,7 @@ export async function loadActions(gh, since, until) {
     try { const got = await gh.all(`/actions/workflows/orchestrator.yml/runs?event=${ev}&created=${created}`); if (got.length >= 1000) capped.push(ev); runs.push(...got); }
     catch (e) { if (e.status !== 404) throw e; }   // 순찰 파일이 없는 저장소
   }
-  const out = runs.map((r) => ({ id: r.id, name: r.name, path: r.path, event: r.event, conclusion: r.conclusion, created_at: r.created_at, html_url: r.html_url, workflow_id: r.workflow_id, head_branch: r.head_branch }));
+  const out = runs.map((r) => ({ id: r.id, name: r.name, path: r.path, event: r.event, conclusion: r.conclusion, created_at: r.created_at, html_url: r.html_url, workflow_id: r.workflow_id, head_branch: r.head_branch, head_repository: r.head_repository ? { full_name: r.head_repository.full_name } : undefined }));
   out.missing = missing;   // 못 읽은 상태 — 보고서가 '0건'을 확정값처럼 보이지 않게
   out.capped = capped;     // 1000개 상한에 닿은 질의 — 보고서에 '일부만 집계'
   return out;
