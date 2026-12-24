@@ -29,7 +29,7 @@ import { ASK_LABEL, askRefusal, nextAsk, askOn, refuseAsk } from "./ask.mjs";
 import { startPlan, selfWritten, readAuto, closeHeld, asPicked, readFound, nextUpText } from "./work-source.mjs";   // 2.245.0 저절로 시작해도 되는 일인지 한 곳
 import { nearlyDone, prewritten, baseLost } from "./prewrite.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
-import { draftOn, takeDraft, startDraft, firstStep, isDraftTitle, DRAFT_STEP, DRAFT_RULE } from "./draft.mjs";   // 2.253.0 감사받는 동안 쓴 초안
+import { draftBranch, draftOn, takeDraft, startDraft, firstStep, isDraftTitle, DRAFT_STEP, DRAFT_RULE } from "./draft.mjs";   // 2.253.0 감사받는 동안 쓴 초안
 import { joinOn, joinBody, joinedText } from "./join-steps.mjs";   // 2.249.0 이어지는 스텝을 한 번에
 import { previousReviews, planHash, autoNext, capAfter, MAX_ROUNDS } from "./plan-review.mjs";
 import { readTestSwitches, withTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
@@ -1204,6 +1204,8 @@ async function cancel(run, sender, why, byLabel = false) {
     await tell(run.n, `ℹ️ 계획을 읽을 수 없어 취소 표시를 남기지 못했어요(${run.planError}). 그만두려면 Issue를 닫아 주세요.`);
     return;
   }
+  // 2.253.0: 시작 전에 닫은 계획에는 저장할 상태가 없지만, 감사와 나란히 쓰던 초안은 멈춘다.
+  if (!waiting && !unstarted && !st && run.issue.state === "closed" && C.isPlanIssue(run.issue)) { await stopRunJobs(run.n); return dropDraft(run.n); }
   if (!waiting && !unstarted && (!st || R.ENDED.includes(st.status))) return;
   // 2.238.0: 기다림·시작 라벨은 취소 상태를 저장하기 전에 뗀다 — 'cancelled + orch:wait'가 잠깐이라도 보이면 그 사이 순찰이 '취소 뒤 다시 orch:go'로 읽고 시작한다.
   // 뗀 뒤 다시 읽는다: 떼기 전에 순찰이 이미 시작했으면 진행 중인 run으로 취소한다.
@@ -1219,7 +1221,8 @@ async function cancel(run, sender, why, byLabel = false) {
     await setLabels(run.n, [], drop);   // 저장하기 전에 떼고 뒤에 한 번 더 — 그 사이 끼어든 기다림·시작이 붙인 라벨까지
     await closeCancelledAutoPlan(run);
     await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
-    return;
+    await stopRunJobs(run.n);   // 2.253.0: 시작 전에 도는 작업은 감사와 나란히 쓰던 초안뿐이다
+    return dropDraft(run.n);
   }
   // 동시 실행 run은 모든 레인 PR을 닫는다(2.23.0).
   const prs = isLaneRun(st) ? Object.values(st.lanes).map((l) => l.pr).filter(Boolean) : st.pr ? [st.pr] : [];
@@ -1235,6 +1238,7 @@ async function cancel(run, sender, why, byLabel = false) {
   await setLabels(run.n, [], drop);
   await closeCancelledAutoPlan(run);
   await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
+  await dropDraft(run.n);
 }
 
 /**
@@ -1250,6 +1254,12 @@ async function stopRunJobs(n) {
       }
     }
   }
+}
+
+/** 2.253.0: 취소·닫힘이면 초안 갈래를 지운다 — 이미 끝나 가던 초안이 올라가거나(draft.save) 다음 시작이 줍지 않게. */
+async function dropDraft(n) {
+  const ref = `/heads/${encodeURIComponent(draftBranch(n))}`;
+  try { if (await gh().get(`/git/ref${ref}`, { allow404: true })) await gh().del(`/git/refs${ref}`); } catch (e) { log(`draft branch of #${n} not deleted: ${e.message}`); }
 }
 
 /** 2.95.3: 자동 모드가 쓴 계획을 소유자가 취소하면 닫는다(not_planned) — 열어 두면 다음 자동 계획을 막거나 순찰(G7)이 다시 살렸다. 사람이 쓴 계획은 그대로 둔다. */
@@ -3292,7 +3302,7 @@ async function prepare() {
 }
 
 /**
- * 2.253.0 초안(draft.mjs): 감사받는 동안 첫 스텝을 미리 쓰는 작업의 준비. 엔진 상태는 읽지도 쓰지도 않는다(결과는 갈래 orch/draft-N에만).
+ * 2.253.0 초안(draft.mjs): 감사받는 동안 첫 스텝을 미리 쓰는 작업의 준비. 엔진 상태는 바꾸지 않는다(시작했거나 취소됐는지만 읽음. 결과는 갈래 orch/draft-N에만).
  * 계획을 못 읽거나 쓸 모델이 꺼져 있으면 건너뛴다 — 그러면 예전처럼 시작할 때 처음부터 쓴다.
  */
 async function prepareDraft(n) {
@@ -3301,8 +3311,11 @@ async function prepareDraft(n) {
   const issue = await gh().get(`/issues/${n}`);
   const f = issue.state === "open" ? firstStep(issue.body, env) : null;
   if (!f) return skip("계획을 못 읽음");
-  // 이 실행이 줄 서 있는 사이 감사가 끝나 진짜 구현이 시작했으면 두 번 쓰지 않는다(갈래도 남기지 않음)
-  if (["implementing", "fixing", "reviewing", "rechecking", "finalizing", "awaiting_merge"].includes(C.readState(issue.body, n)?.status)) return skip("구현이 이미 시작됨");
+  // 이 실행이 줄 서 있는 사이 취소됐거나, 감사가 끝나 진짜 구현이 시작했으면(그 뒤 멈췄거나 끝났어도) 쓰지 않는다. 감사 중인 계획에는 상태가 없다.
+  if (C.isCalledOff(issue)) return skip("취소된 계획");
+  if (C.readState(issue.body, n)?.status) return skip("구현이 이미 시작됨");
+  const gate = C.gateReason(SW());
+  if (gate) return skip(gate);
   if (C.resolveModel(C.pickModel(f.plan, f.step.id), SW()).hold) return skip("쓸 모델이 꺼져 있음");
   const other = startDraft(f.step);
   if (other) return skip(other);
@@ -3493,9 +3506,10 @@ async function commitAndPush() {
   else if (env.MODE === "fix" && summary) git("commit", "--allow-empty", "-m", message);
 
   const newCommits = Number(git("rev-list", "--count", `${startSha}..HEAD`) || 0);
-  const changedFiles = git("diff", "--name-only", "--no-renames", `${startSha}..HEAD`).split("\n").filter(Boolean);
+  const names = (...range) => git("diff", "--name-only", "--no-renames", "-z", ...range).split("\0").filter(Boolean);   // 2.253.0 -z: 한글이 든 이름을 git이 따옴표로 감싸 보호 경로 검사를 비켜 가지 않게
+  const changedFiles = names(`${startSha}..HEAD`);
   // 병합이면 main에서 들어온 보호 경로 변경은 정상: main과 달라진 파일만 본다(구현 AI가 보호 경로를 바꿨는지).
-  const prot = C.touchesProtected(merging ? git("diff", "--name-only", "--no-renames", "origin/main", "HEAD").split("\n").filter(Boolean) : changedFiles);
+  const prot = C.touchesProtected(merging ? names("origin/main", "HEAD") : changedFiles);
   if (prot.length) {
     setOutput("blocked", `보호 경로를 수정해 푸시하지 않았습니다: ${prot.join(", ")}`);
     setOutput("changed", "false");

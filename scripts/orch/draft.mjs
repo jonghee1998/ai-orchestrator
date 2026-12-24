@@ -82,10 +82,11 @@ export async function takeDraft({ n, step, git, pushTo = "origin", log = () => {
   for (;;) {
     try { git("fetch", "-q", "origin", `+refs/heads/${branch}:${ref}`); } catch { return no("초안 갈래가 없음"); }
     d = parseDraft(git("log", "-1", "--format=%B", ref));
-    if (!d) return no("초안 표시를 못 읽음");
+    if (!d) { drop(); return no("초안 표시를 못 읽음"); }
     if (d.state !== "writing") break;
-    if (now() - Date.parse(d.at) > TIMERS.draftStaleMin * 60_000) return no("쓰다가 끊긴 초안");
-    if (now() - from >= waitMs) { drop(); return no(`${Math.round(waitMs / 60_000)}분을 기다려도 안 끝남`); }   // 갈래를 지워 두면 뒤늦게 끝나도 올리지 않는다(save)
+    // 포기할 때는 언제나 갈래를 지운다: 뒤늦게 끝나도 올리지 않게(save). 초안이 구현보다 5분 넘게 먼저 시작했으면 기다리다 앞 줄(시작부터 25분)에 먼저 걸린다.
+    if (now() - Date.parse(d.at) > TIMERS.draftStaleMin * 60_000) { drop(); return no("쓰다가 끊긴 초안"); }
+    if (now() - from >= waitMs) { drop(); return no(`${Math.round(waitMs / 60_000)}분을 기다려도 안 끝남`); }
     await sleep(10_000);
   }
   if (now() - Date.parse(d.at) > TIMERS.draftKeepMin * 60_000) { drop(); return no("오래된 초안"); }
@@ -124,7 +125,7 @@ export function startDraft({ id, title, task, done_when }) {
     run("fetch", "-q", "origin", `refs/heads/${draftBranch(env.ISSUE)}`);
     const d = parseDraft(run("log", "-1", "--format=%B", "FETCH_HEAD")), age = d ? (Date.now() - Date.parse(d.at)) / 60_000 : Infinity;
     if (d?.state === "writing" && age < TIMERS.draftStaleMin) return "다른 실행이 쓰는 중";
-    if (d?.state === "done" && age < TIMERS.draftKeepMin && d.step?.task === task) return "이미 써 둔 초안이 있음";
+    if (d?.state === "done" && age < TIMERS.draftKeepMin && d.step?.task === task && JSON.stringify(d.step.done_when) === JSON.stringify(done_when)) return "이미 써 둔 초안이 있음";
   }
   const data = { state: "writing", at: new Date().toISOString(), step: { id, title, task, done_when } };
   put(data);
@@ -140,8 +141,8 @@ export async function save() {
   const ok = env.CLAUDE_OK === "success" && !fs.existsSync(".orch/BLOCKED.md");
   run("reset", "-q", "--soft", mark);   // AI가 스스로 커밋했어도 초안은 표시 위의 커밋 하나로
   if (ok) { run("add", "-A"); if (fs.existsSync(".orch")) run("add", "-A", "-f", ".orch"); }
-  const files = ok ? run("diff", "--cached", "--name-only", "--no-renames").split("\n").filter(Boolean) : [];
-  // 검수받지 않은 코드라 보호 경로(워크플로 등)는 올리지도 않고, 의존성 목록을 바꾼 초안은 진짜 구현의 설치를 깨뜨릴 수 있어 버린다.
+  const files = ok ? run("diff", "--cached", "--name-only", "--no-renames", "-z").split("\0").filter(Boolean) : [];
+  // -z: 한글이 든 이름은 git이 따옴표로 감싸 내어 아래 검사를 비켜 간다. 검수받지 않은 코드라 보호 경로(워크플로 등)는 올리지도 않고, 의존성 목록을 바꾼 초안은 진짜 구현의 설치를 깨뜨릴 수 있어 버린다.
   const bad = [...C.touchesProtected(files), ...files.filter((f) => DEPS_FILE.test(f))];
   if (bad.length) console.log(`[draft] 버림: ${bad.slice(0, 5).join(", ")} 변경`);
   const has = files.length > 0 && !bad.length;

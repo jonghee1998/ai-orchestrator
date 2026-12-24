@@ -96,6 +96,7 @@ function fakeGitHub() {
       const name = decodeURIComponent(m[1]);
       return db.refs[name] ? json(200, { object: { sha: db.refs[name] } }) : json(404, {});
     }
+    if ((m = /^\/git\/refs\/heads\/(.+)$/.exec(p)) && method === "DELETE") { const name = decodeURIComponent(m[1]); if (!db.refs[name]) return json(422, { message: "Reference does not exist" }); delete db.refs[name]; return json(204); }   // 2.253.0
     if ((m = /^\/git\/ref\/(orch-lock\/.+)$/.exec(p))) return db.refs[m[1]] ? json(200, { object: { sha: db.refs[m[1]] } }) : json(404, {});
     if ((m = /^\/git\/refs\/(orch-lock\/.+)$/.exec(p)) && method === "DELETE") { delete db.refs[m[1]]; return json(204); }
     if ((m = /^\/git\/refs\/(orch-lock\/.+)$/.exec(p)) && method === "PATCH") {
@@ -5353,6 +5354,14 @@ test("2.253.0 [순서·설정] 초안: 감사받는 동안 쓴 것을 진짜 준
         assert.equal(g(work, "ls-remote", "origin", "refs/heads/orch/draft-*"), "", "갈래도 안 남김");
       }
       db.issues[n].body = planText;   // 감사받는 중(상태 없음)
+      if (sw === "on") {   // 취소됐거나, 시작한 적이 있거나, 새 AI 작업을 멈춘 때에는 쓰지 않는다
+        const cancel = { name: C.LABELS.cancel }, st = (status) => () => { db.issues[n].body = C.composeBody(planText, C.parsePlan(planText).plan, { v: 1, status, updatedAt: new Date().toISOString() }); };
+        for (const [k, set] of [["취소 라벨", () => db.issues[n].labels.push(cancel)], ...["cancelled", "blocked", "done"].map((x) => [x, st(x)]), ["일시정지", () => { process.env.ORCH_PAUSED = "on"; }]]) {
+          set(); await commands.prepare(); assert.match(fs.readFileSync(out, "utf8"), /^skip<<(\w+)\ntrue\n\1$/m, k); fs.rmSync(out);
+          assert.equal(g(work, "ls-remote", "origin", "refs/heads/orch/draft-*"), "", k);
+          db.issues[n].labels = db.issues[n].labels.filter((l) => l !== cancel); db.issues[n].body = planText; delete process.env.ORCH_PAUSED;
+        }
+      }
       await commands.prepare();
       const said = fs.readFileSync(out, "utf8");
       if (sw === "on") {
@@ -5371,6 +5380,25 @@ test("2.253.0 [순서·설정] 초안: 감사받는 동안 쓴 것을 진짜 준
   const on = await go2("on"), off = await go2("off");
   assert.match(on.prompt, /## 이 스텝의 초안이 이미 작업 폴더에 있다/); assert.ok(!on.heads.some((h) => h.startsWith("orch/draft-")), "쓴 초안 갈래는 지움");
   assert.doesNotMatch(off.prompt, /초안/); assert.equal(off.prompt.length > 500, true);
+});
+
+test("2.253.0 [겹침·순서] 감사 중인 계획을 취소하거나 닫으면 도는 초안 실행을 멈추고 갈래를 지운다. 다른 계획의 초안은 그대로다", async () => {
+  for (const how of ["취소", "닫기"]) {
+    closeOthers();
+    const issue = db.newIssue(plan(1), OWNER, { labels: [{ name: "orch:plan" }], title: "[plan] 감사 중" }), n = issue.number, ref = `orch/draft-${n}`, other = `orch/draft-${n + 900}`;
+    db.refs[ref] = db.refs[other] = H("dd"); db.cancelledRuns = [];
+    db.workRuns = [n, n + 900].map((x, i) => ({ id: 9600 + i, status: "in_progress", display_title: `claude-work #${x} implement step draft`, created_at: new Date().toISOString() }));
+    try {
+      if (how === "취소") { issue.labels.push({ name: C.LABELS.cancel }); await fire("issues", { action: "labeled", label: { name: C.LABELS.cancel }, sender: OWNER, issue }); assert.equal(state(n).status, "cancelled"); }
+      else { issue.state = "closed"; await fire("issues", { action: "closed", sender: OWNER, issue }); }
+      assert.deepEqual(db.cancelledRuns, [9600], how); assert.equal(db.refs[ref], undefined, how); assert.ok(db.refs[other], how);
+    } finally { db.workRuns = []; delete db.refs[other]; issue.state = "closed"; }
+  }
+});
+
+test("2.253.0 [경로] 구현이 이름에 한글이 든 보호 경로를 바꿔도 푸시하지 않는다", async () => {
+  const r = await commitRun({ mode: "implement", summary: "## 변경 요약\n- x", files: { ".github/workflows/x.yml": "on: push\n" } }), k = await commitRun({ mode: "implement", summary: "## 변경 요약\n- x", files: { ".github/workflows/한글.yml": "on: push\n" } });
+  assert.equal(r.changed, "false"); assert.equal(k.changed, "false");
 });
 
 test("2.253.0 [겹침] 도는 초안 실행은 구현 작업으로 세지 않는다: 진짜 구현이 없으면 순찰이 다시 맡긴다", async () => {
@@ -5437,7 +5465,7 @@ async function commitRun({ mode, summary, files, runFirst = null, cases = null }
   g(work, "checkout", "-q", "-b", C.stepBranch(77, 1));
   if (runFirst) { for (const [f, t] of Object.entries(runFirst)) fs.writeFileSync(path.join(work, f), t); g(work, "add", "."); g(work, "commit", "-qm", "first round"); }
   const start = g(work, "rev-parse", "HEAD").trim();
-  for (const [f, t] of Object.entries(files)) fs.writeFileSync(path.join(work, f), t);
+  for (const [f, t] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(work, f)), { recursive: true }); fs.writeFileSync(path.join(work, f), t); }
   fs.mkdirSync(path.join(work, ".orch"));
   fs.writeFileSync(path.join(work, ".orch/SUMMARY.md"), summary);
   if (cases != null) fs.writeFileSync(path.join(work, ".orch/CASES.md"), cases);

@@ -1,5 +1,5 @@
 import "./test-env.mjs";
-// 엔진 2.253.0: 계획을 감사받는 동안 첫 스텝 초안을 써 두고(draft.mjs start·save), 구현 준비가 이어받는다(takeDraft).
+// 엔진 2.253.0: 계획을 감사받는 동안 첫 스텝 초안을 써 두고(main.mjs prepare가 startDraft, draft.mjs save), 구현 준비가 이어받는다(takeDraft).
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -56,7 +56,7 @@ function world() {
   put(seed, "src/x.mjs", "하나\n둘\n셋\n"); put(seed, ".gitignore", ".orch/\n");
   const s = g(seed); s("checkout", "-q", "-B", "main"); s("add", "-A"); s("commit", "-qm", "처음"); s("push", "-q", "origin", "main");
   const clone = (name) => { const d = path.join(root, name); execFileSync("git", ["clone", "-q", remote, d], { stdio: "ignore" }); return d; };
-  const has = (n) => !!g(remote)("for-each-ref", `refs/heads/${draftBranch(n)}`);
+  const has = (n) => !!g(root)("ls-remote", remote, `refs/heads/${draftBranch(n)}`);
   return { root, seed, s, g, put, clone, has, end: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
 const start = () => startDraft(stepOf());
@@ -126,11 +126,30 @@ test("2.253.0 [경계·잘림] 쓰는 중이면 끝날 때까지 기다리되, �
     w.put(a, "src/a.mjs", "늦게 씀\n"); await cli(save, a, { env: { CLAUDE_OK: "success" } }); assert.equal(w.has(7), false, "뒤늦게 끝난 초안은 올리지 않음");
     w.g(a)("reset", "-q", "--hard", "origin/main"); await cli(start, a); const t1 = Date.now(); t = t1;
     t = t1 + (TIMERS.draftStaleMin + 1) * 60_000; naps = 0;
-    assert.equal(await takeDraft({ ...args, sleep: async () => { naps++; } }), null, "끊김"); assert.equal(naps, 0);
-    t = t1; w.put(a, "src/a.mjs", "다 씀\n");
+    assert.equal(await takeDraft({ ...args, sleep: async () => { naps++; } }), null, "끊김"); assert.equal(naps, 0); assert.equal(w.has(7), false, "끊긴 것도 갈래를 지움");
+    w.g(a)("reset", "-q", "--hard", "origin/main"); await cli(start, a); t = Date.now(); w.put(a, "src/a.mjs", "다 씀\n");
     const d = await takeDraft({ ...args, sleep: async (ms) => { t += ms; await cli(save, a, { env: { CLAUDE_OK: "success" } }); } });
     assert.ok(d?.note); assert.equal(fs.readFileSync(path.join(b, "src/a.mjs"), "utf8"), "다 씀\n");
   } finally { w.end(); }
+});
+
+test("2.253.0 [겹침] 초안이 구현보다 몇 분 먼저 시작했든, 기다리다 포기하면 갈래를 지워 뒤늦게 끝난 초안이 올라가지 않고 다시 시작한 구현이 줍지 않는다", async () => {
+  for (const age of [4, 6, 10]) {
+    const w = world();
+    try {
+      const a = w.clone("a"), b = w.clone("b"), git = w.g(b); await cli(start, a);
+      let t = Date.now() + age * 60_000; const t0 = t;
+      assert.equal(await takeDraft({ n: 7, step: stepOf(), git, now: () => t, sleep: async (ms) => { t += ms * 12; } }), null, `${age}분`);   // 2분씩 건너뛰며 기다림
+      assert.ok(t - t0 >= 14 * 60_000, `${age}분: 끝까지 기다림`); assert.equal(w.has(7), false, `${age}분: 갈래를 지움`);
+      w.put(a, "src/a.mjs", "늦게 씀\n"); await cli(save, a, { env: { CLAUDE_OK: "success" } });
+      assert.equal(w.has(7), false, `${age}분: 늦은 초안을 올리지 않음`); assert.equal(await takeDraft({ n: 7, step: stepOf({ task: "다시 쓴 계획" }), git }), null);
+    } finally { w.end(); }
+  }
+});
+
+test("2.253.0 [빈 값] 표시가 없는 초안 갈래는 쓰지 않고 지운다", async () => {
+  const w = world();
+  try { w.s("push", "-q", "origin", `main:refs/heads/${draftBranch(7)}`); assert.equal(await takeDraft({ n: 7, step: stepOf(), git: w.g(w.clone("b")) }), null); assert.equal(w.has(7), false); } finally { w.end(); }
 });
 
 test("2.253.0 [되풀이·겹침] 첫 감사가 다시 불려도 쓰는 중이거나 같은 글로 써 둔 초안이 있으면 또 쓰지 않고, 글이 바뀌었거나 실패했으면 다시 쓴다", async () => {
@@ -140,6 +159,8 @@ test("2.253.0 [되풀이·겹침] 첫 감사가 다시 불려도 쓰는 중이�
     await cli(start, a); assert.match(await again(), /쓰는 중/);
     w.put(a, "src/a.mjs", "첫째\n"); await cli(save, a, { env: { CLAUDE_OK: "success" } });
     assert.match(await again(), /이미 써 둔/);
+    assert.equal(await again({ done_when: ["src/a.mjs가 있다", "테스트가 통과한다", "0도 받는다"] }), null, "완료 기준만 바뀜");
+    w.put(b, "src/a.mjs", "완료 기준\n"); await cli(save, b, { env: { CLAUDE_OK: "success" } }); w.g(b)("reset", "-q", "--hard", "origin/main");
     assert.equal(await again({ task: "다른 일" }), null, "글이 바뀜");
     w.put(b, "src/a.mjs", "둘째\n"); await cli(save, b, { env: { CLAUDE_OK: "success" } });
     const c = w.clone("c"); await takeDraft({ n: 7, step: stepOf(), git: w.g(c) });
@@ -174,7 +195,7 @@ test("2.253.0 [경계] 딱 그 시각: 쓴 지 딱 25분·딱 3시간이면 아�
     const a = w.clone("a"), b = w.clone("b"), git = w.g(b), at = () => { git("fetch", "-q", "origin", draftBranch(7)); return Date.parse(parseDraft(git("log", "-1", "--format=%B", "FETCH_HEAD")).at); };
     await cli(start, a); let naps = 0; const wait = (now) => takeDraft({ n: 7, step: stepOf(), git, now: () => now, waitMs: 1, sleep: async () => { naps++; throw new Error("기다림"); } });
     await assert.rejects(wait(at() + TIMERS.draftStaleMin * 60_000), /기다림/); assert.equal(await wait(at() + TIMERS.draftStaleMin * 60_000 + 1), null); assert.equal(naps, 1);
-    w.put(a, "src/a.mjs", "x\n"); await cli(save, a, { env: { CLAUDE_OK: "success" } }); const done = at();
+    await cli(start, a); w.put(a, "src/a.mjs", "x\n"); await cli(save, a, { env: { CLAUDE_OK: "success" } }); const done = at();
     assert.ok(await takeDraft({ n: 7, step: stepOf(), git, now: () => done + TIMERS.draftKeepMin * 60_000 }));
   } finally { w.end(); }
 });
@@ -189,8 +210,8 @@ test("2.253.0 [경계] 다 쓴 지 3시간이 넘은 초안은 버린다(취소�
   } finally { w.end(); }
 });
 
-test("2.253.0 [실패] 보호 경로나 의존성 목록을 바꾼 초안은 올리지 않고 실패로 남긴다", async () => {
-  for (const f of [".github/workflows/x.yml", "package.json", "requirements.txt", "requirements/base.txt", ".npmrc"]) {
+test("2.253.0 [실패] 보호 경로나 의존성 목록을 바꾼 초안은 이름에 한글이 있어도 올리지 않고 실패로 남긴다", async () => {
+  for (const f of [".github/workflows/x.yml", "package.json", "requirements.txt", "requirements/base.txt", ".npmrc", ".github/workflows/한글.yml", "scripts/orch/메모.mjs", "앱/package.json", "서버/requirements.txt"]) {
     const w = world();
     try {
       const a = w.clone("a"); await cli(start, a); w.put(a, "src/a.mjs", "x"); w.put(a, f, "on: push\n"); await cli(save, a, { env: { CLAUDE_OK: "success" } });
