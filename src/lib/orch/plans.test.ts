@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { PLAN_STOP_LABELS, isPlanCandidate, parsePendingPlan, parsePlan, planHash, validatePlan, type PlanComment, type PlanIssue } from "./plans";
+import { PLAN_STOP_LABELS, isPlanCandidate, parseBrokenPlan, shortError, parsePendingPlan, parsePlan, planHash, validatePlan, type PlanComment, type PlanIssue } from "./plans";
 import { approvePlan, readPendingPlans, readRepo } from "./github";
 
 const REPO = "o/r";
@@ -22,7 +22,7 @@ test("plans: a valid owner plan is pending, with its latest bot review", () => {
   const p = parsePendingPlan(REPO, issue(), [comment(1, H, "OK")])!;
   assert.deepEqual(
     { ...p, review: p.review },
-    { repo: REPO, number: 7, url: `https://github.com/${REPO}/issues/7`, goal: "목표", steps: 2, hash: H, phase: null,
+    { repo: REPO, number: 7, url: `https://github.com/${REPO}/issues/7`, goal: "목표", name: "계획", steps: 2, hash: H, phase: null,
       review: { round: 1, verdict: "OK", reviewer: "codex", at: "2026-11-21T00:00:00Z", hash: H, stale: false } },
   );
   assert.match(p.hash, /^[0-9a-f]{16}$/);
@@ -248,12 +248,77 @@ test("readRepo: plans + plansError alongside runs/switches/usage; plan failure l
   assert.deepEqual([v.runs, v.runsError, v.switchesError, v.usage], [[], null, null, null]);
   assert.ok(v.switches);
   assert.ok(calls.every((c) => c.startsWith("GET ")), "reads only");
+  assert.deepEqual(v.brokenPlans?.map((b) => b.number), [3], "본문이 'no plan'인 #3은 깨진 계획");
+  assert.equal(v.plansHidden, 3, "후보 8개 중 5개만 보이고 3개가 숨음");
 
   const bad = await readRepo(REPO, { ORCH_GITHUB_TOKEN: "t" }, mk(true));
   assert.deepEqual(bad.plans, []);
   assert.match(bad.plansError!, /권한/);
   assert.ok(bad.switches);
   assert.deepEqual([bad.runsError, bad.switchesError], [null, null]);
+});
+
+test("parseBrokenPlan: 값을 주는 경우와 null인 경우 표 (완료 5)", () => {
+  const lab = (...n: string[]) => n.map((name) => ({ name }));
+  const give: [string, Partial<PlanIssue>][] = [
+    ["json 블록 없음", { body: "계획 없음" }],
+    ["깨진 JSON", { body: "```json\n{ 깨짐\n```" }],
+    ["steps 없음", { body: body({ goal: "g" }) }],
+    ["step id가 1부터 차례가 아님", { body: body({ goal: "g", steps: [{ id: 2, title: "t", task: "x", done_when: ["a"] }] }) }],
+    ["본문 null", { body: null }],
+    ["본문 undefined", { body: undefined }],
+    ["본문 빈 글자", { body: "" }],
+    ["orch:go만(객체)", { body: "x", labels: lab("orch:go") }],
+    ["orch:go만(글자)", { body: "x", labels: ["orch:go"] }],
+    ["orch:starting만", { body: "x", labels: lab("orch:starting") }],
+    ["orch:wait인데 상태 없음", { body: "x", labels: lab("orch:wait") }],
+    ["라벨 없이 상태 implementing", { body: "x" + st({ status: "implementing", issue: 7 }) }],
+  ];
+  for (const [name, extra] of give) {
+    const b = parseBrokenPlan(REPO, issue({ ...extra }));
+    assert.ok(b, name);
+    assert.deepEqual([b.repo, b.number, b.url], [REPO, 7, `https://github.com/${REPO}/issues/7`], name);
+  }
+  const ok = (extra: Partial<PlanIssue>) => issue({ body: "x", ...extra });
+  const none: [string, PlanIssue][] = [
+    ["정상 계획", issue()],
+    ["다른 작성자", ok({ user: { login: "someone" } })],
+    ["user null", ok({ user: null })],
+    ["[plan]이 아닌 제목", ok({ title: "계획" })],
+    ["closed", ok({ state: "closed" })],
+    ["PR", ok({ pull_request: {} })],
+    ["orch:done(객체)", ok({ labels: lab("orch:done") })],
+    ["orch:done(글자)", ok({ labels: ["orch:done"] })],
+    ["orch:cancel(객체)", ok({ labels: lab("orch:cancel") })],
+    ["orch:cancel(글자)", ok({ labels: ["orch:cancel"] })],
+    ["상태 cancelled", ok({ body: "x" + st({ status: "cancelled", issue: 7 }) })],
+    ["orch:run + 상태 implementing(parseRun이 값을 줌)", ok({ labels: lab("orch:run"), body: "x" + st({ status: "implementing", issue: 7 }) })],
+    ["orch:blocked만 + 상태 blocked + 깨진 계획(작업 목록에 이미 있음)", ok({ body: "```json\n{ 깨짐\n```" + st({ status: "blocked", issue: 7 }), labels: lab("orch:blocked") })],
+    ["orch:wait만 + 상태 blocked + 깨진 계획(작업 목록에 이미 있음)", ok({ body: "```json\n{ 깨짐\n```" + st({ status: "blocked", issue: 7 }), labels: lab("orch:wait") })],
+    ["orch:run(글자) + 상태 implementing", ok({ labels: ["orch:run"], body: "x" + st({ status: "implementing", issue: 7 }) })],
+  ];
+  for (const [name, i] of none) assert.equal(parseBrokenPlan(REPO, i), null, name);
+});
+
+test("parseBrokenPlan: error는 한 줄·120자 이하, name 규칙 (완료 6)", () => {
+  const short = parseBrokenPlan(REPO, issue({ body: "```json\n{ 깨짐\n```" }))!;
+  assert.doesNotMatch(short.error, /[\r\n]/);
+  assert.ok([...short.error].length <= 120);
+  const multi = "```json\n깨짐\n나쁨\n```";
+  assert.match((parsePlan(multi) as { error: string }).error, /\n/, "원문 오류에는 줄바꿈이 있음");
+  const flat = parseBrokenPlan(REPO, issue({ body: multi }))!.error;
+  assert.doesNotMatch(flat, /\s{2,}|[\r\n]/, "줄바꿈·이어진 빈칸 없음");
+  // 실제 parsePlan 오류는 120자를 넘기 어려워, 줄이는 함수를 직접 시험한다(이모지 같은 두 칸 글자도 글자 수로 센다).
+  const long = shortError("가\n\n  나 " + "😀".repeat(200));
+  assert.doesNotMatch(long, /[\r\n]/);
+  assert.ok(long.startsWith("가 나 😀"), "줄바꿈·이어진 빈칸은 빈칸 하나");
+  assert.equal([...long].length, 120, "앞 119자 + …");
+  assert.ok(long.endsWith("😀…"));
+  const exact = "a".repeat(120);
+  assert.equal(shortError(exact), exact, "정확히 120자는 그대로");
+  assert.equal(shortError(exact + "b"), "a".repeat(119) + "…");
+  assert.equal(parseBrokenPlan(REPO, issue({ title: "[plan] 이름", body: "x" }))!.name, "이름");
+  assert.equal(parseBrokenPlan(REPO, issue({ title: "[plan]", body: "x" }))!.name, "계획 #7");
 });
 
 type Fixtures = { REPO: string; githubFixtures: (now: Date) => (m: string, u: URL) => { status: number; body: unknown } | null };

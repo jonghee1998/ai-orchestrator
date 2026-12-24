@@ -1,6 +1,6 @@
 // Work lifecycle (stages 1~5) and where a run / plan / idea currently sits in it.
 // Pure: imports only model.ts (pure), safe for client components.
-import { PLAN_REVIEW_ROUNDS, type Idea, type OrchRun, type PendingPlan, type RoadmapItem, type RoadmapTask } from "./model";
+import { PLAN_REVIEW_ROUNDS, stepRef, type Idea, type OrchRun, type PendingPlan, type RoadmapItem, type RoadmapTask } from "./model";
 
 export type LifecycleStage = 1 | 2 | 3 | 4 | 5;
 
@@ -47,10 +47,13 @@ const pos = (sub: string, label: string): LifecyclePosition => ({ stage: Number(
 
 /** 'Step k/N', or null when the run has no current step. */
 function stepOf(run: OrchRun): string | null {
-  return typeof run.step === "number" && run.step > 0 ? `Step ${run.step}/${run.total}` : null;
+  return typeof run.step === "number" && run.step > 0 ? stepRef(run.step, run.total) : null;
 }
 
 const join = (...parts: (string | null)[]) => parts.filter((p): p is string => !!p).join(" · ");
+
+/** held(AI 한도·스위치 OFF 등으로 대기 중)이면 label 앞에 '대기 · '. */
+const waitPrefix = (run: OrchRun, label: string) => (run.held ? `대기 · ${label}` : label);
 
 /** Lifecycle position of a run. Cancelled → null (left out of the flow list). Unknown status → treated like waiting. */
 export function runPosition(run: OrchRun): LifecyclePosition | null {
@@ -60,13 +63,13 @@ export function runPosition(run: OrchRun): LifecyclePosition | null {
     case "cancelled":
       return null;
     case "implementing":
-      return pos("3.7", join("구현 중", step));
+      return pos("3.7", waitPrefix(run, join("구현 중", step)));
     case "reviewing":
-      return pos("3.10", join("검수 중", step));
+      return pos("3.10", waitPrefix(run, join("검수 중", step)));
     case "fixing":
-      return pos("3.13", join("자동 수정 중", step, `수정 ${run.retries ?? 0}/${run.maxRetries ?? 3}`));
+      return pos("3.13", waitPrefix(run, join("자동 수정 중", step, `수정 ${run.retries ?? 0}/${run.maxRetries ?? 3}`)));
     case "rechecking":
-      return pos("4.3", "Claude 재검수 중");
+      return pos("4.3", waitPrefix(run, "Claude 재검수 중"));
     case "finalizing":
       return run.screenWait ? pos("4.7", "사진 확인 대기") : pos("4.3", "통합 검사 중");
     case "awaiting_merge":
@@ -76,9 +79,11 @@ export function runPosition(run: OrchRun): LifecyclePosition | null {
     case "blocked": {
       // The engine does not keep the status before 'blocked'; guess from steps.
       const steps = Array.isArray(run.steps) ? run.steps : [];
-      if (steps.length > 0 && steps.every((s) => s.state === "passed")) return pos("4.4", "멈춤(통합)");
+      // 저절로 이어질 멈춤(blockedWait)은 '멈춤' 자리를 기다리는 일로 바꾼다.
+      const stop = run.blockedWait === "pm" ? "PM 진단 대기" : run.blockedWait === "resume" ? "재개 대기" : "멈춤";
+      if (steps.length > 0 && steps.every((s) => s.state === "passed")) return pos("4.4", `${stop}(통합)`);
       const k = typeof run.step === "number" && run.step > 0 ? run.step : steps.find((s) => s.state !== "passed")?.id ?? null;
-      return pos("3.12", k !== null ? `멈춤(Step ${k}) · Step ${k}/${run.total}` : "멈춤");
+      return pos("3.12", k !== null ? (run.total > 0 ? `${stop}(Step ${k}) · ${stepRef(k, run.total)}` : `${stop}(Step ${k})`) : stop);
     }
     case "waiting":
     default:
@@ -127,9 +132,9 @@ export function flowEntries(v: { runs: OrchRun[]; plans: PendingPlan[]; ideas: I
   for (const run of v.runs ?? []) {
     if (run.status === "done" || run.status === "cancelled") continue;
     const p = runPosition(run);
-    if (p) out.push({ kind: "run", key: `run-${run.number}`, number: run.number, url: run.url, goal: run.goal, pos: p, run });
+    if (p) out.push({ kind: "run", key: `run-${run.number}`, number: run.number, url: run.url, goal: run.name, pos: p, run });
   }
-  for (const p of v.plans ?? []) out.push({ kind: "plan", key: `plan-${p.number}`, number: p.number, url: p.url, goal: p.goal, pos: planPosition(p) });
+  for (const p of v.plans ?? []) out.push({ kind: "plan", key: `plan-${p.number}`, number: p.number, url: p.url, goal: p.name, pos: planPosition(p) });
   for (const i of v.ideas ?? []) {
     if (i.closed || i.status === "done") continue;
     out.push({ kind: "idea", key: `idea-${i.number}`, number: i.number, url: i.url, goal: i.title, pos: ideaPosition(i) });
@@ -190,14 +195,14 @@ export function stageBoard(v: { runs: OrchRun[]; plans: PendingPlan[]; ideas: Id
   for (const pl of v.plans ?? []) {
     if (!pl) continue;
     const p = planPosition(pl);
-    put(p.stage, { kind: "plan", key: `plan-${pl.number}`, title: pl.goal, url: pl.url, sub: p.sub, label: p.label, at: pl.review?.at ?? null, number: pl.number, phase: pl.phase ?? null });
+    put(p.stage, { kind: "plan", key: `plan-${pl.number}`, title: pl.name, url: pl.url, sub: p.sub, label: p.label, at: pl.review?.at ?? null, number: pl.number, phase: pl.phase ?? null });
   }
   for (const run of v.runs ?? []) {
     if (!run || run.status === "cancelled" || run.status === "done") continue;
     const p = runPosition(run);
     if (!p) continue;
     put(p.stage, {
-      kind: "run", key: `run-${run.number}`, title: run.goal, url: run.url, at: run.updatedAt ?? null, run,
+      kind: "run", key: `run-${run.number}`, title: run.name, url: run.url, at: run.updatedAt ?? null, run,
       sub: p.sub, label: p.label, number: run.number, phase: run.phase ?? null, ...(run.status === "blocked" ? { blocked: true } : {}),
     });
   }

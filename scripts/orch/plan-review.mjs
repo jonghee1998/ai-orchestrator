@@ -4,6 +4,7 @@
 //   node plan-review.mjs gate      → output: run (true|false) — 별도 잡, orch-usage 자리를 차지하지 않음
 //   node plan-review.mjs prepare   → outputs: skip, reason, round, reviewer(codex|claude), hash, prompt (+ $RUNNER_TEMP/plan-review-prompt.md)
 //   node plan-review.mjs publish   → 감사 결과 댓글 1개 (작성자 github-actions[bot])
+//   node plan-review.mjs start     → 자동 모드 시작(소유자 토큰). 로드맵 일이 아니면 시작하지 않고 아이디어함으로 (work-source.startPlan)
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -17,6 +18,7 @@ import { readImpactMap } from "./tool-guide.mjs";
 import { reviseNote } from "./reconcile.mjs";
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { planBase, baseNote } from "./prewrite.mjs";
+import { selfWritten, readPhases, roadmapCheck, startPlan } from "./work-source.mjs";
 
 export const MAX_ROUNDS = 3;
 
@@ -39,7 +41,7 @@ export const planHash = (plan) => crypto.createHash("sha256").update(JSON.string
 /** Earlier rounds, oldest first. Only comments by the Actions bot count (a person cannot forge a round). */
 export function previousReviews(comments) {
   return commentMarkers(comments, "plan-review", { trust: C.isActionsBot, accept: (j) => Number.isInteger(j.round) && typeof j.hash === "string" })
-    .map(({ data: j }) => ({ round: j.round, hash: j.hash, verdict: j.verdict, reviewer: j.reviewer, findings: Array.isArray(j.findings) ? j.findings : [], ...(j.parts ? { parts: j.parts } : {}) }))
+    .map(({ data: j }) => ({ round: j.round, hash: j.hash, verdict: j.verdict, reviewer: j.reviewer, findings: Array.isArray(j.findings) ? j.findings : [], ...(typeof j.inRoadmap === "boolean" ? { inRoadmap: j.inRoadmap } : {}), ...(j.parts ? { parts: j.parts } : {}) }))
     .sort((a, b) => a.round - b.round);
 }
 
@@ -132,7 +134,11 @@ export function changedParts(plan, parts) {
 }
 const changedText = (c) => `## 지난 감사 뒤 바뀐 곳 (엔진이 글자로 비교)\n바뀌거나 새로 생긴 스텝: ${c.steps.join(", ") || "없음"}${c.top ? " · 맨 위 칸(goal·context 등)도 바뀜" : ""}${c.moved ? " · 스텝을 빼거나 순서를 바꿈(남은 스텝이 빠진 일을 기대하지 않는지 볼 것)" : ""}\n그대로인 스텝: ${c.same.join(", ") || "없음"}`;
 
-export function reviewPrompt({ plan, round, previous, reviewer, base = null }) {
+/** 2.245.0: 자동 모드가 쓴 계획의 감사는 로드맵 일인지도 답한다(in_roadmap). Codex는 답 양식이 정해져 있어 양식에 칸을 더한다. */
+export const reviewSchema = (own) => own ? { ...REVIEW_SCHEMA, required: [...REVIEW_SCHEMA.required, "in_roadmap"], properties: { ...REVIEW_SCHEMA.properties, in_roadmap: { type: "boolean" } } } : REVIEW_SCHEMA;
+
+/** @param roadmap 자동 모드가 쓴 계획이면 {phases, phase}(work-source), 시킨 계획이면 null */
+export function reviewPrompt({ plan, round, previous, reviewer, base = null, roadmap = null }) {
   const again = auditedBefore(previous), changed = again ? changedParts(plan, previous.parts) : null;
   return [
     "너는 이 저장소의 계획 감사자다. PM(Claude)이 쓴 오케스트레이터 계획을, 구현에 들어가기 전에 감사한다. 저장소 코드는 바꾸지 않는다 (결과 파일 외에는 아무것도 쓰지 않는다).",
@@ -147,11 +153,12 @@ export function reviewPrompt({ plan, round, previous, reviewer, base = null }) {
     "## 감사 기준",
     ...C.PLAN_AUDIT_CRITERIA,   // 2.91.0: 계획 쓰기·고치기와 같은 목록(core.mjs)
     "- 취향·문체만으로 REVISE 하지 않는다. high/medium 지적이 하나라도 있으면 REVISE, 아니면 OK.",
+    roadmap ? roadmapCheck(roadmap.phases, roadmap.phase) : "",
     reviewer === "claude" ? bashRule(PLAN_BASH) : "",   // 2.210.0: Codex는 권한 방식이 달라 받지 않는다
     reviewer === "claude"
       ? "## 결과 (반드시 작성)\n`.orch/PLAN_REVIEW.json`에 아래 형식의 JSON만 쓴다."
       : "## 결과\n최종 응답은 아래 형식의 JSON 하나만 출력한다.",
-    '{"verdict":"OK"|"REVISE","summary":"판정 근거 2~4줄","findings":[{"step":1,"severity":"high"|"medium"|"low","body":"무엇이 왜 문제이고 어떻게 고치면 되는지"}]}',
+    `{"verdict":"OK"|"REVISE",${roadmap ? '"in_roadmap":true|false,' : ""}"summary":"판정 근거 2~4줄","findings":[{"step":1,"severity":"high"|"medium"|"low","body":"무엇이 왜 문제이고 어떻게 고치면 되는지"}]}`,
   ].filter(Boolean).join("\n\n");
 }
 
@@ -166,7 +173,7 @@ export function parseReview(text) {
     body: String(f?.body ?? "").slice(0, 1500),
   })).filter((f) => f.body);
   if (j.verdict === "REVISE" && !findings.some((f) => f.severity !== "low")) return null; // REVISE must say what blocks
-  return { verdict: j.verdict, summary: String(j.summary ?? "").slice(0, 2000), findings };
+  return { verdict: j.verdict, summary: String(j.summary ?? "").slice(0, 2000), findings, ...(typeof j.in_roadmap === "boolean" ? { inRoadmap: j.in_roadmap } : {}) };
 }
 
 /** 2.143.0: 시안 계획은 AI 감사 없이 자동 검사만. */
@@ -178,7 +185,8 @@ export function reviewComment({ round, hash, reviewer, review, runUrl, note = ""
   const who = reviewer === "codex" ? "Codex" : reviewer === "mechanical" ? "자동 검사 (화면 시안)" : "Claude Opus (Codex 대신)";
   const v = review?.verdict;
   const head = v === "OK" ? "✅ OK — 승인(`orch:go`) 가능" : v === "REVISE" ? "✏️ 수정 필요" : "⚠️ 감사 실패";
-  const marker = writeMarker("plan-review", { round, hash, verdict: v ?? "ERROR", reviewer, findings: review?.findings ?? [], ...(parts ? { parts } : {}) });
+  const marker = writeMarker("plan-review", { round, hash, verdict: v ?? "ERROR", reviewer, findings: review?.findings ?? [], ...(typeof review?.inRoadmap === "boolean" ? { inRoadmap: review.inRoadmap } : {}), ...(parts ? { parts } : {}) });
+  const outside = auto && review?.inRoadmap === false;
   const list = (review?.findings ?? []).map((f, i) => `${i + 1}. **${f.severity}**${f.step ? ` · Step ${f.step}` : ""} — ${f.body}`);
   return [
     marker,
@@ -187,10 +195,11 @@ export function reviewComment({ round, hash, reviewer, review, runUrl, note = ""
     review?.summary || (review ? "" : `결과를 읽지 못했습니다.${note ? ` (${note})` : ""}`),
     list.length ? `\n${list.join("\n")}` : "",
     "",
+    outside ? "_🤖 자동 모드: 로드맵에 남은 단계의 일이 아니라고 봐 시작하지 않고 아이디어함으로 옮깁니다._" : "",
     cancelled ? "_감사하는 사이 취소됐거나 닫힌 계획이라 이어 가지 않습니다. 다시 하려면 (닫혔으면 다시 열고) `orch:go`를 붙여 주세요._"
-      : v === "REVISE" ? (round < cap ? "_PM이 계획 본문을 고치면 다음 라운드 감사가 자동으로 시작됩니다._" : `_마지막 라운드입니다${cap < MAX_ROUNDS ? " (작은 계획이라 감사 1회)" : ""}. PM이 반영 여부를 정리해 사용자에게 보고합니다._`) : "",
-    auto && v === "OK" ? "_🤖 자동 모드: 바로 시작합니다(`orch:go`)._" : "",
-    auto && v === "REVISE" ? (round < cap ? "_🤖 자동 모드: PM(Claude)이 지적을 반영해 계획을 고칩니다._" : "_🤖 자동 모드: PM(Claude)이 남은 지적을 반영한 뒤 바로 시작합니다._") : "",
+      : v === "REVISE" && !outside ? (round < cap ? "_PM이 계획 본문을 고치면 다음 라운드 감사가 자동으로 시작됩니다._" : `_마지막 라운드입니다${cap < MAX_ROUNDS ? " (작은 계획이라 감사 1회)" : ""}. PM이 반영 여부를 정리해 사용자에게 보고합니다._`) : "",
+    auto && v === "OK" && !outside ? "_🤖 자동 모드: 바로 시작합니다(`orch:go`)._" : "",
+    auto && v === "REVISE" && !outside ? (round < cap ? "_🤖 자동 모드: PM(Claude)이 지적을 반영해 계획을 고칩니다._" : "_🤖 자동 모드: PM(Claude)이 남은 지적을 반영한 뒤 바로 시작합니다._") : "",
     `[실행 로그](${runUrl})`,
   ].filter((x) => x !== "").join("\n");
 }
@@ -201,10 +210,11 @@ export function reviewComment({ round, hash, reviewer, review, runUrl, note = ""
  *   REVISE, round < MAX     → "revise" (plan-revise: Claude applies the findings, the edit opens the next round)
  *   REVISE, last round      → "revise" + final (Claude applies the findings, then orch:go without another round)
  *   no usable verdict / OFF → "none"
+ *   로드맵 일이 아니라고 봄(2.245.0) → 판정과 상관없이 "go": 시작 단계(work-source.startPlan)가 시작하지 않고 아이디어함으로 옮긴다
  */
 export function autoNext({ review, round, auto, plan = null }) {
   if (!auto || !review) return { next: "none", final: false };
-  if (review.verdict === "OK") return { next: "go", final: false };
+  if (review.verdict === "OK" || review.inRoadmap === false) return { next: "go", final: false };
   return { next: "revise", final: round >= (plan ? capAfter(plan, review) : MAX_ROUNDS) };
 }
 
@@ -227,10 +237,13 @@ async function prepare() {
   }
   const base = await planBase(gh, issue, d.plan);   // 2.221.0: 미리 쓴 계획이면 앞 계획의 결과가 든 갈래를 보고 감사한다
   setOutput("base_ref", base?.ref ?? "");
-  const prompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: d.reviewer, base });
-  const claudePrompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: "claude", base });
+  const own = selfWritten(issue), phases = own ? await readPhases(gh, base?.ref ?? "main") : null;
+  if (own && !phases) throw new Error(`#${n}: docs/roadmap.json을 읽지 못해 로드맵 일인지 감사할 수 없음 — 순찰이 다시 부름`);
+  const roadmap = own ? { phases, phase: C.boardFields(issue.body).phase } : null;
+  const prompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: d.reviewer, base, roadmap });
+  const claudePrompt = reviewPrompt({ plan: d.plan, round: d.round, previous: d.previous, reviewer: "claude", base, roadmap });
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-review-prompt.md"), prompt);
-  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-review-schema.json"), JSON.stringify(REVIEW_SCHEMA));
+  fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "plan-review-schema.json"), JSON.stringify(reviewSchema(own)));
   for (const [k, v] of Object.entries({ skip: "false", round: d.round, reviewer: d.reviewer, hash: d.hash, prompt: claudePrompt })) setOutput(k, v);
 }
 
@@ -252,11 +265,16 @@ async function publish() {
   const codex = parseReview(read(path.join(env.RUNNER_TEMP ?? ".", "codex-plan-review.json")));
   const usedClaude = env.CLAUDE_RAN === "true";
   const mechanical = env.REVIEWER === "mechanical";   // 2.143.0 화면 시안
-  const review = mechanical ? { verdict: "OK", summary: MECHANICAL_SUMMARY, findings: [] } : usedClaude ? claude : codex;
+  let review = mechanical ? { verdict: "OK", summary: MECHANICAL_SUMMARY, findings: [] } : usedClaude ? claude : codex;
   const reviewer = mechanical ? "mechanical" : usedClaude ? "claude" : "codex";
   const auto = C.readSwitches(env).auto;
   // 결정적 검사(실행 불가 명령)는 감사자 판단과 상관없이 지적으로 붙이고 REVISE로 만든다.
-  let plan = null, cancelled = false;
+  let plan = null, cancelled = false, note = env.NOTE ?? "";
+  if (review) {
+    const issue = await gh.get(`/issues/${env.ISSUE}`);
+    if (selfWritten(issue) && !mechanical && typeof review.inRoadmap !== "boolean") { review = null; note = "로드맵 일인지(in_roadmap) 답하지 않음"; }
+    if (review && !selfWritten(issue)) delete review.inRoadmap;   // 시킨 계획에는 묻지 않는다 — 답이 섞여 와도 판정(수정 필요)을 건너뛰지 않게
+  }
   if (review) {
     const issue = await gh.get(`/issues/${env.ISSUE}`);
     cancelled = C.isCalledOff(issue);   // 2.238.0: 감사하는 사이 취소됨(라벨만 붙고 아직 상태를 못 적은 때도) — 감사 글만 남기고 시작·수정으로 잇지 않는다
@@ -267,7 +285,7 @@ async function publish() {
   }
   const parts = plan && planHash(plan) === env.HASH ? planParts(plan) : null;   // 2.200.0: 감사하는 사이 본문이 바뀌었으면 남기지 않음(모름)
   const cap = review && plan ? roundCap(plan, review.findings, review.verdict) : MAX_ROUNDS;
-  const body = reviewComment({ round: Number(env.ROUND), hash: env.HASH, reviewer, review, runUrl: env.RUN_URL, note: env.NOTE ?? "", auto: auto && !cancelled, cap, parts, cancelled });
+  const body = reviewComment({ round: Number(env.ROUND), hash: env.HASH, reviewer, review, runUrl: env.RUN_URL, note, auto: auto && !cancelled, cap, parts, cancelled });
   await gh.post(`/issues/${env.ISSUE}/comments`, { body });
   const nx = autoNext({ review, round: Number(env.ROUND), auto: auto && !cancelled, plan });
   setOutput("next", nx.next);
@@ -275,8 +293,16 @@ async function publish() {
   console.log(`[plan-review] #${env.ISSUE} round ${env.ROUND} ${reviewer} ${review?.verdict ?? "ERROR"}`);
 }
 
+/** 자동 모드 시작(워크플로의 Auto start). BOT_PAT = 소유자. */
+async function start() {
+  const gh = client(env.BOT_PAT, env.GITHUB_REPOSITORY), n = Number(env.ISSUE);
+  const issue = await gh.get(`/issues/${n}`);
+  const last = previousReviews(await gh.all(`/issues/${n}/comments?per_page=100`)).at(-1) ?? null;
+  console.log(`[plan-review] #${n}: ${await startPlan(gh, issue, last)}`);
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const cmd = { gate, prepare, publish }[process.argv[2]];
-  if (!cmd) { console.error("usage: plan-review.mjs gate|prepare|publish"); process.exit(2); }
+  const cmd = { gate, prepare, publish, start }[process.argv[2]];
+  if (!cmd) { console.error("usage: plan-review.mjs gate|prepare|publish|start"); process.exit(2); }
   applyWeeklyLock(process.env).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
 }

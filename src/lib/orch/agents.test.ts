@@ -1,17 +1,37 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeAgents, pickModel, resolveModel } from "./agents";
-import type { OrchRun, OrchStatus, RunStep, Switches } from "./model";
+import { activeAgents, agentMeta, pickModel, resolveModel } from "./agents";
+import { parseRun, type OrchRun, type OrchStatus, type RunStep, type Switches } from "./model";
 
 const sw = (o: Partial<Switches> = {}): Switches => ({ sonnet: true, opus: true, fable: true, codex: true, paused: false, auto: false, codexDev: true, ...o });
 const step = (id: number, o: Partial<RunStep> = {}): RunStep => ({ id, title: `스텝 ${id}`, state: "current", checks: [], model: null, task: null, ...o });
 function run(o: Partial<OrchRun> = {}): OrchRun {
   return {
-    repo: "o/a", number: 1, url: "u1", goal: "g", status: "implementing", statusLabel: "", step: 1, nowSteps: [1], total: 1, passed: 0, steps: [step(1)],
+    repo: "o/a", number: 1, url: "u1", goal: "g", name: "g", status: "implementing", statusLabel: "", step: 1, nowSteps: [1], total: 1, passed: 0, steps: [step(1)],
     pr: null, finalPr: null, retries: 0, maxRetries: 3, planModel: null, held: null, reason: null, updatedAt: null, needsUser: false, next: "", phase: null, ...o,
   };
 }
 const row = (rows: ReturnType<typeof activeAgents>, a: string) => rows.find((r) => r.agent === a)!;
+
+test("activeAgents: 계획 형식이 깨진 작업은 사용자 줄에만 있다", () => {
+  const broken = (status: OrchStatus, o: Partial<OrchRun> = {}) =>
+    run({ status, steps: [], total: 0, nowSteps: [], passed: 0, step: 2, planError: "계획 형식을 읽지 못함", needsUser: true, ...o });
+  for (const status of ["implementing", "fixing", "reviewing", "rechecking", "finalizing"] as const) {
+    for (const held of [null, "Claude 사용량 한도"]) {
+      const rows = activeAgents([broken(status, { held, screenWait: status === "finalizing" ? "ask" : null })], { "o/a": sw() });
+      assert.deepEqual(row(rows, "user").items.map((i) => i.activity), ["계획 형식 확인 필요"], `${status} ${held}`);
+      for (const a of ["sonnet", "opus", "fable", "codex"]) assert.equal(row(rows, a).items.length, 0, `${status} ${a}`);
+    }
+  }
+  const blocked = activeAgents([broken("blocked")], { "o/a": sw() });
+  assert.deepEqual(row(blocked, "user").items.map((i) => i.activity), ["멈춤 확인 필요"]);
+  const merge = activeAgents([broken("awaiting_merge")], { "o/a": sw() });
+  assert.deepEqual(row(merge, "user").items.map((i) => i.activity), ["반영 승인 대기"]);
+  const item = row(blocked, "user").items[0];
+  assert.ok(!agentMeta(item, "나").includes("/0"));
+  assert.ok(!agentMeta({ ...item, activity: "검수 중", step: 2, total: 0 }, "Opus").includes("/0"));
+  assert.equal(agentMeta({ ...item, activity: "검수 중", step: 2, total: 3, number: 758 }, "Opus"), "Opus · 검수 중 2/3 · #758");
+});
 
 // ---- engine parity: compare the copy against scripts/orch/core.mjs
 type Core = {
@@ -152,6 +172,26 @@ test("status → agent assignment", () => {
   assert.deepEqual(row(rows, "opus").items, []);
 });
 
+test("activeAgents: blockedWait 있는 blocked는 user 줄에 없고 보통 blocked는 있다", () => {
+  const NOWMS = Date.parse("2026-12-23T12:00:00Z");
+  const mkRun = (n: number, state: object, labels: { name: string }[] = []) => parseRun("o/a", {
+    number: n, html_url: `u${n}`, title: "[plan] x", labels,
+    body: "```json\n" + JSON.stringify({ goal: "g", steps: [{ id: 1, title: "s1", task: "t", done_when: ["x"] }] }) + "\n```\n"
+      + `<!-- orch-state:v1 ${JSON.stringify({ v: 1, step: 1, held: { reason: "Claude 사용량 한도" }, ...state })} -->`,
+  }, NOWMS)!;
+  const plain = mkRun(1, { status: "blocked" });
+  const pm = mkRun(2, { status: "blocked", pmWaitUntil: new Date(NOWMS + 3_600_000).toISOString() });
+  const resume = mkRun(3, { status: "blocked", blockedAt: new Date(NOWMS - 3_600_000).toISOString() }, [{ name: "orch:wait" }]);
+  assert.equal(plain.held, null);
+  assert.equal(pm.blockedWait, "pm");
+  assert.equal(resume.blockedWait, "resume");
+  const rows = activeAgents([plain, pm, resume], { "o/a": sw() }, [], NOWMS);
+  assert.deepEqual(row(rows, "user").items.map((i) => [i.number, i.activity]), [[1, "멈춤 확인 필요"]]);
+  for (const a of ["sonnet", "opus", "fable", "codex"]) assert.deepEqual(row(rows, a).items, [], a);
+  const none = activeAgents([pm, resume], { "o/a": sw() }, [], NOWMS);
+  assert.ok(none.every((r) => r.items.length === 0), "다섯 줄 어디에도 없음");
+});
+
 test("risky text / retries / switches move implementing to opus", () => {
   const risky = run({ steps: [step(1, { title: "로그인 수정" })] });
   assert.equal(row(activeAgents([risky], { "o/a": sw() }), "opus").items.length, 1);
@@ -167,10 +207,10 @@ test("reviewing: codex off → opus; both off → nobody", () => {
 });
 
 test("multiple repos mix per their own switches; item fields", () => {
-  const a = run({ repo: "o/a", number: 1, goal: "ga", step: 2, total: 4, steps: [step(2)] });
+  const a = run({ repo: "o/a", number: 1, goal: "ga", name: "na", step: 2, total: 4, steps: [step(2)] });
   const b = run({ repo: "o/b", number: 2, url: "u2" });
   const rows = activeAgents([a, b], { "o/a": sw(), "o/b": sw({ sonnet: false }) });
-  assert.deepEqual(row(rows, "sonnet").items, [{ repo: "o/a", number: 1, url: "u1", goal: "ga", step: 2, total: 4, activity: "구현 중" }]);
+  assert.deepEqual(row(rows, "sonnet").items, [{ repo: "o/a", number: 1, url: "u1", goal: "ga", name: "na", step: 2, total: 4, activity: "구현 중" }]);
   assert.deepEqual(row(rows, "opus").items.map((i) => i.repo), ["o/b"]);
 });
 

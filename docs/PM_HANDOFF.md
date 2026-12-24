@@ -7,7 +7,7 @@ _마지막 갱신: 2026-12-18 (KST)_
 ## 현재 상태
 - 버전과 최근 반영 내용은 이 문서에 적지 않는다(엔진 2.196.0). 변경마다 파일 하나(`docs/changes/<번호>.json`)가 원본이다: 최근 10개는 `node scripts/orch/changes.mjs list 10`, 엔진 버전은 `node scripts/orch/changes.mjs version`. 쓰는 법은 [docs/changes/README.md](changes/README.md), 2.194.0까지의 옛 기록은 [docs/pm/handoff-archive.md](pm/handoff-archive.md)(필요할 때 찾기만).
 - 엔진 대기열 PR-A~C: 엔진 2.17.0(#475) Codex 잠금(`refs/orch-lock/codex`)으로 대체되어 진행하지 않는다. idea-review·pm-unblock·plan-next·plan-revise·usage·codex-login(예전 7번 후속)도 같은 버전에서 orch-usage를 벗어났다. 설계는 종료된 기록으로 [ENGINE_QUEUE_PLAN.md](ENGINE_QUEUE_PLAN.md)에 남긴다.
-- ai-orchestrator 로드맵: setup 0.1~0.20 모두 done/na. 확장 6.1~6.5 는 사용자가 요청할 때만 계획한다(na). 그래서 이 저장소는 사용자 요청이나 검수 지적이 없으면 자동 다음 계획에서 고를 로드맵 일이 없다. 남은 일은 아래 다음 할 일을 따른다.
+- ai-orchestrator 로드맵: setup 0.1~0.20 모두 done/na. 확장 6.1~6.5 는 사용자가 요청할 때만 계획한다(na). 그래서 이 저장소에서는 자동 모드가 스스로 계획을 시작하지 않고, 찾은 일은 아이디어함(`orch:found`)에만 적는다(엔진 2.245.0, [ORCH_MANUAL 자동 모드](ORCH_MANUAL.md#자동-모드-orch_auto-상황판-ai-팀-탭-스위치)). 사용자가 시킨 계획은 그대로 저절로 시작한다. 남은 일은 아래 다음 할 일을 따른다.
 - 등록 프로젝트(`docs/projects.json` — 상황판도 이 목록을 읽음, 2026-12-11): <!-- gen:projects -->`jonghee1998/ai-orchestrator`, `jonghee1998/Personal-dashboard`, `jonghee1998/Quant-Auto-Trade`, `jonghee1998/ai-teaching`<!-- /gen:projects --> (`ai-teaching`은 2026-12-04 추가). 연결 판정 기록도 그 파일에 있다. <!-- gen:connection -->연결 판정(check-projects C1): 실행 기록 4/4곳, 제어 기록 0/4곳, 제어 미확인 4곳, C1 ⚠️<!-- /gen:connection --> (제어 = 스위치 전체 일시정지·재개 시험).
 - 2026-11-24: `plan-review.mjs`가 정규화된 계획의 `null` 필드(`model: null`)를 감사 프롬프트에 그대로 보여 줘서 Codex가 매번 'high' 오탐을 냈다. 프롬프트에서 `null` 필드를 빼도록 고쳤다(이 커밋).
 - 2026-11-24: 엔진에 `pull_request_target: closed`를 추가했다(#324, Personal-dashboard #21). orch/* PR을 사용자가 Merge하거나 닫으면 순찰을 기다리지 않고 바로 완료·취소 처리한다. 순찰은 7·27·47분으로 옮겼다. GitHub가 정기 실행을 자주 건너뛰기 때문이다(이 저장소는 하루 약 4회). Personal-dashboard #20 Merge 2초 뒤 완료되는 것을 확인했다. → 2026-12-11 뺐다: 공개 저장소에서 2026-12-02부터 GitHub이 이 이벤트를 막아 12-03부터 모든 저장소에서 startup_failure만 났다. 반영은 push(main)가 바로, 반영 없는 닫힘은 순찰이 챙긴다.
@@ -69,6 +69,7 @@ _마지막 갱신: 2026-12-18 (KST)_
 10. **계획 전체 `model`은 쓰지 않는다**(2026-12-05 회고): 계획 단위 `"model": "opus"` 때문에 한 주 수정 41회 중 36회가 Opus였다. 어려운 스텝에만 스텝 단위 `model`을 쓴다. 엔진도 계획 단위 model은 첫 수정 회차에는 적용하지 않는다.
 11. **주간 회고 개선안을 반영할 때** 패치노트 항목에 '(주간 회고)'를 붙이고 회고 Issue를 링크한다.
 12. **`paths`·`needs`는 모든 스텝에**(2026-12-11, 엔진 2.23.1): 스텝이 바꿀 파일·폴더(테스트·문서 포함)를 `paths`에, 먼저 끝나야 할 스텝 id를 `needs`에(없으면 `[]`) 적는다. 같은 파일(공용 타입·설정·`package.json`·문서 목차)을 바꾸는 스텝·앞 스텝 결과를 쓰는 스텝은 `needs`로 잇는다. 스텝이 셋 이상이고 코드는 따로인데 같은 문서를 고쳐야 하면, 그 문서는 마지막 스텝 하나가 모아 고치고(`needs`에 앞 스텝 모두) 앞 스텝은 `needs`를 `[]`로 둔다(엔진 2.225.0). `paths`가 빠진 스텝은 다른 스텝과 같이 열리지 않고, `needs`가 빠진 스텝은(첫 스텝 제외) 바로 앞 스텝을 기다린다(엔진 `stepNeeds`). 동시 실행 상한이 2 이상(기본 2개, 엔진 2.23.3부터)일 때 같이 돌 수 있는 스텝 쌍(둘 다 `paths`가 있고 경로가 안 겹치며 서로 기다리지 않음)이 하나도 없으면 계획 전체가 한 스텝씩 돈다. 상한이 1(`ORCH_PARALLEL`=`1`·`0`·`off`)이면 그런 쌍이 있어도 한 스텝씩 돈다.
+13. **`plain`은 모든 계획에**(2026-12-24, 엔진 2.244.0): 계획 JSON 맨 위 `"plain"`에 쉬운 말로 짧은 이름을 적는다(띄어쓰기까지 20자 안, 예: '가짜 급락 표시 고치기'). 상황판의 작업 이름이 되고 폰에서 한 줄로 보인다(사용자: "사실봐도 무슨말인지모르겠음", "설명3줄은 너무하잖니"). 처음 보는 사람이 읽고 무슨 일인지 알 수 있어야 하고, 파일·함수 이름과 번호는 쓰지 않는다.
 
 ## 다음 할 일
 1. 사소한 것(나중에): 상황판 화면 다듬기는 사용자가 정리해서 줄 예정이다.

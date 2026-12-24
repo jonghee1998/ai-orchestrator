@@ -12,6 +12,7 @@
 //   - 2.204.0: main의 마지막 자동 검사(ci.yml)가 실패한 채 3시간 넘음 → 빨강(그 전엔 노랑)
 //   - 2.219.0: Codex 로그인이 풀림(사용량 기록이 본 것) → 빨강, 그 기록을 못 읽으면 노랑. ORCH_CODEX를 끈 동안은 안 봄
 //   - 지난 24시간 실행 실패(failure·startup_failure·timed_out) 3건 이상 → 노랑
+//     단 PR이 그 실패 뒤에 모두 닫힌(합쳐진 것 포함) 갈래의 실패는 '아직 실패'로 세지 않고 3건 이상이면 참고 줄(ℹ️)로만 — 열린 PR·확인 못 한 것은 그대로 실패
 //   - 허브: 순찰 지킴이(keeper.yml)가 돌거나 기다리는 중이 아니면 빨강(일시정지 중이면 노랑)
 //   - 프로젝트 엔진 호출 파일이 허브 것(sync-engine이 쓸 글자)과 다르면 노랑 — 새 트리거·권한이 그 저장소에 안 닿음
 // 결과는 허브의 [health] Issue 하나(라벨 orch:health)에 쓰고, 빨강이 새로 생기거나 빨강인 채 하루가 지나면
@@ -70,7 +71,7 @@ export { isoTime };
 export { kstDay };   // 2.159.0: 한국 날짜는 iso-time.mjs 한 곳(health.test가 여기서 가져감)
 
 /** 한 저장소의 읽은 값 → { level, items[] }. 숫자만 보고 정한다. */
-export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = null, patrolPause = null, paused = false, blocked = [], screenAsks = [], fails = [], fixed = 0, keeper = null, drift = [], unusedEnv = [], denied = null, mainCi = null, error = null }) {
+export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = null, patrolPause = null, paused = false, blocked = [], screenAsks = [], fails = [], fixed = 0, ended = [], keeper = null, drift = [], unusedEnv = [], denied = null, mainCi = null, error = null }) {
   const items = [];
   const add = (level, text, key) => items.push({ level, text, ...(key ? { key } : {}) });
   if (error) add("yellow", `읽기 실패(${error}) — 다음 점검 때 다시 봄`);
@@ -94,6 +95,8 @@ export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = nul
   const nf = fails.reduce((x, f) => x + f.count, 0);
   // 2.54.0: 그 뒤 같은 워크플로가 다시 성공한 실패(이미 고친 것)는 빼고 센다. 뺀 수는 괄호로만 알림.
   if (nf >= FAIL_WARN) add("yellow", `지난 24시간 실행 실패 중 아직 다시 성공 못 한 ${nf}건 (${fails.slice(0, 3).map((f) => `${f.name} ${f.count}`).join(", ")})${fixed ? ` — 다른 ${fixed}건은 그 뒤 다시 성공` : ""}`);
+  const ne = ended.reduce((x, f) => x + f.count, 0);
+  if (ne >= FAIL_WARN) add("info", `PR이 이미 합쳐졌거나 닫힌 갈래의 실행 실패 ${ne}건 (${ended.slice(0, 3).map((f) => `${f.name} ${f.count}`).join(", ")}) — 끝난 갈래라 '아직 실패'로 세지 않음, 참고만`);
   // 2.204.0: main의 마지막 검사가 실패한 채면 뒤이은 모든 계획이 같은 실패를 물려받는다. 막 실패한 것은 고치는 중일 수 있어 🟡, WAIT_TELL_H시간이 지나면 🔴.
   if (mainCi) add(mainCi.hours >= WAIT_TELL_H ? "red" : "yellow", `main 자동 검사가 [실패한 채](${mainCi.url}) ${mainCi.hours}시간${mainCi.over ? " 넘게" : ""} — ${mainCi.title}`, `mainci:${repo}:${mainCi.id}`);
   if (keeper === "off") add("red", "순찰 지킴이(keeper.yml)가 꺼져 있음 — 다음 매시 실행이나 허브 순찰이 다시 띄움");
@@ -144,13 +147,14 @@ export function overall(results) {
  * 후보에서 순찰과 실패를 따로 각각 최대 1건 센다. 시각이 깨진 실패(FAILS)가 있으면 이미 created>=since로 조회된 것이라
  * 실패 1건으로 세고 고침으로 치지 않는다(fixedIds에 있어도). 이때도 순찰은 후보대로 센다. 시각이 깨진 순찰은 세지 않는다.
  */
-export function countRuns(runs, sinceMs, fixedIds = new Set()) {
+export function countRuns(runs, sinceMs, fixedIds = new Set(), endedIds = new Set()) {
   const byId = new Map();
   for (const r of runs ?? []) { if (!byId.has(r.id)) byId.set(r.id, []); byId.get(r.id).push(r); }
   let patrol = 0, fixed = 0;
   // 워크플로 이름별 실패 수. 이름이 '__proto__'·'constructor' 같은 Object.prototype 속성이어도 깨지지 않게 Map을 쓴다.
   const f = new Map();
-  const bump = (r) => { const n = String(r.name || "unknown"); f.set(n, (f.get(n) ?? 0) + 1); };
+  const bump = (r, m = f) => { const n = String(r.name || "unknown"); m.set(n, (m.get(n) ?? 0) + 1); };
+  const e = new Map();   // 끝난 갈래의 실패(워크플로 이름별) — 실패로도 고침으로도 세지 않는다
   const timed = (r) => Number.isFinite(isoTime(r.created_at));
   for (const [id, list] of byId) {
     const hasBroken = list.some((r) => !timed(r));                       // 원본에서 깨진 시각 유무를 먼저 본다
@@ -162,10 +166,12 @@ export function countRuns(runs, sinceMs, fixedIds = new Set()) {
     const fail = cand.find((r) => FAILS.includes(r.conclusion));
     if (fail) {
       if (fixedIds.has(id)) { fixed++; continue; }
+      if (endedIds.has(id)) { bump(fail, e); continue; }
       bump(fail);
     }
   }
-  return { patrol, fixed, fails: [...f].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count) };
+  const byCount = (m) => [...m].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count);
+  return { patrol, fixed, fails: byCount(f), ...(endedIds.size > 0 ? { ended: byCount(e) } : {}) };
 }
 
 /**
@@ -227,8 +233,43 @@ export async function fixedFailIds(gh, repo, groups, max = FIX_CHECK_MAX) {
   return ids;
 }
 
-/** 알림 판단에 쓰는 앞 상태. redNow(plan-next가 읽는 지금 빨강)는 점검마다 새로 적으므로 이어받지 않는다. */
-export const readState = (body) => { const m = readMarker(body, "health"); if (!m) return m; const { redNow, ...state } = m; return state; };
+/**
+ * 끝난 갈래의 실패 id: 갈래(main·engine* 아님, 시작 실패 묶음 아님)의 PR이 하나 이상이고 전부 닫혔으며, 그 닫힌 시각 C(가장 늦은 closed_at)보다
+ * 엄격히 이른 실패. 같은 갈래는 한 번만 묻고(최근 실패 갈래부터 max개까지), 이 저장소에서 돈 실행(포크 아님)만 본다.
+ * 모름(조회 실패·빈 목록·배열 아님·100개로 잘림·열린 PR·다른 갈래/저장소·깨진 시각)은 끝난 것으로 치지 않아 실패로 남는다.
+ */
+export async function endedFailIds(gh, repo, runs, groups, fixedIds = new Set(), max = FIX_CHECK_MAX) {
+  const ids = new Set();
+  const same = (a, b) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
+  const own = (id) => { const l = (runs ?? []).filter((r) => r.id === id); return l.length > 0 && l.every((r) => same(r?.head_repository?.full_name, repo)); };
+  const owner = String(repo).split("/")[0];
+  const byBranch = new Map();
+  for (const grp of groups) {
+    if (grp.branch == null || grp.branch === "main" || grp.branch.startsWith("engine")) continue;
+    const cand = grp.fails.filter((f) => !fixedIds.has(f.id) && own(f.id));
+    if (!cand.length) continue;
+    if (!byBranch.has(grp.branch)) byBranch.set(grp.branch, []);
+    byBranch.get(grp.branch).push(...cand);
+  }
+  for (const [branch, fails] of [...byBranch].slice(0, max)) {
+    try {
+      const list = await gh.get(`/repos/${repo}/pulls?state=all&head=${encodeURIComponent(`${owner}:${branch}`)}&per_page=100`);
+      if (!Array.isArray(list) || list.length < 1 || list.length >= 100) continue;
+      let c = -Infinity, ok = true;
+      for (const p of list) {
+        const t = isoTime(p?.closed_at);
+        if (p?.head?.ref !== branch || !same(p?.head?.repo?.full_name, repo) || p?.state !== "closed" || !Number.isFinite(t)) { ok = false; break; }
+        c = Math.max(c, t);
+      }
+      if (!ok) continue;
+      for (const f of fails) if (isoTime(f.at) < c) ids.add(f.id);
+    } catch { /* 모르면 아직 실패로 둔다 */ }
+  }
+  return ids;
+}
+
+/** 알림 판단에 쓰는 앞 상태. */
+export const readState = (body) => readMarker(body, "health");
 const mark = (s) => writeMarker("health", s);
 
 // 2.71.0: 사용자의 조용한 시간(KST 23시~08시, 앱 설정과 같음). 이때는 멘션하지 않고, 아침 첫 점검이 아래 규칙으로 알린다.
@@ -296,8 +337,8 @@ export function reportBody(results, nowMs, state) {
     ...results.map((r) => `| ${r.repo.split("/")[1]} | ${ICON[r.level]} | ${r.items.length ? r.items.map((i) => `${ICON[i.level]} ${i.text.replace(/\|/g, "／")}`).join("<br>") : "이상 없음"} |`),
     "", `기준: 열린 알림 Issue·Codex 로그인이 풀림·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐·${WAIT_TELL_H}시간 넘게 사람 판단을 기다리는 계획(PM 자동 재개가 끝난 뒤)은 🔴(사람 몫이 분명한 멈춤 — PM의 '사람 판단 필요' 결론·PM 자동 재개 ${MAX_AUTO_RESUMES}번 다 씀·최종 PR 문제·지워진 통합 브랜치·시작이 하루 세 번 끊김·계획 형식 문제 — 은 ${WAIT_TELL_H}시간을 기다리지 않고 바로 🔴, 이미 재개해 차례를 기다리는(orch:wait) 계획과 PM이 막 재개한 계획은 ${WAIT_TELL_H}시간 규칙, 같은 날 이미 알렸어도 멈춘 계획·열린 알림 줄이 새로 생기면 🆕로 다시 멘션), 그 뒤 다시 성공 못 한 실행 실패 3건 이상·권한에 막힌 호출 하루 ${DENIED_WARN}번 이상은 🟡, ℹ️는 참고만. 실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 ${FIX_CHECK_MAX}묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요. 권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요). 막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요. 회복으로 치는 것은 실패보다 늦게(같은 시각 제외) 만들어진 같은 워크플로(·같은 브랜치)의 성공 실행이 조회 응답에 실제로 있을 때뿐이고, 개수만 있거나 응답이 깨졌으면 실패로 세어요.`,
     "지난 24시간에 일시정지가 있었으면 그 시간은 빼고 순찰을 세어요. main의 마지막 자동 검사가 실패한 채면 🟡, 3시간이 넘으면 🔴.",
-    // 2.213.0 redNow: 지금 빨강 전부(열쇠 + 이름 없는 빨강 수). toldKeys는 "알린" 것이라 지금과 다를 수 있어 plan-next가 이것으로 바뀐 것을 본다
-    "", mark({ ...state, redNow: { keys: redKeys(results).sort(), loose: unkeyedRed(results) } }),
+    "실행 실패 중 PR이 그 실패 뒤에 모두 닫힌(합쳐진 것 포함) 갈래의 것은 '아직 실패'로 세지 않고, 3건 이상이면 ℹ️ 줄로만 보여요. 열린 PR이 남았거나 PR 기록을 확인하지 못한 것은 그대로 실패로 세어요.",
+    "", mark(state),
   ];
   return lines.join("\n");
 }
@@ -454,8 +495,13 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
     const failsOk = bad < FAILS.length;
     if (!failsOk) fail(last);   // 2.146.7: 전부 실패해도 묶음을 멈추지 않고 읽기 실패로만 남긴다(순찰 판정은 따로)
     // 실행 실패를 못 읽었으면 회복 확인(성공 조회)도 하지 않는다.
-    const fixed = failsOk ? await fixedFailIds(gh, repo, failGroups(runs, nowMs - DAY)) : new Set();
-    const c = countRuns(runs, nowMs - DAY, fixed);
+    let fixed = new Set(), ended = new Set();
+    if (failsOk) {
+      const groups = failGroups(runs, nowMs - DAY);
+      fixed = await fixedFailIds(gh, repo, groups);
+      ended = await endedFailIds(gh, repo, runs, groups, fixed);
+    }
+    const c = countRuns(runs, nowMs - DAY, fixed, ended);
     // 순찰을 일부만 읽었으면 읽은 수만으로 이미 기준 이상일 때만 넣는다(그보다 적으면 '적음'인지 모름 → 순찰 줄 없음).
     if (patrolOk || c.patrol >= PATROL_PER_DAY * PATROL_LOW_RATIO) {
       out.patrol = c.patrol;
@@ -465,7 +511,7 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
         out.patrolPause = { n, ...patrolLow({ n, spans, from: nowMs - DAY, to: nowMs, perDay: PATROL_PER_DAY, ratio: PATROL_LOW_RATIO }) };
       }
     }
-    if (failsOk) { out.fails = c.fails; out.fixed = c.fixed; }
+    if (failsOk) { out.fails = c.fails; out.fixed = c.fixed; out.ended = c.ended ?? []; }
   } catch (e) { fail(e); }
   // 2.204.0: main의 가장 최근 끝난 CI. 취소된 실행은 건너뛰고 본다. ci.yml이 없는 저장소(404)는 조용히.
   try {

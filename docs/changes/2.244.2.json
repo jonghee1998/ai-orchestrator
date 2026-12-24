@@ -1,0 +1,15 @@
+{
+  "version": "2.244.2",
+  "date": "2026-12-24",
+  "engine": false,
+  "title": "AI 팀 화면의 '지금 일하는 AI'를 프로젝트별로, 작업마다 두 줄로",
+  "items": [
+    "계기: 작업 이름이 '…'로 잘려 무슨 일인지 안 보였고, 다 보여도 기술 용어뿐이었어요.",
+    "이제 프로젝트별로 묶고, 작업마다 짧은 이름 한 줄과 'Opus · 검수 중 2/3 · #758' 작은 글 한 줄만 보여요. 자세한 설명과 원문 링크는 작업을 누르면 나와요.",
+    "프로젝트 이름은 줄임말 없이 저장소 이름 그대로고 옆에 작업 개수가 나와요. 일이 없는 프로젝트는 '쉬는 중'으로 보이고, 쉬는 AI는 맨 아래 한 줄로 모았어요.",
+    "프로젝트 탭과 PM 브리핑 탭의 작업 이름도 같은 이름을 써요. 짧은 이름이 없는 계획은 Issue 제목으로 채워요.",
+    "재발 방지: 화면 검사가 폭 360·390·430px에서 작업 글이 잘리거나 두 줄로 늘어나면 실패해요."
+  ],
+  "dev": "workName.ts(plain → 제목 → goal, jobName 22자), agents.ts projectWorks·agentMeta, readNotes.ts idleGroups·idleProjectText, OrchPanels.tsx AgentWork·ActiveAgentsCard. 시험: workName.test.ts(agentMeta·projectWorks·idleGroups·OrchPanels 원문), docs K, run.mjs badWorkLines와 '지금 일하는 AI' 검사.",
+  "docs": ["docs/ORCH_MANUAL.md"]
+}

@@ -12,9 +12,10 @@ export const REPO4 = "example/orch-fourth"; // 구조 탭 전용 가짜 저장�
 const OWNER = { login: "example" }; // REPO owner — the engine and the dashboard only accept owner-authored plans
 const ACTIONS_BOT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
 
-// tag: 스텝 제목·할 일 문구를 화면의 다른 문구와 겹치지 않게 만드는 고유 접두어.
-const plan = (goal, steps = 2, tag = "베타", phase = undefined) => "```json\n" + JSON.stringify({
+// tag: 스텝 제목·할 일 문구를 화면의 다른 문구와 겹치지 않게 만드는 고유 접두어. plain: 계획의 짧은 이름(화면의 작업 이름). 없으면 Issue 제목이 이름이 된다.
+const plan = (goal, steps = 2, tag = "베타", phase = undefined, plain = undefined) => "```json\n" + JSON.stringify({
   goal,
+  ...(plain ? { plain } : {}),
   ...(phase ? { phase } : {}),
   steps: Array.from({ length: steps }, (_, i) => ({ id: i + 1, title: `${tag}공정 ${i + 1}단계 제목`, task: "x", done_when: [`${tag}공정 ${i + 1}단계 확인항목`] })),
 }, null, 2) + "\n```";
@@ -31,6 +32,48 @@ export function usageIssuesWithCodex(repo, now, codexPatch) {
       quota: { allowed: true, fiveHour: { pct: 10, resetsAt: iso(-200) }, weekly: { pct: 55, resetsAt: iso(-5000) } }, ...codexPatch },
   };
   return [{ number: 5, title: "AI 사용량", body: `엔진이 갱신하는 AI 사용량입니다.\n\n${writeMarker("usage", usage)}`, html_url: `https://github.com/${repo}/issues/5`, state: "open", user: OWNER }];
+}
+
+/**
+ * 멈춘 작업 Issue 둘(REPO): #14 는 PM 진단을 기다리는 멈춤(pmWaitUntil 2시간 뒤 → 저절로 이어짐), #15 는 사람 확인이 필요한 멈춤(pmWaitUntil 없음).
+ * run.mjs 의 labels=orch:run 덮어쓰기용이다. 기본 가짜 데이터(githubFixtures)에는 넣지 않는다(다른 화면의 개수 검사가 달라짐).
+ */
+export function blockedRunIssues(now) {
+  const iso = (minAgo) => new Date(now.getTime() - minAgo * 60_000).toISOString();
+  const blocked = (extra) => ({ status: "blocked", step: 1, passed: {}, reason: "시험용 멈춤 이유", blockedAt: iso(10), updatedAt: iso(10), ...extra });
+  return [
+    issue(14, "[plan] PM 진단 기다리는 시험 작업", `${plan("PM 진단 기다리는 시험 작업", 1, "제타")}\n${state(blocked({ pmWaitUntil: iso(-120) }))}`),
+    issue(15, "[plan] 사람 확인 시험 작업", `${plan("사람 확인 시험 작업", 1, "에타")}\n${state(blocked({}))}`),
+  ].map((i) => ({ ...i, labels: [{ name: "orch:run" }] }));
+}
+
+/** 형식이 깨진 계획 본문: 계획 JSON 블록이 끝나지 않는 글(엔진 parsePlan이 실패한다). */
+const brokenBody = (what) => `${what}\n\n\`\`\`json\n{ "goal": "깨진 계획", "steps": [\n\`\`\``;
+
+/**
+ * 읽지 못한 계획 Issue(REPO)를 { blocked, open } 으로 돌려준다. 기본 가짜 데이터(githubFixtures)에는 넣지 않는다(다른 화면의 개수 검사가 달라짐).
+ *  - blocked: run.mjs 의 labels=orch:blocked 덮어쓰기용. #16 은 계획 형식이 정상이고 멈춤 라벨(orch:blocked)만 붙은 시작 전 멈춤(blockKind start, step null),
+ *    #17 은 계획 JSON이 깨졌고 orch:run·orch:blocked 가 붙은 진행 중 멈춤(blockKind plan, step 2).
+ *  - open: 라벨 없는 열린 목록(state=open, per_page=100) 덮어쓰기용. #18 은 계획 JSON이 깨졌고 라벨·상태가 없는 시작 전 계획.
+ */
+export function unreadablePlanIssues(now) {
+  const iso = (minAgo) => new Date(now.getTime() - minAgo * 60_000).toISOString();
+  const lab = (...names) => ({ labels: names.map((name) => ({ name })) });
+  return {
+    blocked: [
+      issue(16, "[plan] 시작 끊긴 시험 계획", `${plan("시작 끊긴 시험 계획", 1, "파이")}\n${state({ status: "blocked", step: null, passed: {}, reason: "시험용 시작 끊김", blockKind: "start", blockedAt: iso(10), updatedAt: iso(10) })}`, lab("orch:blocked")),
+      issue(17, "[plan] 형식 깨진 멈춤 시험 계획", `${brokenBody("형식 깨진 멈춤 시험 계획")}\n${state({ status: "blocked", step: 2, passed: { 1: true }, reason: "시험용 형식 오류", blockKind: "plan", blockedAt: iso(10), updatedAt: iso(10) })}`, lab("orch:run", "orch:blocked")),
+    ],
+    open: [issue(18, "[plan] 형식 깨진 시험 계획", brokenBody("형식 깨진 시험 계획"), { labels: [] })],
+  };
+}
+
+/** 승인 대기 계획(라벨 없음, 엔진 형식으로 정상)을 기본 후보 수와 합쳐 6개 이상이 되게 더한 목록. 숨은 수(상한 5개 초과) 시험용이며 githubFixtures 기본 응답에는 넣지 않는다. */
+export function extraPendingPlanIssues(now) {
+  const base = githubFixtures(now)("GET", new URL(`https://api.github.com/repos/${REPO}/issues?state=open&per_page=100`)).body
+    .filter((i) => i.title.startsWith("[plan]") && !(i.labels ?? []).length && parsePlan(i.body).ok).length;
+  const count = Math.max(1, 6 - base);
+  return Array.from({ length: count }, (_, k) => issue(41 + k, `[plan] 숨은수 시험 계획 ${k + 1}`, plan(`숨은수 시험 계획 ${k + 1}`, 1, "뮤"), { labels: [] }));
 }
 
 /** @param {Date} now — usage snapshot is "fresh" relative to this, so the dashboard never asks for a refresh. */
@@ -134,9 +177,9 @@ export function githubFixtures(now) {
 function secondRepoFixtures(iso, usage) {
   const mk = (number, title, body) => ({ number, title, body, html_url: `https://github.com/${REPO2}/issues/${number}`, state: "open", user: OWNER });
   const runs = [
-    mk(31, "[plan] 둘째저장소 구현 작업", `${plan("둘째저장소 구현 작업", 2, "시그마")}\n${state({ status: "implementing", step: 1, passed: {}, lanes: { 1: { status: "implementing", retries: 0 }, 2: { status: "reviewing", retries: 0 } }, updatedAt: iso(2) })}`),
+    mk(31, "[plan] 둘째저장소 구현 작업", `${plan("둘째저장소 구현 작업", 2, "시그마", undefined, "의견 보내기 멈춤 고치기")}\n${state({ status: "implementing", step: 1, passed: {}, lanes: { 1: { status: "implementing", retries: 0 }, 2: { status: "reviewing", retries: 0 } }, updatedAt: iso(2) })}`),
     mk(32, "[plan] 둘째저장소 검수 작업", `${plan("둘째저장소 검수 작업", 2, "오메가", "P4")}\n${state({ status: "reviewing", step: 2, passed: { 1: true }, updatedAt: iso(4) })}`),
-    mk(33, "[plan] 둘째저장소 승인 작업", `${plan("둘째저장소 승인 작업", 1, "람다")}\n${state({ status: "awaiting_merge", step: 1, passed: { 1: true }, finalPr: 77, updatedAt: iso(8) })}`),
+    mk(33, "[plan] 둘째저장소 승인 작업", `${plan("둘째저장소 승인 작업", 1, "람다", undefined, "구조 탭 설명 글 고치기")}\n${state({ status: "awaiting_merge", step: 1, passed: { 1: true }, finalPr: 77, updatedAt: iso(8) })}`),
   ];
   // 끝난 run #30: orch:done(state=closed) 응답에만 있음. 진행 단계 P2(ref 30)가 이것으로 자동 완료된다.
   const runsDone = [

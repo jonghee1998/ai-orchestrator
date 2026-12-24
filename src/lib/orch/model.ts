@@ -1,5 +1,6 @@
 import type { PatchNote } from "@/lib/patchnotes";
 import { formatKstShort } from "../time/kst";
+import { workName } from "./workName";
 // Orchestrator engine (scripts/orch) → dashboard view model. Pure: no I/O.
 // Source of truth is the run Issue body: plan (first ```json block) + <!-- orch-state:v1 {...} --> marker.
 // ON/OFF switches are GitHub repository variables (ORCH_*), the same values the Actions engine reads.
@@ -45,18 +46,29 @@ export interface WorkMark { codexAsked: boolean; claudeAsked: boolean; codexFail
 /** run 단위 Claude·Codex 한도(엔진은 한도를 레인이 아니라 run에 적는다). 시각으로 못 읽으면 null. */
 export interface RunLimits { claudeUntil: string | null; claudeAt: string | null; codexUntil: string | null }
 const LANE_STATUSES = ["implementing", "reviewing", "fixing"];
+const HELD_STATUSES = ["implementing", "reviewing", "fixing", "rechecking"];
+/** scripts/health.mjs WAIT_TELL_H(3) · scripts/orch/core.mjs pmWaiting의 30분 여유. */
+const WAIT_TELL_MS = 3 * 3600_000;
+const PM_GRACE_MS = 30 * 60_000;
 export const LANES_ERROR = "동시 진행 스텝을 읽지 못함";
+export const PLAN_ERROR = "계획 형식을 읽지 못함";
+/** 계획을 못 읽어도 작업 목록에 남기는 진행 중 상태(엔진 main.mjs haltBrokenPlan이 멈추기 전·후). */
+const KEEP_BROKEN_STATUSES = ["implementing", "reviewing", "fixing", "blocked", "rechecking", "finalizing", "awaiting_merge"];
 
 export interface OrchRun {
   /** Lanes of a side-by-side run (step ascending); null when none or unreadable (see lanesError). Optional for test builders. */
   lanes?: RunLane[] | null;
   /** '동시 진행 스텝을 읽지 못함' when the marker's lanes are malformed; null otherwise. */
   lanesError?: string | null;
+  /** '계획 형식을 읽지 못함'(PLAN_ERROR): 계획 JSON을 못 읽은 진행 중 작업에만 있다. 읽은 작업에는 키가 없다. */
+  planError?: string;
   steps: RunStep[];
   repo: string;
   number: number;
   url: string;
   goal: string;
+  /** 화면에 보여 주는 작업 이름(workName.ts): 계획 JSON "plain" → Issue 제목 → goal. */
+  name: string;
   status: OrchStatus;
   statusLabel: string;
   step: number | null;
@@ -72,6 +84,12 @@ export interface OrchRun {
   /** Plan-level model (plan.model), null when unset. */
   planModel: string | null;
   held: string | null;
+  /**
+   * blocked인데 사람 손 없이 저절로 이어질 멈춤. "pm" = AI 한도가 풀리기를 기다리는 PM 진단(엔진 core.pmWaiting),
+   * "resume" = 사람이 이미 재개해 앞 계획을 기다리는 중(orch:wait·orch:go + 멈춘 지 3시간 안, health.mjs WAIT_TELL_H).
+   * 해당 없으면 키가 없다. status는 그대로 'blocked'.
+   */
+  blockedWait?: "pm" | "resume";
   /**
    * 사진 확인 대기(엔진 core.waitingScreenOnly: finalizing + screenAskFp): "ask" = orch:screen-ok 라벨 없음, "labeled" = 있음, null = 아님.
    * 엔진은 부탁 댓글과 screenAskFp를 늘 함께 남긴다(최종 PR 파일 목록을 못 읽으면 묻지 않고 다음 순찰로, main.mjs askScreen).
@@ -187,12 +205,61 @@ export function heldNextText(held: { reason: string; until: string | null }): st
   return "대기 이유가 풀리면 자동으로 이어감";
 }
 
+/**
+ * 계획 JSON을 못 읽은 Issue. 열린 Issue(PR 아님)에 진행 중 상태 표식이 있을 때만 작업으로 남긴다(엔진 haltBrokenPlan이 멈추고 사람을 기다림).
+ * 그 밖(상태 없음·waiting·cancelled·done·모르는 상태·닫힘·state 칸 없음·다른 Issue 번호의 표식)은 null.
+ */
+function unreadablePlanRun(repo: string, issue: IssueLike, plan: Json | null): OrchRun | null {
+  if (issue.state !== "open" || issue.pull_request) return null;
+  const st = stateForIssue(issue.body, issue.number);
+  const raw = st ? str(st.status) : null;
+  if (!st || !raw || !KEEP_BROKEN_STATUSES.includes(raw)) return null;
+  const status = raw as OrchStatus;
+  const name = workName({ plain: plan?.plain, title: issue.title, goal: `계획 #${issue.number}` });
+  const held = HELD_STATUSES.includes(status) ? str(obj(st.held)?.reason) : null;
+  const finalPr = num(st.finalPr);
+  const runMark = markOf(st);
+  const runLimits = limitsOf(st);
+  return {
+    repo,
+    number: issue.number,
+    url: issue.html_url,
+    goal: name,
+    name,
+    status,
+    statusLabel: held ? `대기 · ${STATUS_LABEL[status]}` : STATUS_LABEL[status],
+    step: num(st.step),
+    nowSteps: [],
+    total: 0,
+    passed: 0,
+    steps: [],
+    pr: num(st.pr),
+    finalPr,
+    retries: num(st.retries) ?? 0,
+    maxRetries: 3,
+    planModel: null,
+    held,
+    screenWait: null,
+    ...(runMark ? { mark: runMark } : {}),
+    ...(runLimits ? { limits: runLimits } : {}),
+    lanes: null,
+    lanesError: null,
+    planError: PLAN_ERROR,
+    reason: status === "blocked" ? str(st.reason) : null,
+    updatedAt: str(st.updatedAt),
+    needsUser: true,
+    next: status === "blocked" ? "계획 Issue 본문의 계획 형식을 고친 뒤 orch:go(재개) 또는 orch:cancel" : "계획 Issue 본문의 계획 형식을 고쳐야 함 · 그대로면 엔진이 곧 멈춤",
+    phase: null,
+  };
+}
+
 /** Parse one run Issue. Returns null when the Issue is not an orchestrator plan. */
-export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
+export function parseRun(repo: string, issue: IssueLike, nowMs: number = Date.now()): OrchRun | null {
   const body = issue.body ?? "";
   const plan = parseJson(PLAN_RE.exec(body)?.[1]);
   const steps = Array.isArray(plan?.steps) ? (plan!.steps as unknown[]) : null;
-  if (!plan || !steps || !str(plan.goal)) return null;
+  if (!plan || !steps || !str(plan.goal)) return unreadablePlanRun(repo, issue, plan);
+  const goal = str(plan.goal)!;
   const written = stateForIssue(body, issue.number);
   const raw = written ? str(written.status) : null;
   const shown: OrchStatus = doneByLabel(issue) ? "done" : raw && STATUSES.has(raw) ? (raw as OrchStatus) : "waiting";
@@ -245,7 +312,8 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
       } else lanesError = LANES_ERROR;
     }
   }
-  const held = runLanes ? (runLanes.every((l) => l.held) ? runLanes[0].held : null) : str(obj(st?.held)?.reason);
+  // 엔진이 실제로 대기를 거는 상태에서만 읽는다. block()·finishRun()은 held를 지우지 않아 옛 대기가 남을 수 있다.
+  const held = !HELD_STATUSES.includes(status) ? null : runLanes ? (runLanes.every((l) => l.held) ? runLanes[0].held : null) : str(obj(st?.held)?.reason);
   // 레인 전부 대기면 가장 앞 레인의 until(run 값과 섞지 않음), 레인이 없으면 run의 held.until.
   const heldUntil = runLanes ? firstLaneUntil : str(obj(st?.held)?.until);
   // 사진 확인 대기 = 엔진 core.waitingScreenOnly(finalizing + screenAskFp 참). 라벨은 issue.labels만 읽는다(API 호출 없음).
@@ -256,10 +324,22 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
   const reason = status === "blocked" ? str(st?.reason) : null;
   const finalPr = num(st?.finalPr);
   const pr = num(st?.pr);
-  const needsUser = status === "blocked" || status === "awaiting_merge" || screenWait !== null;
+  // 저절로 이어질 멈춤. 시각을 못 읽거나 칸이 없으면 '저절로 이어짐'으로 치지 않는다(사용자 확인 필요 유지).
+  const labelSet = new Set((issue.labels ?? []).map((l) => l?.name));
+  const stoppedAtRaw = st?.blockedAt ?? st?.updatedAt;   // health.mjs와 같게: blockedAt이 있으면 그것만(읽히지 않아도 updatedAt으로 넘어가지 않음)
+  const stoppedAt = typeof stoppedAtRaw === "string" ? Date.parse(stoppedAtRaw) : NaN;
+  const pmUntil = typeof st?.pmWaitUntil === "string" ? Date.parse(st.pmWaitUntil) : NaN;
+  const blockedWait: "pm" | "resume" | undefined = status !== "blocked" ? undefined
+    : (labelSet.has("orch:wait") || labelSet.has("orch:go")) && Number.isFinite(stoppedAt) && nowMs - stoppedAt < WAIT_TELL_MS ? "resume"
+    : !st?.unblockAt && Number.isFinite(pmUntil) && pmUntil + PM_GRACE_MS > nowMs ? "pm"
+    : undefined;
+  const needsUser = (status === "blocked" && !blockedWait) || status === "awaiting_merge" || screenWait !== null;
   const next =
     status === "waiting" && notStarted ? "앞 계획이나 알림이 정리되면 자동으로 시작 (이유는 계획 Issue 댓글)"
     : status === "waiting" ? "계획 확인 후 orch:go 라벨을 붙이면 시작"
+    : blockedWait === "resume" ? "앞 계획이 끝나면 자동으로 재개 (이유는 계획 Issue 댓글)"
+    : blockedWait === "pm" ? (pmUntil > nowMs ? `AI 사용량 한도가 풀리면(${formatKstShort(st!.pmWaitUntil as string)}) PM이 원인을 자동으로 진단` : "한도가 풀려 곧 PM이 원인을 자동으로 진단")
+    : status === "blocked" && labelSet.has("orch:wait") ? "재개 차례를 기다리는 중 · 오래 그대로면 자동 모드와 앞 계획 확인"
     : status === "blocked" ? "사유 확인 후 orch:go(재개) 또는 orch:cancel"
     : status === "awaiting_merge" ? `완공 보고서 확인 후 반영 (최종 PR #${finalPr ?? "?"})`
     : screenWait === "ask" ? "계획 Issue의 사진을 보고 orch:screen-ok 라벨을 붙이면 반영"
@@ -273,9 +353,13 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
     repo,
     number: issue.number,
     url: issue.html_url,
-    goal: str(plan.goal)!,
+    goal,
+    name: workName({ plain: plan.plain, title: issue.title, goal }),
     status,
-    statusLabel: screenWait ? "사진 확인 대기" : held && ["implementing", "fixing", "reviewing"].includes(status) ? `대기 · ${STATUS_LABEL[status]}` : STATUS_LABEL[status],
+    statusLabel: screenWait ? "사진 확인 대기"
+      : blockedWait === "pm" ? "멈춤 · PM 진단 대기"
+      : blockedWait === "resume" ? "멈춤 · 재개 대기"
+      : held && HELD_STATUSES.includes(status) ? `대기 · ${STATUS_LABEL[status]}` : STATUS_LABEL[status],
     step: num(st?.step),
     nowSteps: runSteps.filter((s) => s.state === "current").map((s) => s.id),
     total: steps.length,
@@ -287,6 +371,7 @@ export function parseRun(repo: string, issue: IssueLike): OrchRun | null {
     maxRetries: maxRetriesOf(plan.max_retries),
     planModel: str(plan.model),
     held,
+    ...(blockedWait ? { blockedWait } : {}),
     screenWait,
     ...(runMark ? { mark: runMark } : {}),
     ...(runLimits ? { limits: runLimits } : {}),
@@ -595,6 +680,8 @@ export interface PendingPlan {
   number: number;
   url: string;
   goal: string;
+  /** 화면에 보여 주는 작업 이름(OrchRun.name과 같은 규칙). plain은 hash에 들어가지 않는다. */
+  name: string;
   steps: number;
   /** Same as scripts/orch/plan-review.mjs planHash of the normalized plan. */
   hash: string;
@@ -610,6 +697,9 @@ export interface PendingPlan {
     stale: boolean;
   } | null;
 }
+
+/** 계획 형식이 깨져 읽을 수 없는 '[plan]' Issue(시작 전·승인 불가). 상황판이 말없이 빼지 않고 보여 주는 용도. */
+export interface BrokenPlan { repo: string; number: number; url: string; name: string; error: string }
 
 /** Plan-review rounds per plan (scripts/orch/plan-review.mjs MAX_ROUNDS). */
 export const PLAN_REVIEW_ROUNDS = 3;
@@ -704,7 +794,7 @@ export function plannerRuns(json: unknown): { id: number | null; workflow: strin
     const file = (r.path ?? "").split("/").pop() ?? "";
     if (!Object.prototype.hasOwnProperty.call(PLANNER_JOBS, file)) continue;
     const id = typeof r.id === "number" && Number.isSafeInteger(r.id) && r.id > 0 ? r.id : null;
-    out.push({ id, workflow: file, title: (r.display_title ?? r.name ?? file).slice(0, 80), url: r.html_url ?? "", startedAt: r.run_started_at ?? "" });
+    out.push({ id, workflow: file, title: (r.display_title ?? r.name ?? file).slice(0, 200), url: r.html_url ?? "", startedAt: r.run_started_at ?? "" });
   }
   return out;
 }
@@ -748,7 +838,7 @@ export function parseAiJobs(json: unknown): AiJob[] {
   for (const r of runs as { path?: string; display_title?: string; name?: string; html_url?: string; run_started_at?: string; status?: string }[]) {
     if (r.status !== "in_progress" && r.status !== "queued") continue;
     const file = (r.path ?? "").split("/").pop() ?? "";
-    const title = (r.display_title ?? r.name ?? file).slice(0, 80);
+    const title = (r.display_title ?? r.name ?? file).slice(0, 200);
     const base = { workflow: file, title, url: r.html_url ?? "", startedAt: r.run_started_at ?? "" };
     if (file === "lab-fable.yml") out.push({ ...base, agent: "fable", activity: /design/.test(title) ? "실험 설계 중" : "실험 판정 중" });
     else if (file === "lab-idea.yml") out.push({ ...base, agent: "fable", activity: "실험 아이디어 검토 중" });
@@ -766,6 +856,10 @@ export interface RepoView {
   aiJobsError?: string | null;
   plans: PendingPlan[];
   plansError: string | null;
+  /** 계획 형식이 깨져 승인 대기·작업 목록 어디에도 안 나오는 계획(번호는 GitHub가 준 순서). 열린 목록을 못 읽으면 []. */
+  brokenPlans?: BrokenPlan[];
+  /** 승인 대기 후보 중 상한(5개) 때문에 plans에 못 담은 수(후보 수 - 5, 0 이상). 열린 목록을 못 읽으면 0. */
+  plansHidden?: number;
   ideas: Idea[];
   ideasError: string | null;
   usage?: UsageView | null;
@@ -1106,6 +1200,18 @@ export function parseArchitecture(text: string | null | undefined): Architecture
 export function deployEveryFromVars(vars: { name: string; value: string }[]): number {
   const v = (vars.find((x) => x.name === "ORCH_DEPLOY_EVERY")?.value ?? "").trim();
   return /^\d+$/.test(v) && Number(v) > 0 ? Number(v) : 10;
+}
+
+/** 'Step 2/3', 스텝 수를 모르면(total 0) 'Step 2'. */
+export function stepRef(step: number | string, total: number): string {
+  return total > 0 ? `Step ${step}/${total}` : `Step ${step}`;
+}
+
+/** 작업 줄의 스텝 글. 계획을 못 읽었으면 '스텝 수를 읽지 못함'(0개·0/0으로 보이지 않게). */
+export function runStepText(r: Pick<OrchRun, "status" | "nowSteps" | "total" | "passed" | "planError">): string {
+  if (r.planError) return "스텝 수를 읽지 못함";
+  const now = nowStepsLabel(r);
+  return r.status === "waiting" ? `${r.total}개 스텝` : `스텝 ${r.passed}/${r.total} 통과${now ? ` · 지금 ${now}` : ""}`;
 }
 
 /** "2번" or, while steps run side by side, "2·3번". null when no step is in progress. */

@@ -3,7 +3,8 @@
 // hash = scripts/orch/plan-review.mjs planHash, review marker = plan-review.mjs previousReviews.
 // plans.test.ts checks both against the .mjs originals; change them together.
 import { createHash } from "node:crypto";
-import { phaseOf, stateForIssue, type PendingPlan } from "./model";
+import { parseRun, phaseOf, stateForIssue, type BrokenPlan, type PendingPlan } from "./model";
+import { workName } from "./workName";
 
 export const MAX_STEPS = 10;
 export const DEFAULT_MAX_RETRIES = 3;
@@ -96,12 +97,12 @@ export function parsePlan(body: string | null | undefined): PlanResult {
   return validatePlan(raw);
 }
 
-/** Top-level "phase" of the raw (un-normalized) plan JSON; the engine ignores it, so it stays out of Plan and the hash. */
-function rawPhase(body: string | null | undefined): unknown {
+/** The raw (un-normalized) plan JSON, for top-level "phase" and "plain"; the engine ignores them, so they stay out of Plan and the hash. */
+function rawPlan(body: string | null | undefined): { phase?: unknown; plain?: unknown } {
   try {
     const raw = JSON.parse(PLAN_RE.exec(body ?? "")?.[1] ?? "");
-    return raw && typeof raw === "object" ? (raw as { phase?: unknown }).phase : undefined;
-  } catch { return undefined; }
+    return raw && typeof raw === "object" ? raw : {};
+  } catch { return {}; }
 }
 
 /** Same as plan-review.mjs planHash. */
@@ -160,21 +161,61 @@ export function isPlanCandidate(repo: string, issue: PlanIssue): boolean {
   return stateForIssue(issue.body, issue.number)?.status !== "cancelled";
 }
 
+const ERROR_MAX = 120;
+const RUN_LABELS = ["orch:run", "orch:wait", "orch:blocked"];
+
+/**
+ * 계획 형식이 깨져(parsePlan 실패) 승인 대기에도 작업 목록에도 안 나오는 '[plan]' Issue. 아니면 null.
+ * 소유자가 쓴 열린 '[plan]' Issue(PR 아님), orch:done·orch:cancel 없음, 본문 상태가 cancelled 아님, 계획 읽기 실패일 때만.
+ * orch:run·orch:wait·orch:blocked가 붙고 parseRun이 작업으로 읽는 것은 작업 목록에 이미 나오므로 null(두 번 보이지 않게).
+ * orch:go·orch:starting만 붙은 깨진 계획은 엔진이 시작을 거절하므로 값을 준다.
+ */
+export function parseBrokenPlan(repo: string, issue: PlanIssue): BrokenPlan | null {
+  if (!issue || issue.user?.login !== repo.split("/")[0]) return null;
+  if (!(issue.title ?? "").startsWith("[plan]")) return null;
+  if (issue.state !== "open" || issue.pull_request) return null;
+  const labels = (issue.labels ?? []).map((l) => (typeof l === "string" ? l : l?.name ?? ""));
+  if (labels.includes("orch:done") || labels.includes("orch:cancel")) return null;
+  if (stateForIssue(issue.body, issue.number)?.status === "cancelled") return null;
+  const parsed = parsePlan(issue.body);
+  if (parsed.ok) return null;
+  const url = issue.html_url ?? `https://github.com/${repo}/issues/${issue.number}`;
+  if (labels.some((l) => RUN_LABELS.includes(l))) {
+    const asRun = parseRun(repo, { number: issue.number, html_url: url, title: issue.title ?? "", body: issue.body, state: issue.state, labels: labels.map((name) => ({ name })) });
+    if (asRun !== null) return null;
+  }
+  return {
+    repo,
+    number: issue.number,
+    url,
+    name: workName({ title: issue.title, goal: `계획 #${issue.number}` }),
+    error: shortError(parsed.error),
+  };
+}
+
+/** 줄바꿈·이어진 빈칸을 빈칸 하나로 바꾸고, 글자 120자를 넘으면 앞 119자 + '…'. */
+export function shortError(text: string): string {
+  const chars = [...text.replace(/\s+/g, " ").trim()];
+  return chars.length > ERROR_MAX ? chars.slice(0, ERROR_MAX - 1).join("") + "…" : chars.join("");
+}
+
 /** A pending plan, or null when the Issue is not one (see isPlanCandidate) or its plan JSON is invalid. */
 export function parsePendingPlan(repo: string, issue: PlanIssue, comments: PlanComment[]): PendingPlan | null {
   if (!isPlanCandidate(repo, issue)) return null;
   const parsed = parsePlan(issue.body);
   if (!parsed.ok) return null;
   const hash = planHash(parsed.plan);
+  const raw = rawPlan(issue.body);
   const r = latestReview(comments);
   return {
     repo,
     number: issue.number,
     url: issue.html_url ?? `https://github.com/${repo}/issues/${issue.number}`,
     goal: parsed.plan.goal,
+    name: workName({ plain: raw.plain, title: issue.title, goal: parsed.plan.goal }),
     steps: parsed.plan.steps.length,
     hash,
-    phase: phaseOf(rawPhase(issue.body)),
+    phase: phaseOf(raw.phase),
     review: r ? { ...r, stale: r.hash !== hash } : null,
   };
 }

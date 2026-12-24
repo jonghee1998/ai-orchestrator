@@ -1,4 +1,5 @@
 import type { AiJob, OrchRun, RunLimits, Switches, WorkMark } from "./model";
+import { jobName } from "./workName";
 
 // Which AI is working on what right now. Pure: no I/O.
 // The engine does not store "the model in use", so it is recomputed here with a copy of
@@ -8,7 +9,7 @@ import type { AiJob, OrchRun, RunLimits, Switches, WorkMark } from "./model";
 //  - lanes: a side-by-side run (OrchRun.lanes) gets one item per lane, each with its own step's model.
 //  - held: runs waiting on a switch (OrchRun.held; with lanes: only when every lane is held) and held lanes are
 //    left out. Exception: a run with screenWait (photo check pending) is shown on the user row even if held remains. A run or lane WITHOUT held is recomputed with the
-//    switches as they are NOW, so if the owner flipped a switch after the engine assigned the model, the shown model
+//    switches as they are NOW (a blocked run with blockedWait 'pm'/'resume' resumes by itself, so it is on no row), so if the owner flipped a switch after the engine assigned the model, the shown model
 //    can differ from the one actually running.
 //  - review: reviewerOf reads the engine's own marks (codexReviewFor / claudeReviewFor / codexFallbackFor, cleared by the
 //    engine at every new review round) and the recorded Codex limit, so Opus standing in for Codex shows as Opus.
@@ -27,12 +28,15 @@ import type { AiJob, OrchRun, RunLimits, Switches, WorkMark } from "./model";
 //    * 알려진 한계: another lane's clearLiftedLimit clears the run's claudeLimitedUntil / claudeLimitedAt, so a lane Codex
 //      was already working on can show as Claude (codexBuilds is then always false);
 //    These three implementer limits are pinned by tests at their current (false) value.
+//  - planError: a run whose plan JSON could not be read (OrchRun.planError) has no steps, so no model can be picked; it is one
+//    '계획 형식 확인 필요' item on the user row (blocked·awaiting_merge keep their usual user-row text) and on no AI row, held or not.
 //  - planner runs (plan-next·plan-review·plan-revise·pm-unblock·pm-merge·idea-review): the Claude model is recomputed with the
 //    switches as they are NOW, so flipping a switch after the run started can differ; during the prepare/cleanup steps
 //    (no Claude/Codex step in progress) the run is on no row.
 
 export type AgentId = "sonnet" | "opus" | "fable" | "codex" | "user";
-export interface AgentItem { repo: string; number: number; url: string; goal: string; step: number | null; total: number; activity: string; label?: string }
+/** name: 화면에 보여 주는 작업 이름(workName.ts). goal: 계획 목표, 계획 밖 AI 작업은 실행 이름. */
+export interface AgentItem { repo: string; number: number; url: string; goal: string; name: string; step: number | null; total: number; activity: string; label?: string }
 /** off: this AI is OFF in every repo whose switches were read (user: always false). */
 export interface AgentRow { agent: AgentId; off: boolean; items: AgentItem[] }
 
@@ -115,7 +119,9 @@ export function activeAgents(runs: OrchRun[], switchesByRepo: Record<string, Swi
   const byId = (id: AgentId) => rows.find((r) => r.agent === id)!;
 
   for (const r of runs) {
-    const base = { repo: r.repo, number: r.number, url: r.url, goal: r.goal, step: r.step, total: r.total };
+    const base = { repo: r.repo, number: r.number, url: r.url, goal: r.goal, name: r.name, step: r.step, total: r.total };
+    // 계획 형식을 못 읽은 작업은 스텝을 몰라 모델을 못 고른다 → 사용자 줄 한 항목(blocked·awaiting_merge는 아래 기존 규칙).
+    if (r.planError && r.status !== "blocked" && r.status !== "awaiting_merge") { byId("user").items.push({ ...base, activity: "계획 형식 확인 필요" }); continue; }
     // 사진 확인 대기는 사용자 차례다. held가 PASS 뒤 최종 단계 저장에서 안 지워져 남아 있어도 먼저 본다.
     if (r.status === "finalizing" && r.screenWait) { byId("user").items.push({ ...base, activity: "사진 확인 대기" }); continue; }
     if (r.held) continue;
@@ -142,7 +148,7 @@ export function activeAgents(runs: OrchRun[], switchesByRepo: Record<string, Swi
     } else if (r.status === "rechecking") {
       if (sw.opus) byId("opus").items.push({ ...base, activity: "재검수 중" });
     } else if (r.status === "awaiting_merge") byId("user").items.push({ ...base, activity: "반영 승인 대기" });
-    else if (r.status === "blocked") byId("user").items.push({ ...base, activity: "멈춤 확인 필요" });
+    else if (r.status === "blocked" && !r.blockedWait) byId("user").items.push({ ...base, activity: "멈춤 확인 필요" });
   }
 
   // 계획 밖 AI 작업(실험실 설계·판정 등). Fable이 꺼져 있으면 워크플로가 Opus로 돌므로 Opus 줄에.
@@ -157,11 +163,28 @@ export function activeAgents(runs: OrchRun[], switchesByRepo: Record<string, Swi
         who = /opus/i.test(m) ? "opus" : "sonnet";
       }
     } else who = j.agent === "fable" && sw.fable ? "fable" : "opus";
-    byId(who).items.push({ repo: j.repo, number: 0, url: j.url, goal: j.title, step: null, total: 0, activity: j.activity, label: "Actions" });
+    byId(who).items.push({ repo: j.repo, number: 0, url: j.url, goal: j.title, name: jobName(j.title, j.activity), step: null, total: 0, activity: j.activity, label: "Actions" });
   }
 
   // off: OFF in every repo whose switches were read; none read → not off.
   const known = Object.values(switchesByRepo).filter((s): s is Switches => !!s);
   for (const k of ["sonnet", "opus", "fable", "codex"] as const) byId(k).off = known.length > 0 && known.every((s) => !s[k]);
   return rows;
+}
+
+export interface ProjectWork { repo: string; items: { agent: AgentId; it: AgentItem }[] }
+
+/** 지금 일하는 작업을 프로젝트별로 묶는다(사용자 12-24 "프젝별로 묶는게낫겠다"). 일이 없는 프로젝트는 빈 목록으로 뒤에 둔다. 꺼진 AI의 일은 뺀다. 같은 계획의 동시 스텝은 붙여 두고, 계획 밖 작업은 끝에. */
+export function projectWorks(rows: AgentRow[], repos: string[]): ProjectWork[] {
+  const all = rows.filter((r) => !r.off).flatMap((r) => r.items.map((it) => ({ agent: r.agent, it })));
+  const rank = (it: AgentItem) => it.number || Number.MAX_SAFE_INTEGER;
+  const order = [...new Set([...repos, ...all.map((x) => x.it.repo)])];
+  const out = order.map((repo) => ({ repo, items: all.filter((x) => x.it.repo === repo).sort((a, b) => rank(a.it) - rank(b.it)) }));
+  return [...out.filter((p) => p.items.length), ...out.filter((p) => !p.items.length)];
+}
+
+/** 작업 이름 아래 작은 줄 하나: 'Opus · 검수 중 2/3 · #758'. 단계는 AI가 일하는 중일 때만 붙인다(사용자 차례에는 없음). 계획 밖 작업은 번호가 없고, 활동이 이름으로 쓰였으면 'Opus · Actions'. */
+export function agentMeta(it: AgentItem, who: string): string {
+  if (it.label) return `${who} · ${it.name === it.activity ? it.label : it.activity}`;
+  return `${who} · ${it.activity}${it.step && it.total > 0 && /중$/.test(it.activity) ? ` ${it.step}/${it.total}` : ""} · #${it.number}`;
 }

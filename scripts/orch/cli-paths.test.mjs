@@ -10,7 +10,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as C from "./core.mjs";
-import { humanBody, HUMAN_LABEL, PLAN_MARK } from "./plan-next.mjs";
+import { humanBody, HUMAN_LABEL, PLAN_MARK, readNextState } from "./plan-next.mjs";
 import { writeMarker } from "./markers.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -58,7 +58,11 @@ const sent = (calls, method, re) => calls.filter((c) => c.method === method && r
 
 // ---------------------------------------------------------------- plan-next publish (A3·A4)
 
+/** 저장소의 docs/roadmap.json. 기본은 남은 단계 하나(계획을 쓰는 보통 경우). */
+const roadmap = (phases = [{ id: "1", title: "첫 단계", status: "doing", note: "할 일" }]) => ({ method: "GET", path: "^/contents/docs/roadmap\\.json$", body: { content: Buffer.from(JSON.stringify({ phases })).toString("base64") } });
 const planNextRoutes = (human = null) => [
+  roadmap(),
+  { method: "GET", path: "^/issues$", query: "labels=orch%3Afound", body: [] },
   { method: "GET", path: "^/issues$", body: human ? [human] : [] },
   { method: "GET", path: "^/git/ref/heads/main$", body: { object: { sha: "a".repeat(40) } } },
   { method: "POST", path: "^/labels$", status: 201 },
@@ -75,6 +79,90 @@ test("경로 점검(12-13) A3: plan-next publish — 할 일이 없으면(NEXT_N
   assert.equal(made[0].body.title, "사람 할 일 (자동 모드)");
   assert.deepEqual(made[0].body.labels, [HUMAN_LABEL]);
   assert.match(made[0].body.body, /<!-- orch-next:v1 \{[^\n]*"none":true[^\n]*"reason":"로드맵이 모두 끝남"/);
+});
+
+// 2.245.0 재발 방지: 로드맵이 끝난 뒤에도 자동 모드가 검수 지적에서 일을 골라 스스로 시작했다(허브 #991, 사용자 12-24).
+test("2.245.0 plan-next 실제 실행: 로드맵이 끝났으면 AI가 계획을 써도 계획 Issue를 만들지 않고 아이디어함에만, 그 뒤 하루는 부르지 않는다", () => {
+  const temp = fs.mkdtempSync(path.join(tmp, "list-")), env = { ORCH_AUTO: "on", RUNNER_TEMP: temp };
+  const routes = (human = null, map = roadmap([{ id: "1", status: "done" }])) => [map, ...planNextRoutes(human)];
+  assert.match(runCli("plan-next.mjs", ["prepare"], routes(), { env }).out, /skip=false/);
+  const ask = runCli("plan-next.mjs", ["claude"], [], { env }); assert.equal(ask.status, 0, ask.out);
+  assert.doesNotMatch(fs.readFileSync(path.join(temp, "plan-next-pm.md"), "utf8"), /NEXT_PLAN/);
+  const titles = (r) => sent(r.calls, "POST", /^\/issues$/).map((c) => c.body.title);
+  const wrote = { ".orch/NEXT_PLAN.md": `[plan] 검수 지적 고치기\n\n${planBody(1, { phase: "1" })}`, ".orch/FOUND.json": '[{"title":"빈 값에서 멈춤","why":"a.mjs:3","how":"막기"}]' };
+  const pub = runCli("plan-next.mjs", ["publish"], routes(), { files: wrote, env });
+  assert.equal(pub.status, 0, pub.out);
+  assert.deepEqual(titles(pub), ["[idea] 검수 지적 고치기", "[idea] 빈 값에서 멈춤", "사람 할 일 (자동 모드)"]);
+  const human = { number: 7, labels: [{ name: HUMAN_LABEL }], state: "open", title: "사람 할 일 (자동 모드)", body: sent(pub.calls, "POST", /^\/issues$/).at(-1).body.body };
+  const later = routes(human).map((r) => (r.path.includes("heads/main") ? { ...r, body: { object: { sha: "b".repeat(40) } } } : r));
+  assert.match(runCli("plan-next.mjs", ["prepare"], later, { env }).out, /24시간에 한 번만/);
+  // 남은 단계가 있어도 다른 단계를 적은 계획은 만들지 않음. 맞는 단계면 만들고, 함께 찾은 일은 목록으로
+  assert.deepEqual(titles(runCli("plan-next.mjs", ["publish"], planNextRoutes(), { files: { ...wrote, ".orch/NEXT_PLAN.md": wrote[".orch/NEXT_PLAN.md"].replace('"phase":"1"', '"phase":"9"') }, env }))[0], "[idea] 검수 지적 고치기");
+  assert.deepEqual(titles(runCli("plan-next.mjs", ["publish"], planNextRoutes(), { files: wrote, env })), ["[idea] 빈 값에서 멈춤", "[plan] 검수 지적 고치기", "사람 할 일 (자동 모드)"]);
+  // 남은 단계가 있는데 쓸 계획이 안 나오면(제목 틀림·단계 빠짐·다른 단계) 찾은 일이 있어도 '할 일 없음'이 아니라 실패로 적어 다시 부름
+  const stateOf = (r) => readNextState(sent(r.calls, "POST", /^\/issues$/).at(-1).body.body);
+  for (const [plan, found] of [[`제목 없음\n\n${planBody(1, { phase: "1" })}`, true], [`[plan] 일\n\n${planBody(1)}`, false], [`[plan] 일\n\n${planBody(1, { phase: "9" })}`, true], ["", true]]) {
+    const r = runCli("plan-next.mjs", ["publish"], planNextRoutes(), { files: { ".orch/NEXT_PLAN.md": plan, ...(found ? { ".orch/FOUND.json": wrote[".orch/FOUND.json"] } : {}) }, env });
+    const st = stateOf(r); assert.deepEqual([st.none, !!st.failAt, st.failCount], [false, true, 1], `${plan.slice(0, 20)} ${r.out}`);
+    if (found) assert.ok(titles(r).includes("[idea] 빈 값에서 멈춤"));
+  }
+  // #998 검수 지적: 찾은 일만 적는 실행 — 하나도 못 올렸으면 실패(하루 쉬지 않음), 빈 목록은 '찾은 일 없음', 깨진 글·파일 없음은 실패
+  const down = { method: "POST", path: "^/issues$", status: 500 }, locked = { method: "POST", path: "^/labels$", status: 403 };
+  const human0 = { number: 7, labels: [{ name: HUMAN_LABEL }], state: "open", title: "사람 할 일 (자동 모드)", body: "" };
+  const listRun = (files, extra = []) => { const r = runCli("plan-next.mjs", ["publish"], [...extra, ...routes(human0)], { files, env }); assert.equal(r.status, 0, r.out); const st = readNextState(sent(r.calls, "PATCH", /^\/issues\/7$/).at(-1).body.body); return [st.none, !!st.failAt, !!st.listAt, st.reason]; };
+  const F = (text) => ({ ".orch/FOUND.json": text }), found1 = F(wrote[".orch/FOUND.json"]), planOnly = { ".orch/NEXT_PLAN.md": wrote[".orch/NEXT_PLAN.md"] };
+  assert.deepEqual(listRun(found1), [true, false, true, "로드맵에 남은 단계 없음 — 찾은 일 1개"]);
+  for (const bad of [down, locked]) for (const files of [found1, { ...found1, ".orch/NEXT_NONE.md": "없음" }]) assert.deepEqual(listRun(files, [bad]), [false, true, false, "찾은 일을 아이디어함에 올리지 못함"]);
+  assert.deepEqual(listRun(planOnly, [down]).slice(0, 3), [false, true, false], "쓴 계획을 올리지 못함");
+  assert.deepEqual(listRun(planOnly).slice(0, 3), [true, false, true]);
+  assert.deepEqual(listRun(F("[]")), [true, false, true, "로드맵에 남은 단계 없음 — 찾은 일 없음"]);
+  for (const files of [F("[{"), {}, { ...F("[{"), ".orch/NEXT_NONE.md": "적음" }, { ...F('{"items":[{"title":"가"}]}'), ".orch/NEXT_NONE.md": "적음" }]) assert.deepEqual(listRun(files).slice(0, 3), [false, true, false]);
+  // Claude 한도에 걸려 끝났으면 찾은 일이 있어도 풀리는 시각까지 쉼(남은 단계가 있는 실행, 올리기까지 실패한 목록 실행 모두)
+  const log = path.join(temp, "claude-execution-output.json"), resetsAt = Math.floor(Date.now() / 1000) + 4 * 3600;
+  fs.writeFileSync(log, JSON.stringify([{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt, rateLimitType: "five_hour" } }]));
+  for (const rs of [planNextRoutes(human0), [down, ...routes(human0)]]) {
+    const r = runCli("plan-next.mjs", ["publish"], rs, { files: found1, env }), st = readNextState(sent(r.calls, "PATCH", /^\/issues\/7$/).at(-1).body.body);
+    assert.deepEqual([st.none, Date.parse(st.limitUntil) > Date.now() + 3 * 3600_000, st.failAt], [false, true, undefined], r.out);
+  }
+  fs.rmSync(log);
+  assert.deepEqual(listRun({ ".orch/NEXT_NONE.md": "적을 일 없음" }).slice(0, 3), [true, false, true]);
+  // 하루 상한 0이나 음수면 스스로 계획을 쓰지 않음(전에는 0이 기본값 8로 읽혔다). 빈 값·글자는 기본값
+  for (const [v, skip] of [["0", true], ["-1", true], [" 0 ", true], ["", false], ["글자", false], ["3", false]]) assert.equal(/하루 상한\(0\)에 닿음/.test(runCli("plan-next.mjs", ["prepare"], planNextRoutes(), { env: { ...env, ORCH_DAILY_PLANS: v } }).out), skip, v);
+  assert.deepEqual(titles(runCli("plan-next.mjs", ["publish"], planNextRoutes(), { files: wrote, env: { ...env, ORCH_DAILY_PLANS: "0" } })), []);
+  // 로드맵을 못 읽으면 쓰지도 올리지도 않음
+  const blind = { method: "GET", path: "^/contents/docs/roadmap\\.json$", status: 500 };
+  assert.match(runCli("plan-next.mjs", ["prepare"], routes(null, blind), { env }).out, /skip: docs\/roadmap\.json을 읽지 못함/);
+  assert.deepEqual(titles(runCli("plan-next.mjs", ["publish"], routes(null, blind), { files: wrote, env })), []);
+});
+
+test("2.245.0 plan-review 실제 실행: 자동 계획은 로드맵 단계를 보여 주고 답을 받는다 — 답이 없으면 판정 없음, 로드맵을 못 읽으면 실패로 끝남, 시작은 로드맵 일일 때만", () => {
+  const it = (extra, own = true) => ({ number: 5, title: "[plan] 일", state: "open", user: { login: "o" }, labels: [], body: `${own ? PLAN_MARK : ""}\n${planBody(1, extra)}` });
+  const review = (inRoadmap) => ({ user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, body: writeMarker("plan-review", { round: 1, hash: "h", verdict: "OK", reviewer: "claude", findings: [], inRoadmap }) });
+  const run = (cmd, issue, { map = roadmap(), comments = [], answer = null } = {}) => {
+    const temp = fs.mkdtempSync(path.join(tmp, "audit-")), out = path.join(temp, "out.txt"); fs.writeFileSync(out, "");
+    const r = runCli("plan-review.mjs", [cmd], [map, { method: "GET", path: "^/issues/5$", body: issue }, { method: "GET", path: "^/issues/5/comments$", body: comments }, { method: "POST", path: "^/issues/5/", status: 201 }, ...planNextRoutes()],
+      { files: answer ? { ".orch/PLAN_REVIEW.json": JSON.stringify(answer) } : {}, env: { ORCH_AUTO: "on", ISSUE: "5", GITHUB_TOKEN: "t", RUNNER_TEMP: temp, GITHUB_OUTPUT: out, ROUND: "1", HASH: "h", REVIEWER: "claude", CLAUDE_RAN: "true" } });
+    return { ...r, set: fs.readFileSync(out, "utf8"), schema: fs.existsSync(path.join(temp, "plan-review-schema.json")) ? fs.readFileSync(path.join(temp, "plan-review-schema.json"), "utf8") : "" };
+  };
+  const mine = run("prepare", it({ phase: "1" })), asked = run("prepare", it({}, false), { map: { ...roadmap(), status: 500 } });
+  assert.match(mine.set, /단계 1 "첫 단계" \(doing\): 할 일/); assert.match(mine.schema, /in_roadmap/);
+  assert.equal(asked.status, 0, asked.out); assert.doesNotMatch(asked.set + asked.schema, /in_roadmap/);
+  assert.notEqual(run("prepare", it({ phase: "1" }), { map: { ...roadmap(), status: 500 } }).status, 0);
+  const ok = { verdict: "OK", summary: "s", findings: [] }, next = (r) => /next<<(\S+)\n(\w+)\n\1/.exec(r.set)?.[2];
+  assert.equal(next(run("publish", it({ phase: "1" }), { answer: { ...ok, in_roadmap: true } })), "go");
+  const mute = run("publish", it({ phase: "1" }), { answer: ok });
+  assert.equal(next(mute), "none"); assert.match(sent(mute.calls, "POST", /comments$/)[0].body.body, /in_roadmap\) 답하지 않음/);
+  assert.equal(next(run("publish", it({}, false), { answer: ok })), "go", "시킨 계획은 묻지 않음");
+  const fix = { verdict: "REVISE", summary: "s", findings: [{ step: 1, severity: "high", body: "틀림" }], in_roadmap: false };
+  assert.equal(next(run("publish", it({}, false), { answer: fix })), "revise", "시킨 계획에 묻지 않은 답이 섞여 와도 고치기를 건너뛰지 않음");
+  const go = (r) => sent(r.calls, "POST", /^\/issues\/5\/labels$/).length;
+  assert.equal(go(run("start", it({ phase: "1" }), { comments: [review(true)] })), 1);
+  assert.equal(go(run("start", it({}, false))), 1);
+  const off = run("start", it({ phase: "1" }), { comments: [review(false)] });
+  assert.equal(off.status, 0, off.out); assert.equal(go(off), 0);
+  assert.equal(sent(off.calls, "PATCH", /^\/issues\/5$/)[0].body.state, "closed");
+  const blind = run("start", it({ phase: "1" }), { map: { ...roadmap(), status: 500 }, comments: [review(true)] });
+  assert.notEqual(blind.status, 0); assert.equal(go(blind), 0);
 });
 
 test("2.200.0 [토큰] plan-next: '할 일 없음'을 남길 때 AI가 본 때의 지문을 같이 적고, main만 바뀐 다음 차례는 AI를 부르지 않는다", () => {
@@ -100,11 +188,9 @@ test("2.200.0 [토큰] plan-next: '할 일 없음'을 남길 때 AI가 본 때�
   const cut = docs("h1");
   cut.body.truncated = true;
   assert.match(runCli("plan-next.mjs", ["prepare"], [cut, ...later], { env }).out, /skip=false/, "잘린 목록은 못 읽은 것으로 봄");
-  // 최근 만든 100개 밖의 것: 오래된 실패 알림은 라벨로, 방금 닫힌 오래된 계획·PR은 최근 닫힌 목록으로 읽고, 못 읽으면 쉬지 않는다
+  // 최근 만든 100개 밖의 것: 방금 닫힌 오래된 계획·PR은 최근 닫힌 목록으로 읽고, 못 읽으면 쉬지 않는다
   const next = (query, status, body, h = human) => runCli("plan-next.mjs", ["prepare"], [docs("h1"), { method: "GET", path: "^/issues$", query, status, body }, ...planNextRoutes(h).map((r) => (r.path.includes("heads/main") ? later.find((x) => x.path === r.path) : r))], { env }).out;
-  assert.match(next("labels=orch%3Ahealth", 200, []), /skip: 할 일 없음으로 끝난 뒤/);
-  assert.match(next("labels=orch%3Ahealth", 200, [{ number: 2, title: "[health] x", author_association: "OWNER", state: "open", labels: [], body: "🔴 배포 실패" }]), /skip=false/);
-  assert.match(next("labels=orch%3Ahealth", 404, {}), /실패 알림\(orch:health\) 읽기 실패[\s\S]*skip=false/);
+  assert.match(next("labels=orch%3Ahealth", 200, [{ number: 2, title: "[health] x", author_association: "OWNER", state: "open", labels: [], body: "🔴 배포 실패" }]), /skip: 할 일 없음으로 끝난 뒤/, "2.245.0: 실패 알림에서는 계획을 고르지 않으므로 다시 쓰지 않음");
   assert.match(next("state=closed&sort=updated", 404, {}), /최근 닫힌 목록 읽기 실패[\s\S]*skip=false/);
   assert.match(next("state=closed&sort=updated", 200, [{ number: 3, title: "[plan] 오래된 계획", state: "closed", closed_at: "2026-12-23T01:00:00Z", labels: [], body: "" }]), /skip=false/);
 });
@@ -133,6 +219,7 @@ test("2.200.0 plan-next: AI가 쓰는 사이 고를 자리가 바뀌거나 사�
 test("2.200.0 plan-next claude: 긴 인수인계를 실제로 읽어 정리 규칙을 지시문에 넣는다", () => {
   const ask = (n) => {
     const temp = path.join(tmp, `nx-long-${n}`); fs.mkdirSync(temp, { recursive: true });
+    fs.writeFileSync(path.join(temp, "plan-next-roadmap.json"), JSON.stringify({ phases: [{ id: "1", title: "t", status: "doing", note: "" }], found: [] }));
     const r = runCli("plan-next.mjs", ["claude"], [], { files: { "docs/PM_HANDOFF.md": "가".repeat(n) }, env: { RUNNER_TEMP: temp } });
     assert.equal(r.status, 0, r.out);
     return fs.readFileSync(path.join(temp, "plan-next-pm.md"), "utf8");
@@ -427,7 +514,7 @@ const prewriteRoutes = (issues, behind = 0) => [
 test("2.221.0 plan-next 실제 실행: 끝나는 중인 계획의 갈래를 보고 쓰고 after를 넣는다, 그사이 앞 계획이 멈추거나 다른 계획이 끝에 오면 올리지 않는다", () => {
   const temp = fs.mkdtempSync(path.join(tmp, "prewrite-")), out = path.join(temp, "out.txt");
   const env = { ORCH_AUTO: "on", RUNNER_TEMP: temp, GITHUB_OUTPUT: out };
-  const files = { ".orch/NEXT_PLAN.md": `[plan] 다음 일\n\n${planBody(1)}` };
+  const files = { ".orch/NEXT_PLAN.md": `[plan] 다음 일\n\n${planBody(1, { phase: "1" })}` };
   const go = (cmd, issues) => { fs.writeFileSync(out, ""); const r = runCli("plan-next.mjs", [cmd], prewriteRoutes(issues), { env, files }); assert.equal(r.status, 0, r.out); return { ...r, set: fs.readFileSync(out, "utf8") }; };
   const plans = (r) => sent(r.calls, "POST", /^\/issues$/).filter((c) => c.body.title.startsWith("[plan]"));
 
@@ -452,6 +539,10 @@ test("2.221.0 plan-next 실제 실행: 끝나는 중인 계획의 갈래를 보�
     assert.equal(plans(r).length, 0);
     assert.match(r.out, /skip at publish: 앞 계획 #7/);
   }
+  // 2.245.0: 쓰는 사이 마지막 스텝이 합쳐져 그 갈래가 지워졌으면 통합 갈래의 로드맵으로 본다(앞 계획이 새 단계를 열었을 수 있음)
+  const merged = [{ ...roadmap([{ id: "2", title: "다음 단계", status: "doing" }]), query: "ref=orch%2Frun-7" }, { method: "GET", path: "^/git/ref/heads/orch/run-7-step-2$", status: 404 }, ...prewriteRoutes([endingRun(7)])];
+  const late = runCli("plan-next.mjs", ["publish"], merged, { env, files: { ".orch/NEXT_PLAN.md": `[plan] 다음 일\n\n${planBody(1, { phase: "2" })}` } });
+  assert.equal(plans(late).length, 1, late.out);
   // 본 적 없는 계획이 끝에 와 있으면 올리지 않는다
   go("prepare", []);
   assert.doesNotMatch(fs.readFileSync(out, "utf8"), /orch\/run-7/);
@@ -461,10 +552,10 @@ test("2.221.0 plan-next 실제 실행: 끝나는 중인 계획의 갈래를 보�
 });
 
 test("2.221.0 plan-revise 실제 실행: 미리 쓴 계획이면 그 갈래를 고르고, AI가 after를 빠뜨려도 되살린다(사람이 쓴 계획은 AI가 적은 대로)", () => {
-  const review = { user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, body: writeMarker("plan-review", { round: 1, hash: "h", verdict: "REVISE", reviewer: "claude", findings: [{ step: 1, severity: "medium", body: "고쳐라" }] }) };
+  const review = { user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, body: writeMarker("plan-review", { round: 1, hash: "h", verdict: "REVISE", reviewer: "claude", findings: [{ step: 1, severity: "medium", body: "고쳐라" }], inRoadmap: true }) };
   for (const auto of [true, false]) {
     const temp = fs.mkdtempSync(path.join(tmp, "prewrite-rev-")), out = path.join(temp, "out.txt"); fs.writeFileSync(out, "");
-    const next = { number: 8, title: "[plan] 다음", state: "open", user: { login: "o" }, labels: [], body: `${auto ? PLAN_MARK : ""}\n${planBody(1, { after: [7] })}` };
+    const next = { number: 8, title: "[plan] 다음", state: "open", user: { login: "o" }, labels: [], body: `${auto ? PLAN_MARK : ""}\n${planBody(1, { after: [7], phase: 1 })}` };
     const routes = [{ method: "GET", path: "^/issues/8/comments$", body: [review] }, { method: "POST", path: "^/issues/8/", status: 201 }, ...prewriteRoutes([endingRun(7), next])];
     const env = { ORCH_AUTO: "on", ISSUE: "8", GITHUB_TOKEN: "t", RUNNER_TEMP: temp, GITHUB_OUTPUT: out };
     const prep = runCli("plan-revise.mjs", ["prepare"], routes, { env });
