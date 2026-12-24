@@ -1049,7 +1049,7 @@ async function startRun(run, sender) {
       if (pr.base?.ref === "main") {   // 2.258.0: main에 이미 들어간 PR이라 완료까지 끝났거나, 판정을 아직 못 읽어 순찰이 이어 간다
         const live = (await loadRun(run.n))?.state?.status;
         if (live === "done") return setLabels(run.n, [], [C.LABELS.blocked]);
-        if (live === "blocked") await save(run, { status: "reviewing" }, `▶️ 재개: PR #${pr.number}이 이미 main에 합쳐져 있습니다. 검수와 CI 결과를 아직 읽지 못해, 읽히는 대로 순찰이 마무리합니다.`);
+        if (live === "blocked") await save(run, { status: "reviewing" }, `▶️ 재개: PR #${pr.number}이 이미 main에 합쳐져 있습니다. 마무리에 필요한 기록(검수·CI 결과, 바뀐 파일)을 아직 읽지 못해, 읽히는 대로 순찰이 마무리합니다.`);
       }
       await markRunning(run);
       return;
@@ -1646,12 +1646,16 @@ async function landOnMain(run, pr, judged, { appLimit = false, sure = false } = 
   }
   /** 보고서와 완료 글은 main에 들어간 것을 확인한 뒤에만 쓴다 — 먼저 쓰면 그 뒤 멈춤·고치기·취소·예전 길마다 거둬야 한다. 끊기면 순찰이 여기로 다시 온다. */
   async function finish() {
-    if (rep.text) await reportOnce(pr.number, rep.text).catch((e) => log(`report comment on PR #${pr.number} failed: ${e.message}`));
+    // 보고서를 못 만들었거나 못 달았으면 완료로 적지 않고 순찰에 맡긴다(완료된 계획은 다시 보지 않아 보고서와 위험 기록이 영영 없다). 미룰 수 없거나(취소) 합친 지 한 시간이 지났으면 없다고 적고 끝낸다
+    const lost = rep.text ? await reportOnce(pr.number, rep.text).then(() => null, (e) => e.message) : rep.why;
+    if (lost) log(`report on PR #${pr.number} not left: ${lost}`);
+    if (lost && !sure && !(wasMerged && R.minutesSince(pr.merged_at) > 60)) return null;
     await dropRunBranch(run.n).catch((e) => log(`run branch of #${run.n} not deleted: ${e.message}`));
     const note = `${REVIEWER_TEXT[reviewer]}${appLimit ? ` · ${C.CODEX_APP_LIMIT_NOTE}` : ""}`;
     const pass = landed.known ? `🎉 전체 ${run.plan.steps.length}개 스텝 ${landed.provisional ? "임시 통과(Codex 구현·검수, 재검수 없이 합쳐짐)" : "통과"} (#${pr.number}, ${note} + CI 통과).` : `ℹ️ PR #${pr.number}이 검수와 CI를 통과했는지 확인하지 못했습니다.`;
     const end = { engine: landed.known ? "을 main에 바로 반영했습니다. 완료!" : "은 엔진이 main에 합쳤습니다. 완료로 마칩니다.", person: "은 사람이 main에 직접 합쳤습니다. 완료로 마칩니다." }[landed.by] ?? "이 이미 main에 들어가 있어 완료로 마칩니다.";
-    await finishRun(run, `${pass}\n\n🏁 PR #${pr.number}${end}`, { passed, stepInfo, finalPr: pr.number, risk: rep.risk?.level ?? null });
+    const miss = lost ? `\n\n⚠️ 완공 보고서를 남기지 못했습니다(${C.oneLine(lost, 120)}).${rep.risk ? "" : " 확인이 필요한 변경인지도 보지 못했으니 PR의 바뀐 파일을 봐 주세요."}` : "";
+    await finishRun(run, `${pass}\n\n🏁 PR #${pr.number}${end}${miss}`, { passed, stepInfo, finalPr: pr.number, risk: rep.risk?.level ?? null });
     return null;
   }
   /** 다른 실행이나 사람이 먼저 main에 합쳤다: 그 실행이 끝냈으면 그만두고, 아니면 합쳐진 커밋을 처음부터 다시 읽어 마무리한다(판정한 커밋과 다를 수 있다). */
@@ -1682,8 +1686,13 @@ const LANDED_REPORT = "<!-- orch-landed-report:v1 -->";
 /** 2.258.0: 완공 보고서는 PR 댓글 하나. 끊겼다 이어 오거나 두 실행이 함께 마무리해도 두 번 달지 않는다. */
 async function reportOnce(number, text) {
   const body = `${C.LOG_MARK}\n${LANDED_REPORT}\n${text}`;
-  const mine = (await gh().all(`/issues/${number}/comments`)).find((c) => c.user?.login === OWNER && c.body?.includes(LANDED_REPORT));
-  if (!mine) await gh().post(`/issues/${number}/comments`, { body });
+  for (let i = 0; ; i++) {   // 잠깐의 오류로 순찰까지 미루지 않게 몇 번 다시. 앞의 요청이 실은 달렸을 수 있어 매번 다시 읽는다
+    try {
+      if (!(await gh().all(`/issues/${number}/comments`)).some((c) => c.user?.login === OWNER && c.body?.includes(LANDED_REPORT))) await gh().post(`/issues/${number}/comments`, { body });
+      return;
+    } catch (e) { if (i >= 2) throw e; }
+    await new Promise((r) => setTimeout(r, Number(env.ORCH_READ_WAIT_MS ?? 3000)));
+  }
 }
 
 /** 2.258.0: 진행 중이던 스텝 PR이 이미 main에 들어갔으면(사람이 합침) 취소할 것이 없다 → 완료로 마친다. 순찰(R14)은 합친 지 10분 뒤에야 보므로 그 전에 Issue를 닫으면 취소로 남았다. */

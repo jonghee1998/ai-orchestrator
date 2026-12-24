@@ -2269,7 +2269,7 @@ export function finalReport({ n, plan, steps, risk, autoMerge, auto = false, lan
     : landed && (landed.by !== "engine" || landed.provisional)
     ? `${risk.level === "low" && plan.auto_merge !== false && !landed.provisional ? "🟢" : "🟠"} **${who}** 엔진 검수와 CI는 통과했습니다.${landed.provisional ? " 다만 Codex가 만들고 Codex가 검수한 임시 통과이고, Claude 재검수는 받지 않았습니다." : ""}${risk.level === "low" ? "" : " 확인이 필요한 변경이 있으니 아래 '주의할 점'을 봐 주세요."}`
     : landed
-    ? `${overridden ? `🟠 **${risk.level !== "low" ? "확인 필요 항목이 있지만" : "계획에서 자동 반영을 꺼 두었지만(`auto_merge: false`)"} 자동 모드` : "🟢 **위험 낮음"} → 검수와 CI를 통과해 main에 바로 반영했습니다.** 아래 '확인 방법'으로 써볼 수 있습니다.`
+    ? `${risk.level !== "low" ? "🟠 **확인 필요 항목이 있지만 자동 모드" : plan.auto_merge === false ? "🟠 **계획에서 자동 반영을 꺼 두었지만(`auto_merge: false`) 자동 모드" : "🟢 **위험 낮음"} → 검수와 CI를 통과해 main에 바로 반영했습니다.** 아래 ${risk.level !== "low" ? "'주의할 점'을 확인해 주세요." : "'확인 방법'으로 써볼 수 있습니다."}`   // 합친 뒤에 쓰는 글이라 지금의 자동 모드 스위치(overridden)를 보지 않는다
     : overridden
     ? `🟠 **${risk.level !== "low" ? "확인 필요 항목이 있지만" : "계획에서 자동 반영을 꺼 두었지만(`auto_merge: false`)"} 자동 모드라 최종 CI 통과 시 main에 자동 반영됩니다.** 아래 '주의할 점'을 확인해 주세요.`
     : autoMerge

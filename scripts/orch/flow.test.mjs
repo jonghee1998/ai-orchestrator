@@ -5224,6 +5224,36 @@ test("2.258.0 [실패] 합쳐진 PR의 판정을 한 번 못 읽었다고 '확�
   await onMain(async (w) => { byHand(w.pr); noChecks(w); await closeIssue(w.n); notChecked(w.n, w.pr, "취소"); });
 });
 
+test("2.258.0 [실패] main에 들어간 뒤 보고서를 못 만들거나 못 달면 완료로 끝내지 않고 순찰이 이어서 남긴다. 한 시간이 지났거나 취소라 미룰 수 없으면 못 남겼다고 적고 끝낸다", async () => {
+  const kinds = { "댓글 쓰기": (w) => (m, p) => m === "POST" && p === `/issues/${w.pr}/comments`, "댓글 읽기": (w) => (m, p) => m === "GET" && p === `/issues/${w.pr}/comments`, "바뀐 파일 읽기": () => (m, p) => p.startsWith("/compare/") };
+  const patrol = async (w, min = TIMERS.recoverMergedMin + 1) => { db.issues[w.pr].merged_at = new Date(Date.now() - min * 60_000).toISOString(); await fire("schedule", {}); };
+  for (const [name, bad] of Object.entries(kinds)) for (const long of name === "댓글 읽기" ? [false] : [false, true]) await onMain(async (w) => {
+    const hit = bad(w); db.compareFiles = ["src/lib/auth.mjs"]; db.outage = { left: 1e9, hit: (m, p) => !!db.issues[w.pr].merged_at && hit(m, p) };
+    process.env.ORCH_AUTO = "on"; await w.pass(); assert.ok(db.issues[w.pr].merged_at, name);
+    if (state(w.n).status !== "done") {
+      assert.equal(state(w.n).status, "reviewing", name); await patrol(w, 59); assert.equal(state(w.n).status, "reviewing", `${name}: 한 시간 전에는 다시 해 봄`);
+      if (long) { await patrol(w, 61); assert.equal(state(w.n).status, "done", name); assert.deepEqual(reportOn(w.pr), []); assert.ok(saidOn(w.n, /⚠️ 완공 보고서를 남기지 못했습니다/), name); return; }
+      db.outage = null; await patrol(w);
+    } else assert.equal(name, "바뀐 파일 읽기", "합치기 전에 만들어 둔 보고서를 닮");
+    assert.equal(state(w.n).status, "done", name); assert.equal(state(w.n).risk, "high", name); assert.equal(reportOn(w.pr).length, 1, name); assert.ok(!saidOn(w.n, /보고서를 남기지 못했습니다/), name);
+  }, { vars: { ORCH_AUTO: "on" } });
+  for (const how of ["순찰", "재개", "취소"]) await onMain(async (w) => {   // 사람이 합친 PR의 바뀐 파일을 못 읽음
+    db.compareFiles = ["src/lib/auth.mjs"]; if (how === "재개") setState(w.n, { ...state(w.n), status: "blocked", blockKind: "work" }); byHand(w.pr); db.outage = { left: 1e9, hit: kinds["바뀐 파일 읽기"](w) };
+    if (how === "취소") { await closeIssue(w.n); assert.equal(state(w.n).status, "done"); assert.ok(saidOn(w.n, /⚠️ 완공 보고서를 남기지 못했습니다\([^\n]*확인이 필요한 변경인지도 보지 못했으니/)); return; }
+    if (how === "재개") await go(db.issues[w.n]); else await patrol(w);
+    assert.equal(state(w.n).status, "reviewing", how); db.outage = null; await patrol(w); assert.equal(state(w.n).status, "done", how); assert.equal(state(w.n).risk, "high", how); assert.match(reportOn(w.pr)[0], /주의할 점\n- \*\*/, how);
+  });
+  await onMain(async (w) => { let bad = 2; db.outage = { left: 1e9, hit: (m, p) => m === "POST" && p === `/issues/${w.pr}/comments` && bad-- > 0 }; await w.pass(); assert.equal(state(w.n).status, "done", "잠깐의 오류는 그 자리에서 다시"); assert.equal(reportOn(w.pr).length, 1); });
+});
+
+test("2.258.0 [순서] 자동 모드로 합친 뒤 끊기고 그새 자동 모드를 꺼도, 위험한 변경이나 자동 반영을 꺼 둔 계획을 '위험 낮음'이라고 적지 않는다", async () => {
+  for (const [files, extra, want] of [[["src/lib/auth.mjs"], {}, /🟠 \*\*확인 필요 항목이 있지만 자동 모드/], [["src/lib/a.mjs"], { auto_merge: false }, /🟠 \*\*계획에서 자동 반영을 꺼 두었지만/], [["src/lib/a.mjs"], {}, /🟢 \*\*위험 낮음/]]) for (const later of ["on", "off"]) await onMain(async (w) => {
+    db.compareFiles = files; process.env.ORCH_AUTO = "on"; let done = false; db.outage = { left: 1e9, hit: (m, p) => { if (done) return true; done = m === "PUT" && p === `/pulls/${w.pr}/merge`; return false; } };
+    await w.pass().catch(() => {}); db.outage = null; process.env.ORCH_AUTO = later; mergedLongAgo(w.pr); await fire("schedule", {});
+    assert.equal(state(w.n).status, "done"); assert.match(reportOn(w.pr)[0], want, `${files} ${later}`);
+  }, { extra, vars: { ORCH_AUTO: "on" } });
+});
+
 test("2.258.0 [경로] Codex가 만들고 Codex가 검수한 PR을 사람이 main에 합치면, 하지 않은 Claude 재검수를 했다고 적지 않는다", () => onMain(async ({ n, head, pr }) => {
   db.checks[head] = []; await codexSays(pr, head, "completed", false); ciPass(head); setState(n, { ...state(n), impl: "codex" }); byHand(pr); await closeIssue(n);
   assert.equal(state(n).status, "done"); const r = reportOn(pr)[0]; assert.match(r, /Codex \(임시, 재검수 없이 합쳐짐\)/); assert.match(r, /🟠[^\n]*임시 통과이고, Claude 재검수는 받지 않았습니다/); assert.doesNotMatch(r, /→ Claude 재검수|모든 스텝이 독립 검사/); assert.ok(saidOn(n, /임시 통과\(Codex 구현·검수, 재검수 없이 합쳐짐\)/));
