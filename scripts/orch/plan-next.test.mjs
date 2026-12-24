@@ -462,7 +462,7 @@ test("2.245.0 [없음·경계·실패] 로드맵에 남은 단계가 없으면 �
   const want = { ...base, phases: [], wantNext: true }, ago = (h) => new Date(NOW - h * 3600_000).toISOString();
   assert.equal(gate({ ...want, found: FOUND_MAX }).skip, false);
   assert.equal(gate({ ...want, human: human(5), nextClosedAt: ago(1) }).skip, false);
-  for (const nextClosedAt of [ago(6), null, "깨짐"]) assert.match(gate({ ...want, human: human(5), nextClosedAt }).reason, /24시간에 한 번만/, String(nextClosedAt));
+  for (const nextClosedAt of [ago(6), ago(5), null, "깨짐"]) assert.match(gate({ ...want, human: human(5), nextClosedAt }).reason, /24시간에 한 번만/, String(nextClosedAt));
   assert.match(gate({ ...want, wantNext: false, human: human(5), nextClosedAt: ago(1) }).reason, /24시간에 한 번만/);
   // 남은 단계가 있으면 목록 쪽 제한은 계획 쓰기를 막지 않음
   assert.equal(gate({ ...base, found: FOUND_MAX, human: human(1) }).skip, false);
