@@ -94,7 +94,7 @@ export function planTimeline({ issue, comments, planRunStart = null, prevDone = 
   const from = early && prevDone != null ? Math.min(Math.max(created, prevDone), start ?? Infinity) : created;
   // 자동 반영(🎉)과 확인 필요 반영(🟡) 둘 다 '전체 N개 스텝 통과'.
   const allPass = first(/^(?:🎉|🟡) 전체 \d+개 스텝 통과/) ?? first(/^🎉/);
-  const done = first(/^🏁/) ?? (issue.state === "closed" ? t(issue.closed_at) : null);
+  const done = first(/^🏁/m) ?? (issue.state === "closed" ? t(issue.closed_at) : null);
   const st = readPlanState(issue.body) ?? {};
   const steps = {};
   const step = (n) => (steps[n] ??= { dispatch: null, pr: null, pass: null, fixes: 0, blocks: 0, firstFail: null, prNum: null });
@@ -145,7 +145,7 @@ export function planTimeline({ issue, comments, planRunStart = null, prevDone = 
       lost: mins(s.firstFail, s.pass) ?? (s.firstFail != null && s.pass == null ? null : 0),
     };
   }).sort((a, b) => a.step - b.step);
-  const fin = st.finalPr ? ci[st.finalPr] : null;
+  const fin = st.finalPr && !Object.values(st.passed ?? {}).includes(st.finalPr) ? ci[st.finalPr] : null;   // 2.258.0: 스텝 PR이 main에 바로 들어갔으면 최종 CI가 따로 없다
   const engineSha = st.engineSha ?? null;
   if (!seen.has("codexError") && Object.values(st.stepInfo ?? {}).some((i) => i.reviewer === "claude" && i.recheckedFrom !== "merged")) seen.add("codexOff");   // 2.188.0: 화면 시안(screen)·판정 없이 합쳐진 스텝(merged, 재검수 뒤 recheckedFrom)은 Codex 한도가 아님
   if (Object.values(st.stepInfo ?? {}).some((i) => i.appLimit)) seen.add("codexOff");   // 2.106.0: 마지막 스텝은 ✅ 줄 없이 🎉로 가서 기록 글자로 못 셈
