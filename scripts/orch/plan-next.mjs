@@ -25,7 +25,7 @@ import { writeMarker, readMarker, stripMarkers } from "./markers.mjs";   // 2.15
 import { kstDay } from "./iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { PLAN_MARK, nearlyDone, lookAt, baseNote, baseLost, withAfter } from "./prewrite.mjs";
-import { FOUND_MAX, readPhases, mayStart, readFound, openFound, fileFound, parseFound, planIdea, phaseSection, foundSection, foundRule, letters } from "./work-source.mjs";
+import { FOUND_MAX, readPhases, mayStart, readFound, openFound, fileFound, parseFound, noFinds, planIdea, phaseSection, foundSection, foundRule, letters } from "./work-source.mjs";
 import { PM_LABEL } from "./outside-work.mjs";
 import { SCREEN_ONLY_MARK } from "./screen-gate.mjs";
 
@@ -597,20 +597,22 @@ async function publish() {
   if (judged && !judged.ok) finds.unshift(planIdea({ title: next.title, plan: next.plan, why: judged.why }));
   const listed = await listFinds(gh, finds, found);
   const outside = judged && !judged.ok ? `쓴 계획이 로드맵 일이 아님(${judged.why})${listed.length ? "" : " — 아이디어함에 올리지 못함"}` : "";
-  // '할 일 없음'은 AI가 그렇게 적었거나, 남은 단계가 없어 찾은 일만 적은 실행일 때만. 남은 단계가 있는데 쓸 계획이 안 나왔으면
-  // 찾은 일이 있어도 실패로 적어 다시 부른다(안 그러면 로드맵 일이 main이 바뀔 때까지 조용히 멈춤).
-  const onlyFinds = g.list && finds.length && !read(".orch/NEXT_PLAN.md").trim() ? `로드맵에 남은 단계 없음 — 찾은 일 ${finds.length}개` : "";
-  const quiet = none || (g.list ? outside || onlyFinds : "");
+  // '할 일 없음'은 AI가 그렇게 적었거나, 남은 단계가 없어 찾은 일만 적은 실행이 정말 끝났을 때만. 남은 단계가 있는데 쓸 계획이 안 나왔거나(로드맵 일이
+  // main이 바뀔 때까지 조용히 멈춤), 찾은 일을 하나도 올리지 못했으면(#998 검수 지적: 결과가 사라진 채 하루를 쉼) 실패로 적어 다시 부른다.
+  const quiet = !g.list ? none
+    : finds.length ? (listed.length ? outside || `로드맵에 남은 단계 없음 — 찾은 일 ${listed.length}개` : "")
+    : none || (noFinds(read(".orch/FOUND.json")) && !read(".orch/NEXT_PLAN.md").trim() ? "로드맵에 남은 단계 없음 — 찾은 일 없음" : "");
+  const failed = outside || (g.list && finds.length ? "찾은 일을 아이디어함에 올리지 못함" : next.error);
 
   let state, title, note;
   if (!judged?.ok && !quiet) {
     // Claude wrote nothing usable (usage limit, error, bad format): no plan, retry after a cool-down.
     console.log(`[plan-next] NEXT_PLAN.md 앞부분 (형식 확인용):\n${read(".orch/NEXT_PLAN.md").slice(0, 1500)}`);
     const prev = readNextState(human?.body);
-    const until = next.ok ? null : claudeLimit(read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json")), Date.parse(now));
+    const until = next.ok || finds.length ? null : claudeLimit(read(path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json")), Date.parse(now));
     const failCount = prev?.failAt && Date.parse(now) - Date.parse(prev.failAt) < 3 * 3600_000 ? (prev.failCount ?? 1) + 1 : 1;   // 3시간 안 연속 실패만 셈
     // Codex가 대신 쓸 수 있는데도 못 썼으면 한도 시각과 실패를 함께 적어, 예전처럼 10분·60분 뒤 Codex로 다시 한다
-    state = { none: false, at: now, mainSha, ...(until ? { limitUntil: until } : {}), ...(until && !codex ? {} : { failAt: now, failCount }), reason: until ? "Claude 사용량 한도" : (outside || next.error).slice(0, 300) };
+    state = { none: false, at: now, mainSha, ...(until ? { limitUntil: until } : {}), ...(until && !codex ? {} : { failAt: now, failCount }), reason: until ? "Claude 사용량 한도" : failed.slice(0, 300) };
     note = until && !codex ? `⏳ 자동 모드: Claude 사용량 한도라 다음 계획을 쓰지 못함 — ${until}에 다시 확인` : `🤖 자동 모드: 다음 계획 작성 실패(${failCount}번째) — ${state.reason} (${failCoolMin(failCount)}분 뒤 다시 시도)`;
   } else if (judged?.ok) {
     const text = `${body}\n\n---\n_🤖 자동 모드: PM(Claude)이 다음 계획을 썼습니다${read(path.join(env.RUNNER_TEMP ?? ".", "codex-facts.md")).trim() ? "(Codex 사전 분석 참고)" : ""}. 감사를 통과하면 자동으로 시작합니다._`;

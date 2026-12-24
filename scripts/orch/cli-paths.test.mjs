@@ -106,6 +106,18 @@ test("2.245.0 plan-next 실제 실행: 로드맵이 끝났으면 AI가 계획을
     const st = stateOf(r); assert.deepEqual([st.none, !!st.failAt, st.failCount], [false, true, 1], `${plan.slice(0, 20)} ${r.out}`);
     if (found) assert.ok(titles(r).includes("[idea] 빈 값에서 멈춤"));
   }
+  // #998 검수 지적: 찾은 일만 적는 실행 — 하나도 못 올렸으면 실패(하루 쉬지 않음), 빈 목록은 '찾은 일 없음', 깨진 글·파일 없음은 실패
+  const down = { method: "POST", path: "^/issues$", status: 500 }, locked = { method: "POST", path: "^/labels$", status: 403 };
+  const human0 = { number: 7, labels: [{ name: HUMAN_LABEL }], state: "open", title: "사람 할 일 (자동 모드)", body: "" };
+  const listRun = (files, extra = []) => { const r = runCli("plan-next.mjs", ["publish"], [...extra, ...routes(human0)], { files, env }); assert.equal(r.status, 0, r.out); const st = readNextState(sent(r.calls, "PATCH", /^\/issues\/7$/).at(-1).body.body); return [st.none, !!st.failAt, !!st.listAt, st.reason]; };
+  const F = (text) => ({ ".orch/FOUND.json": text }), found1 = F(wrote[".orch/FOUND.json"]), planOnly = { ".orch/NEXT_PLAN.md": wrote[".orch/NEXT_PLAN.md"] };
+  assert.deepEqual(listRun(found1), [true, false, true, "로드맵에 남은 단계 없음 — 찾은 일 1개"]);
+  for (const bad of [down, locked]) for (const files of [found1, { ...found1, ".orch/NEXT_NONE.md": "없음" }]) assert.deepEqual(listRun(files, [bad]), [false, true, false, "찾은 일을 아이디어함에 올리지 못함"]);
+  assert.deepEqual(listRun(planOnly, [down]).slice(0, 3), [false, true, false], "쓴 계획을 올리지 못함");
+  assert.deepEqual(listRun(planOnly).slice(0, 3), [true, false, true]);
+  assert.deepEqual(listRun(F("[]")), [true, false, true, "로드맵에 남은 단계 없음 — 찾은 일 없음"]);
+  for (const files of [F("[{"), {}]) assert.deepEqual(listRun(files).slice(0, 3), [false, true, false]);
+  assert.deepEqual(listRun({ ".orch/NEXT_NONE.md": "적을 일 없음" }).slice(0, 3), [true, false, true]);
   // 하루 상한 0이나 음수면 스스로 계획을 쓰지 않음(전에는 0이 기본값 8로 읽혔다). 빈 값·글자는 기본값
   for (const [v, skip] of [["0", true], ["-1", true], [" 0 ", true], ["", false], ["글자", false], ["3", false]]) assert.equal(/하루 상한\(0\)에 닿음/.test(runCli("plan-next.mjs", ["prepare"], planNextRoutes(), { env: { ...env, ORCH_DAILY_PLANS: v } }).out), skip, v);
   assert.deepEqual(titles(runCli("plan-next.mjs", ["publish"], planNextRoutes(), { files: wrote, env: { ...env, ORCH_DAILY_PLANS: "0" } })), []);

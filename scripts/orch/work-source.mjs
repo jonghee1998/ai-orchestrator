@@ -109,6 +109,8 @@ export function parseFound(text) {
     .map((x) => ({ title: C.oneLine(x.title.replace(HEAD_RE, ""), 80), ...Object.fromEntries(FOUND_KEYS.map(([k]) => [k, String(x[k] ?? "").trim().slice(0, 1500)])) }))
     .slice(0, FOUND_MAX);
 }
+/** 찾아봤는데 없음: 읽을 수 있는 빈 목록([]). 깨진 글이나 파일 없음은 모름이라 false. */
+export const noFinds = (text) => { const j = C.parseAiJson(text); return Array.isArray(j) && !j.length; };
 /** 쓴 계획을 찾은 일 하나로. from이 있으면 그 Issue 번호(같은 계획을 두 번 올리지 않게). */
 export function planIdea({ title, plan, why, from = null }) {
   const steps = (plan?.steps ?? []).map((s, i) => `${i + 1}. ${C.oneLine(s.title, 160)}`).join("\n");
