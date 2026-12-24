@@ -1,0 +1,17 @@
+{
+  "version": "2.249.0",
+  "date": "2026-12-25",
+  "engine": true,
+  "title": "차례로 이어지는 작은 단계는 한 번에 만들어요",
+  "items": [
+    "계기: 12월 22~24일에 끝난 계획 50개를 재 보니 단계가 하나면 22분, 둘 이상이면 51분(가운데값)이었어요. 단계마다 준비와 검수를 처음부터 되풀이한 탓이에요.",
+    "이제 앞뒤로만 이어지는 작은 단계는 계획을 시작할 때 하나로 합쳐 한 번에 만들어요. 할 일과 완료 기준은 그대로이고 검수도 똑같이 받아요.",
+    "따로 돌 수 있는 단계와 큰 단계는 합치지 않아요. 저장소 변수로 끌 수 있어요.",
+    "AI가 어디에 글을 쓰느라 오래 걸리는지도 단계마다 한 줄로 남겨요.",
+    "재발 방지: 합치면서 할 일이나 완료 기준이 빠지거나, 함께 돌 수 있던 단계가 줄을 서게 되면 테스트가 실패해요."
+  ],
+  "dev": "새 join-steps.mjs(joinSteps·joinBody·joinOn), main.mjs freshStart에서 본문의 계획을 바꿔 저장(state.joined). 끄기: ORCH_JOIN_STEPS=off, 계획의 join:false, 시험장 시험 스위치 join. tokens.mjs writeReport → 로그 [orch-write]. 시험: join-steps.test, flow.test 2.249.0 네 개, tokens.test 2.249.0 두 개.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}

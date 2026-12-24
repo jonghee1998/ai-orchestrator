@@ -55,6 +55,7 @@ export function validatePlan(p: any): PlanResult {
     if (s.model !== undefined && !isModel(s.model)) return err(`steps[${i}].model 형식이 올바르지 않습니다.`);
   }
   if (p.auto_merge !== undefined && typeof p.auto_merge !== "boolean") return err("auto_merge는 true/false입니다.");
+  if (p.join !== undefined && p.join !== null && typeof p.join !== "boolean") return err("join은 true/false입니다.");
   if (p.try !== undefined && !(typeof p.try === "string" && p.try.length <= 2000)) return err("try는 2000자 이내 문자열입니다.");
   if (p.kind !== undefined && p.kind !== MOCKUP_KIND) return err(`kind는 "${MOCKUP_KIND}"(화면 시안)만 쓸 수 있습니다(보통 계획은 kind를 빼세요).`);
   if (p.after !== undefined && !(Array.isArray(p.after) && p.after.length <= 10 && p.after.every((x: unknown) => Number.isInteger(x) && (x as number) > 0))) return err("after는 먼저 끝나야 하는 Issue 번호 배열(최대 10개)입니다.");

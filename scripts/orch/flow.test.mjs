@@ -12,6 +12,7 @@ import { PLAN_MARK as AUTO_PLAN } from "./plan-next.mjs";
 import { PYTEST_SPLIT_RULE } from "./ci-shape.mjs";
 import * as R from "./reconcile.mjs";
 const { TIMERS } = R;
+process.env.ORCH_JOIN_STEPS = "off";   // 2.249.0: 여기 계획들은 한 스텝씩(또는 나란히) 도는 길을 본다. 스텝 합치기는 '2.249.0' 시험이 켜고 본다
 
 const OWNER = { login: "owner", id: 1, type: "User" };
 const CODEX = { login: C.CODEX_BOT.login, id: C.CODEX_BOT.id, type: "Bot" };
@@ -1345,7 +1346,7 @@ test("stale publish after cancel is a no-op; forged Codex marker is ignored", as
 // ---------------------------------------------------------------- ON/OFF switches
 
 const withSwitches = async (vars, fn) => {
-  const keys = ["ORCH_SONNET", "ORCH_OPUS", "ORCH_CODEX", "ORCH_PAUSED", "ORCH_AUTO", "ORCH_CODEX_DEV", "ORCH_PARALLEL", "ORCH_CLAUDE_LOCK"];
+  const keys = ["ORCH_SONNET", "ORCH_OPUS", "ORCH_CODEX", "ORCH_PAUSED", "ORCH_AUTO", "ORCH_CODEX_DEV", "ORCH_PARALLEL", "ORCH_CLAUDE_LOCK", "ORCH_JOIN_STEPS"];
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   Object.assign(process.env, vars);
   try { await fn(); } finally { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } }
@@ -4929,6 +4930,97 @@ test("경로 점검(12-13) C19: 발행이 사라진 구현 — 스텝 브랜치�
   assert.equal(Object.values(db.issues).filter((x) => x.pull_request).length, prsBefore, "새 PR 없음");
   assert.ok(saidOn(n, new RegExp(`♻️ Step 1 PR #${open.number}을 찾아 검증 단계로 이어갑니다\\.`)));
   open.state = "closed";
+});
+
+// ---------------------------------------------------------------- 2.249.0 이어지는 스텝을 한 번에
+const chainPlan = (extra = {}) => plan(2, { context: "맥락", phase: "3", ...extra });
+test("2.249.0 [순서] 이어지는 스텝 둘은 시작할 때 하나로 합쳐 한 번 구현·한 번 검수로 끝난다", async () => {
+  closeOthers();
+  await withSwitches({ ORCH_JOIN_STEPS: "", ORCH_PARALLEL: "2" }, async () => {
+    const issue = db.newIssue(chainPlan());
+    const n = issue.number;
+    await go(issue);
+    const p = C.parsePlan(db.issues[n].body);
+    assert.equal(p.ok, true);
+    assert.equal(p.plan.steps.length, 1);
+    assert.deepEqual(state(n).joined, [[1, 2]]);
+    assert.deepEqual(C.boardFields(db.issues[n].body).phase, "3", "상황판이 읽는 칸은 그대로");
+    assert.deepEqual(workDispatches(n), ["implement:1"]);
+    assert.ok(db.comments[n].some((c) => /🚀 시작: 1개 스텝/.test(c.body) && /🔗 이어지는 스텝을 한 번에[^\n]*원래 스텝 1·2 → 스텝 1/.test(c.body)));
+    assert.match(db.issues[n].body, /Step 1\/1/);
+    db.refs[C.stepBranch(n, 1)] = hx("7a").slice(0, 40);
+    await publish(n, "implement", 1);
+    const head = hx("7a").slice(0, 40), pr = state(n).pr;
+    ciPass(head);
+    await codexSays(pr, head, "completed", false);
+    assert.equal(state(n).status, "finalizing", "합친 스텝 하나가 통과하면 바로 최종 PR");
+    assert.deepEqual(Object.keys(state(n).passed), ["1"]);
+  });
+});
+
+test("2.249.0 [설정] 끄거나 계획에 join:false면 예전처럼 한 스텝씩이고 본문의 계획을 바꾸지 않는다", async () => {
+  for (const [sw, extra] of [["off", {}], ["이상한 값", {}], ["on", { join: false }]]) {
+    closeOthers();
+    await withSwitches({ ORCH_JOIN_STEPS: sw }, async () => {
+      const issue = db.newIssue(chainPlan(extra));
+      const before = C.planBlockRe().exec(issue.body)[1];
+      await go(issue);
+      assert.equal(state(issue.number).joined, null, sw);
+      assert.equal(C.planBlockRe().exec(db.issues[issue.number].body)[1], before);
+      assert.ok(!db.comments[issue.number].some((c) => /🔗/.test(c.body)));
+    });
+  }
+});
+
+test("2.249.0 [되풀이] 취소했다 다시 시작해도 합친 계획 그대로 이어지고 원래 번호 안내가 두 번 붙지 않는다", async () => {
+  closeOthers();
+  await withSwitches({ ORCH_JOIN_STEPS: "on" }, async () => {
+    const issue = db.newIssue(chainPlan());
+    const n = issue.number;
+    await go(issue);
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[n] });
+    assert.equal(state(n).status, "cancelled");
+    db.issues[n].state = "open";
+    await go(db.issues[n]);
+    assert.equal(state(n).status, "implementing");
+    assert.equal(C.parsePlan(db.issues[n].body).plan.context.match(/스텝 번호\(엔진이/g).length, 1);
+  });
+  // 다섯 스텝: 3+2로 합친 뒤 다시 시작해도 하나로 또 합치지 않고, 원래 번호 기록도 남는다
+  closeOthers();
+  await withSwitches({ ORCH_JOIN_STEPS: "on" }, async () => {
+    const issue = db.newIssue(plan(5)), n = issue.number;
+    await go(issue);
+    const first = C.planBlockRe().exec(db.issues[n].body)[1];
+    assert.deepEqual(state(n).joined, [[1, 2, 3], [4, 5]]);
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[n] });
+    db.issues[n].state = "open";
+    await go(db.issues[n]);
+    assert.equal(state(n).status, "implementing");
+    assert.equal(C.planBlockRe().exec(db.issues[n].body)[1], first);
+    assert.match(first, /원래 스텝 5 = 지금 스텝 2의 2부/, "원래 번호는 계획의 context에 남음");
+    assert.equal(state(n).joined, null, "이번 시작에서 합친 것이 없음 — 계획을 새로 쓰고 다시 시작해도 옛 번호표가 남지 않게");
+  });
+});
+
+test("2.249.0 [순서·경로] 나란히 돌다 취소한 계획을 합치기를 켜고 다시 시작하면, 알림·상태·본문의 계획이 모두 합친 것이다", async () => {
+  for (const cap of ["2", "1"]) {
+    closeOthers();
+    const body = "```json\n" + JSON.stringify({ goal: "목표", steps: [
+      { id: 1, title: "가", task: "가 만들기", done_when: ["가 됨"], needs: [], paths: ["src/a/"] },
+      { id: 2, title: "나", task: "나 만들기", done_when: ["나 됨"], needs: [1], paths: ["src/b/"] },
+      { id: 3, title: "다", task: "다 만들기", done_when: ["다 됨"], needs: [], paths: ["src/c/"] }] }) + "\n```";
+    const issue = db.newIssue(body), n = issue.number;
+    await withSwitches({ ORCH_JOIN_STEPS: "off", ORCH_PARALLEL: "2" }, () => go(issue));
+    assert.ok(state(n).lanes, "나란히 돎");
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[n] });
+    db.issues[n].state = "open";
+    await withSwitches({ ORCH_JOIN_STEPS: "on", ORCH_PARALLEL: cap }, () => go(db.issues[n]));
+    const p = C.parsePlan(db.issues[n].body).plan;
+    assert.deepEqual(p.steps.map((s) => s.title), ["가 + 나", "다"], cap);
+    assert.deepEqual(state(n).joined, [[1, 2], [3]]);
+    assert.ok(db.comments[n].some((c) => /🚀 시작: 2개 스텝/.test(c.body) && /🔗/.test(c.body)));
+    assert.match(db.issues[n].body, /나 만들기/);
+  }
 });
 
 test("경로 점검(12-13) E9: 스텝 PR 합치기가 거절되면(405, 동시 실행 레인 아님) 중단", async () => {

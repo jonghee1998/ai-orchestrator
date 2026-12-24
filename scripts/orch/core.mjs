@@ -138,16 +138,18 @@ export function parsePlan(body) {
 }
 
 /**
- * 2.244.0: 상황판이 읽는 맨 위 칸(phase = 로드맵 단계 — 2.245.0부터 자동 계획을 시작해도 되는지도 이 값으로 봄, work-source.mjs; plain = 짧은 이름(20자 안)). parsePlan은 엔진이 쓰는 칸만 남기고 계획 해시(감사 통과 표시)에도
+ * 2.244.0: 엔진 형식(parsePlan 결과) 밖의 맨 위 칸(phase = 로드맵 단계 — 2.245.0부터 자동 계획을 시작해도 되는지도 이 값으로 봄, work-source.mjs; plain = 짧은 이름(20자 안); join = false면 스텝을 합치지 않음, 2.249.0 join-steps.mjs). parsePlan은 엔진이 쓰는 칸만 남기고 계획 해시(감사 통과 표시)에도
  * 넣지 않으므로 원문에서 따로 읽는다. 계획을 고쳐 쓰는 곳(plan-revise.replacePlan — PM 자동 재개도 씀)이 이 값을 이어받는다.
  */
-export const BOARD_FIELDS = Object.freeze(["phase", "plain"]);
+export const BOARD_FIELDS = Object.freeze(["phase", "plain", "join"]);
 export function boardFields(body) {
   let raw;
   try { raw = JSON.parse(PLAN_RE.exec(body ?? "")?.[1] ?? "null"); } catch { return {}; }
   if (!raw || typeof raw !== "object") return {};
-  return Object.fromEntries(BOARD_FIELDS.filter((k) => raw[k] !== undefined && raw[k] !== null).map((k) => [k, raw[k]]));
+  return Object.fromEntries(BOARD_FIELDS.filter((k) => Object.hasOwn(raw, k) && raw[k] !== undefined && raw[k] !== null).map((k) => [k, raw[k]]));
 }
+/** 위 칸을 뺀 계획(계획 해시·감사가 보는 글). */
+export const withoutBoardFields = (plan) => Object.fromEntries(Object.entries(plan).filter(([k]) => !BOARD_FIELDS.includes(k)));
 /** 짧은 이름 길이 상한(지시에 적는 값). 상황판 화면은 계획 #984가 만든다. */
 export const PLAIN_MAX = 20;   // 폰(360px)에서 한 줄에 들어가는 길이. 상황판이 이름을 한 줄로 보여 준다
 export const PLAN_PLAIN_RULE = `- **짧은 이름 \`plain\`(2.244.0)**: 계획 JSON 맨 위에 \`"plain"\`을 꼭 넣는다. 상황판이 이 글을 작업 이름으로 한 줄에 보여 준다. 이 일을 처음 보는 사용자가 읽고 바로 알도록 무엇을 하는 일인지를 쉬운 한국어로 짧게 쓴다(띄어쓰기까지 ${PLAIN_MAX}자 안, 문장이 아니라 '…고치기'·'…넣기' 같은 이름). 파일·함수·칸 이름, 코드 표시, 이슈 번호, 풀어 쓰지 않은 기술 용어는 쓰지 않는다. 자세한 내용은 goal에 적는다. 좋은 예: "가짜 급락 표시 고치기". 나쁜 예: "prices_daily 채우기".`;
@@ -198,6 +200,7 @@ export function validatePlan(p) {
     if (s.model !== undefined && !isModel(s.model)) return err(`steps[${i}].model 형식이 올바르지 않습니다.`);
   }
   if (p.auto_merge !== undefined && typeof p.auto_merge !== "boolean") return err("auto_merge는 true/false입니다.");
+  if (p.join !== undefined && p.join !== null && typeof p.join !== "boolean") return err("join은 true/false입니다.");
   if (p.try !== undefined && !(typeof p.try === "string" && p.try.length <= 2000)) return err("try는 2000자 이내 문자열입니다.");
   if (p.kind !== undefined && p.kind !== MOCKUP_KIND) return err(`kind는 "${MOCKUP_KIND}"(화면 시안)만 쓸 수 있습니다(보통 계획은 kind를 빼세요).`);
   if (p.after !== undefined && !(Array.isArray(p.after) && p.after.length <= 10 && p.after.every((x) => Number.isInteger(x) && x > 0))) return err("after는 먼저 끝나야 하는 Issue 번호 배열(최대 10개)입니다.");

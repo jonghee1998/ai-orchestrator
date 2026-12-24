@@ -28,6 +28,7 @@ import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
 import { startPlan, selfWritten, readAuto, closeHeld, asPicked, readFound, nextUpText } from "./work-source.mjs";   // 2.245.0 저절로 시작해도 되는 일인지 한 곳
 import { nearlyDone, prewritten, baseLost } from "./prewrite.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
+import { joinOn, joinBody, joinedText } from "./join-steps.mjs";   // 2.249.0 이어지는 스텝을 한 번에
 import { previousReviews, planHash, autoNext, capAfter, MAX_ROUNDS } from "./plan-review.mjs";
 import { readTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
@@ -137,6 +138,12 @@ async function closeRunPrs(n) {
   }
 }
 
+/** 2.249.0: 이번 시작에서 스텝을 합쳤으면, 저장 직전에 다시 읽은(합치기 전) 본문도 같은 규칙으로 합친다. 이미 합친 본문은 그대로(join: false). */
+function joinedAgain(run, body, plan) {
+  const j = run.joined ? joinBody(body) : null;
+  return j ? { body: j.body, plan: j.plan } : { body, plan };
+}
+
 async function save(run, patch, logLine) {
   let state;
   // 2.212.0: 새로 맡긴 요청(requestedAt)이면 '한 번 더 맡김'(R7) 표시도 새로 센다 — 부르는 곳마다 비우다 빠지면 그 요청은 R7이 다시 맡기지 않아 75분 뒤 멈췄다
@@ -161,7 +168,8 @@ async function save(run, patch, logLine) {
       if (pick.base !== run.state && run.persisted) { base = { ...pick.base, ...C.localDelta(run.state, run.persisted) }; issueBody = live.body; }
     }
     state = { ...(base ?? { v: 1 }), ...patch, v: 1, issue: run.n, updatedAt: now() };   // 2.131.0: 이 상태가 어느 Issue 것인지
-    const body = C.composeBody(issueBody, run.plan, state);
+    const { body: text } = joinedAgain(run, issueBody, run.plan);
+    const body = C.composeBody(text, run.plan, state);
     await gh().patch(`/issues/${run.n}`, { body });
     run.state = state;
     run.persisted = state;
@@ -278,7 +286,8 @@ async function saveShared(run, patch) {
     const rev = (base.rev ?? 0) + 1;
     next = mirrorLanes({ ...next, v: 1, issue: run.n, rev, updatedAt: now() }, RUN_STATUSES.includes(top.status) ? run.lane : null);
     const issue = fresh?.issue ?? run.issue;
-    const body = C.composeBody(issue.body, fresh?.plan ?? run.plan, next);
+    const text = joinedAgain(run, issue.body, fresh?.plan ?? run.plan);
+    const body = C.composeBody(text.body, text.plan, next);
     await gh().patch(`/issues/${run.n}`, { body });
     const ctx = lockScope.getStore()?.get(run.n);
     if (ctx) ctx.rev = rev;
@@ -1145,6 +1154,14 @@ async function freshStart(run) {
     if (probs.length) await notCancelled(run);
     if (probs.length) return block(run, `화면 시안 계획 규칙에 맞지 않아 시작하지 않습니다: ${probs.map((p) => p.body.replace(/^\[자동 검사\]\s*/, "")).join(" / ")}`, null, "plan", { step: null });
   }
+  // 2.249.0 [시간]: 한 줄로 이어지는 작은 스텝은 한 번에 만든다. 본문의 계획도 같은 저장에서 바뀐다(save).
+  const joined = joinOn(env) ? joinBody(run.issue.body) : null;
+  if (joined) {
+    run.plan = joined.plan;
+    run.issue = { ...run.issue, body: joined.body };
+    run.joined = joined.groups;
+  }
+  const joinNote = joined ? `\n\n${joinedText(joined.groups)}` : "";
   const main = await gh().get("/git/ref/heads/main");
   try {
     await gh().post("/git/refs", { ref: `refs/heads/${C.runBranch(run.n)}`, sha: main.object.sha }, { retry: true });
@@ -1159,10 +1176,10 @@ async function freshStart(run) {
   await save(
     run,
     { v: 1, status: "implementing", step: 1, attempt: 1, retries: 0, pr: null, finalPr: null, passed: {}, stepInfo: {}, startedAt: now(), requestedAt: now(), reason: null, engineSha: engineSha(),
-      parallel: parallel ? cap : null, lanes: parallel ? {} : null, ...SCREEN_ASK_RESET },   // 2.189.0 검수 #885: 취소 뒤 재시작에 옛 화면 확인 부탁을 쓰지 않게
+      parallel: parallel ? cap : null, lanes: parallel ? {} : null, joined: run.joined ?? null, ...SCREEN_ASK_RESET },   // 2.189.0 검수 #885: 취소 뒤 재시작에 옛 화면 확인 부탁을 쓰지 않게
     parallel
-      ? `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. 경로가 겹치지 않는 스텝은 최대 ${cap}개까지 동시에 진행합니다.`
-      : `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. ${C.startWhoLine(first)}${C.parallelWhyNot(run.plan, cap) ? `\n\n↪ 동시 실행 안 됨: ${C.parallelWhyNot(run.plan, cap)}.` : ""}`,
+      ? `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. 경로가 겹치지 않는 스텝은 최대 ${cap}개까지 동시에 진행합니다.${joinNote}`
+      : `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. ${C.startWhoLine(first)}${C.parallelWhyNot(run.plan, cap) ? `\n\n↪ 동시 실행 안 됨: ${C.parallelWhyNot(run.plan, cap)}.` : ""}${joinNote}`,
   );
   await markRunning(run, [C.LABELS.blocked, C.LABELS.done, C.LABELS.starting]);   // 상태가 저장됐으니 '시작 중'은 끝(2.226.0)
   if (parallel) return withRunLock(run.n, () => schedule(run));

@@ -76,6 +76,14 @@ test("2.244.0 [경계] plainChanged: 새 글이 있고 지금과 다를 때만 �
 
 test("2.244.0 [경로] replacePlan: 엔진 칸만 남은 계획(PM 자동 재개)을 넣어도 phase·plain이 본문에 남고, 새 값이 있으면 새 값", () => {
   const now = body({ phase: "2", plain: "쉬운 말이에요", ...PLAN }), raw = (b) => JSON.parse(C.planBlockRe().exec(b)[1]);
+  // 2.249.0: 스텝을 합치지 말라는 칸(join)도 고쳐 쓴 계획에 이어지고, 감사가 보는 글에는 안 들어간다
+  const kept = replacePlan(now.replace('"goal"', '"join": false, "goal"'), PLAN);
+  assert.equal(raw(kept).join, false);
+  assert.deepEqual(C.withoutBoardFields({ ...C.parsePlan(kept).plan, ...C.boardFields(kept) }), C.parsePlan(now).plan);
+  for (const old of [false, undefined]) for (const j of [{ join: null }, { join: true }, { join: false }, { join: "x" }, {}]) {   // AI가 무엇을 적든 지금 계획의 값
+    const r = checkRevised(JSON.stringify({ ...PLAN, ...j }), { ...PLAN, ...(old === false ? { join: false } : {}) }, { final: false, whole: true });
+    assert.equal(r.ok && r.plan.join, old, JSON.stringify(j));
+  }
   const slim = raw(replacePlan(now, C.parsePlan(now).plan));
   assert.deepEqual([slim.phase, slim.plain, slim.goal], ["2", "쉬운 말이에요", "목표"]);
   assert.equal(raw(replacePlan(now, { ...PLAN, plain: "새 말이에요" })).plain, "새 말이에요");

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { summarizeTokens, formatTokens, modelFamily, readReport, formatRead, commandReport } from "./tokens.mjs";
+import { summarizeTokens, formatTokens, modelFamily, readReport, formatRead, commandReport, writeReport, formatWrite, writeKind, WRITE_KINDS } from "./tokens.mjs";
 import { safeShape, commandNames } from "./tools.mjs";
 
 const result = {
@@ -68,6 +68,35 @@ test("2.197.0 1시간 보관으로 쓴 몫을 따로 적음(기록에 구분이 
   assert.equal(w({ ephemeral_1h_input_tokens: -1 }), 0);
   assert.equal(w({ ephemeral_1h_input_tokens: Infinity }), undefined);
   for (const bad of [undefined, null, {}, { ephemeral_1h_input_tokens: "9" }]) assert.equal(w(bad), undefined);
+});
+
+test("2.249.0 어디에 글을 썼나: 종류별 글자 수와 한 번에 하나만 부른 요청 수, 내용·파일 이름은 안 남긴다", () => {
+  const V = "privatevalue";
+  const use = (id, name, input) => ({ type: "assistant", message: { id, content: [{ type: "tool_use", id: `${id}${name}`, name, input }] } });
+  const w = writeReport([
+    { type: "assistant", message: { id: "a", content: [{ type: "thinking", thinking: "1234" }] } },
+    { type: "assistant", message: { id: "a", content: [{ type: "text", text: "말12" }] } },
+    use("a", "Read", { file_path: `/r/${V}.py` }), use("a", "Grep", { pattern: V }),
+    use("b", "Write", { file_path: "/r/.orch/CASES.md", content: V }),
+    use("c", "Edit", { file_path: "/r/tests/test_x.py", old_string: "a", new_string: V }),
+    use("d", "Edit", { file_path: "/r/quant/x.py", new_string: V }), use("e", "Bash", { command: `echo ${V}` }),
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "x", content: V }] } }, null, { type: "result" },
+  ]);
+  assert.deepEqual([w.calls, w.solo], [5, 4], "같은 요청(id)에 나뉘어 온 호출 둘은 요청 하나");
+  const of = Object.fromEntries(w.rows);
+  assert.equal(of["생각"], 4); assert.equal(of["말"], 3);
+  for (const k of ["경우 표", "테스트", "코드", "명령", "읽기·찾기"]) assert.ok(of[k] > 0, k);
+  assert.equal(w.total, w.rows.reduce((s, [, n]) => s + n, 0));
+  assert.doesNotMatch(formatWrite(w), new RegExp(`${V}|test_x|quant`));
+  for (const bad of [undefined, null, {}, [], [null], [{ type: "assistant" }], [{ type: "assistant", message: { content: "글" } }]]) assert.equal(formatWrite(writeReport(bad)), "");
+});
+
+test("2.249.0 어디에 글을 썼나: 파일 종류", () => {
+  for (const [f, k] of [[".orch/CASES.md", "경우 표"], ["/w/.orch/SUMMARY.md", "요약"], ["C:\\w\\.orch\\REVIEW.json", "검수 결과"], [".orch/PREREVIEW.json", "검수 결과"], [".orch/x.py", "기타 .orch"],
+    ["tests/a.py", "테스트"], ["src/a.test.ts", "테스트"], ["tests/data/a.json", "테스트"], ["docs/A.md", "문서"], ["README.md", "문서"], ["src/a.ts", "코드"], ["", "기타"], [undefined, "기타"]]) {
+    assert.equal(writeKind(f), k, String(f));
+    assert.ok(WRITE_KINDS.includes(writeKind(f)));
+  }
 });
 
 test("2.197.0 [버그] Claude 단계가 시작 못 해 앞 단계 기록이 남아 있으면 두 번 적지 않음", () => {
