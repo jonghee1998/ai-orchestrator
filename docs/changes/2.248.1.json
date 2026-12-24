@@ -9,5 +9,5 @@
     "재발 방지: 순찰이 마저 닫은 계획에 후보가 빠지거나 두 번 적히면 테스트가 실패해요."
   ],
   "dev": "main.mjs tellNextUp 호출을 finishRun에서 closeDone으로 옮김(순찰 G12도 closeDone을 부름). 시험: flow.test 2.212.0에 추가.",
-  "docs": []
+  "docs": "none - 부르는 자리만 옮김, 설명서의 동작 설명은 그대로 맞음"
 }
