@@ -5113,7 +5113,7 @@ test("2.258.0 [경로·순서] 사람이 main PR을 합치고 바로 Issue를 �
     Object.assign(db.issues[pr], { state: "closed", merged_at: new Date().toISOString() }); db.workRuns = [{ id: 77, status: "in_progress", display_title: `claude-work #${n} fix step 1` }]; db.cancelledRuns = [];
     byHand(pr); db.issues[n].state = "closed"; await fire("issues", { action: "closed", sender: OWNER, issue: db.issues[n] });
     try { assert.equal(state(n).status, "done"); assert.deepEqual(db.cancelledRuns, [77]); } finally { db.workRuns = []; db.cancelledRuns = []; }
-    const r = db.comments[pr].find((c) => /완공 보고서/.test(c.body)).body; assert.match(r, /🟠 \*\*사람이 main에 직접 합친 PR입니다\.\*\* 엔진 검수와 CI는 통과했습니다\. 확인이 필요한 변경/); assert.doesNotMatch(r, /위험 낮음/); assert.ok(saidOn(n, /🎉[^\n]*Codex 지적 없음[^\n]*통과/) && saidOn(n, /🏁 PR #\d+은 사람이 main에 직접 합쳤습니다/));
+    const r = db.comments[pr].find((c) => /완공 보고서/.test(c.body)).body; assert.match(r, /🟠 \*\*사람이 main에 직접 합친 PR입니다\.\*\* 엔진 검수와 CI는 통과했습니다\.(?: 계획에서 [^.]*\.)? 확인이 필요한 변경/); assert.doesNotMatch(r, /위험 낮음/); assert.ok(saidOn(n, /🎉[^\n]*Codex 지적 없음[^\n]*통과/) && saidOn(n, /🏁 PR #\d+은 사람이 main에 직접 합쳤습니다/));
   }, { extra });
   await onMain(async ({ n, pr }) => { Object.assign(db.issues[pr], { state: "closed", merged_at: new Date().toISOString(), base: { ref: C.runBranch(n) } }); db.issues[n].state = "closed"; await fire("issues", { action: "closed", sender: OWNER, issue: db.issues[n] }); assert.equal(state(n).status, "cancelled"); });
 });
@@ -5244,6 +5244,25 @@ test("2.258.0 [실패] main에 들어간 뒤 보고서를 못 만들거나 못 �
     assert.equal(state(w.n).status, "reviewing", how); db.outage = null; await patrol(w); assert.equal(state(w.n).status, "done", how); assert.equal(state(w.n).risk, "high", how); assert.match(reportOn(w.pr)[0], /주의할 점\n- \*\*/, how);
   });
   await onMain(async (w) => { let bad = 2; db.outage = { left: 1e9, hit: (m, p) => m === "POST" && p === `/issues/${w.pr}/comments` && bad-- > 0 }; await w.pass(); assert.equal(state(w.n).status, "done", "잠깐의 오류는 그 자리에서 다시"); assert.equal(reportOn(w.pr).length, 1); });
+});
+
+test("2.258.0 [순서] 보고서를 단 직후 끊기고 지적이나 CI 실패가 늦게 오면, 보고서 하나를 고쳐 계획 Issue와 같은 판정을 말하게 한다", async () => {
+  for (const [name, spoil] of [["늦은 지적", (w) => codexSays(w.pr, w.head, "completed", true)], ["늦은 CI 실패", (w) => ciFail(w.head)], ["그대로", () => {}]]) await onMain(async (w) => {
+    let done = false; db.outage = { left: 1e9, hit: (m, p) => { if (done) return true; done = m === "POST" && p === `/issues/${w.pr}/comments` && !!db.issues[w.pr].merged_at; return false; } };
+    await w.pass().catch(() => {}); db.outage = null; assert.equal(reportOn(w.pr).length, 1, name); assert.match(reportOn(w.pr)[0], /🟢/); assert.equal(state(w.n).status, "reviewing", name);
+    await spoil(w); mergedLongAgo(w.pr); await fire("schedule", {}); assert.equal(state(w.n).status, "done", name); assert.equal(reportOn(w.pr).length, 1, name);
+    if (name === "그대로") { assert.match(reportOn(w.pr)[0], /🟢/); assert.ok(saidOn(w.n, /🎉/)); } else { assert.match(reportOn(w.pr)[0], /⚪/, name); assert.doesNotMatch(reportOn(w.pr)[0], /🟢|모든 스텝이 독립 검사/, name); assert.ok(saidOn(w.n, /ℹ️ PR #\d+이 검수와 CI를 통과했는지 확인하지 못했습니다/), name); }
+  });
+});
+
+test("2.258.0 [경로] main에 들어간 PR의 보고서 첫 줄: 누가 합쳤나 × 통과 확인 × 위험 × 자동 반영을 꺼 둠의 모든 짝에서, 🟢는 위험도 까닭도 없을 때만이고 아니면 까닭을 적는다", () => {
+  const p0 = C.parsePlan(plan(1)).plan, steps = [{ id: 1, title: "x", pr: 9, summary: "", unmet: [], reviewer: "Codex", retries: 0 }];
+  for (const by of ["engine", "person", null]) for (const known of [true, false]) for (const provisional of known ? [false, true] : [false]) for (const level of ["low", "high"]) for (const off of [false, true]) for (const auto of [false, true]) {
+    const text = C.finalReport({ n: 1, plan: { ...p0, ...(off ? { auto_merge: false } : {}) }, steps, risk: { level, reasons: level === "low" ? [] : [{ reason: "로그인", detail: "a" }] }, autoMerge: true, auto, landed: { by, known, provisional } }), line = text.split("\n").find((l) => /^(🟢|🟠|🟡|⚪)/.test(l)), at = JSON.stringify({ by, known, provisional, level, off, auto, line });
+    assert.equal(line[0] + (line[1] ?? ""), !known ? "⚪ " : level === "low" && !off && !provisional ? "🟢" : "🟠", at);
+    assert.equal(/자동 반영을 꺼 두었지만|자동 반영을 꺼 둔 계획/.test(line), off && !(known && by === "engine" && !provisional && level !== "low"), at); assert.equal(/주의할 점/.test(line), level !== "low", at); assert.equal(/사람이 main에 직접/.test(line), by === "person", at); assert.equal(/위험 낮음/.test(line), known && by === "engine" && level === "low" && !off && !provisional, at);
+    assert.equal(/모든 스텝이 독립 검사/.test(text), known && !provisional, at);
+  }
 });
 
 test("2.258.0 [순서] 자동 모드로 합친 뒤 끊기고 그새 자동 모드를 꺼도, 위험한 변경이나 자동 반영을 꺼 둔 계획을 '위험 낮음'이라고 적지 않는다", async () => {

@@ -1683,12 +1683,14 @@ async function whoMerged(pr) {
 }
 
 const LANDED_REPORT = "<!-- orch-landed-report:v1 -->";
-/** 2.258.0: 완공 보고서는 PR 댓글 하나. 끊겼다 이어 오거나 두 실행이 함께 마무리해도 두 번 달지 않는다. */
+/** 2.258.0: 완공 보고서는 PR 댓글 하나. 끊겼다 이어 오거나 두 실행이 함께 마무리해도 두 번 달지 않고, 그새 판정이 바뀌었으면 그 댓글을 고친다. */
 async function reportOnce(number, text) {
   const body = `${C.LOG_MARK}\n${LANDED_REPORT}\n${text}`;
   for (let i = 0; ; i++) {   // 잠깐의 오류로 순찰까지 미루지 않게 몇 번 다시. 앞의 요청이 실은 달렸을 수 있어 매번 다시 읽는다
     try {
-      if (!(await gh().all(`/issues/${number}/comments`)).some((c) => c.user?.login === OWNER && c.body?.includes(LANDED_REPORT))) await gh().post(`/issues/${number}/comments`, { body });
+      const mine = (await gh().all(`/issues/${number}/comments`)).find((c) => c.user?.login === OWNER && c.body?.includes(LANDED_REPORT));
+      if (!mine) await gh().post(`/issues/${number}/comments`, { body });
+      else if (mine.body.trim() !== body.trim()) await gh().patch(`/issues/comments/${mine.id}`, { body });   // 단 뒤 완료 저장 전에 끊기고 그새 지적이 왔으면, 보고서도 계획 Issue와 같은 판정을 말하게
       return;
     } catch (e) { if (i >= 2) throw e; }
     await new Promise((r) => setTimeout(r, Number(env.ORCH_READ_WAIT_MS ?? 3000)));

@@ -2264,10 +2264,11 @@ export function finalReport({ n, plan, steps, risk, autoMerge, auto = false, lan
   // 2.100.1: 자동 모드가 위험·auto_merge:false를 넘어 자동 반영할 때 "위험 낮음"이라 적지 않는다.
   const overridden = autoMerge && auto && (risk.level !== "low" || plan.auto_merge === false);
   const who = { engine: "엔진이 main에 합친 PR입니다.", person: "사람이 main에 직접 합친 PR입니다." }[landed?.by] ?? "이미 main에 합쳐진 PR입니다.";
+  const heed = `${plan.auto_merge === false ? " 계획에서 자동 반영을 꺼 둔 계획입니다(`auto_merge: false`)." : ""}${risk.level === "low" ? "" : " 확인이 필요한 변경이 있으니 아래 '주의할 점'을 봐 주세요."}`;   // 🟠를 고른 까닭
   const verdict = landed && !landed.known
-    ? `⚪ **${who}** ${landed.by === "engine" ? "그런데 합친 커밋에 지적이나 CI 실패가 남아 있거나 결과를 읽지 못해, 통과했는지 다시 확인하지 못했습니다." : "검수와 CI를 통과했는지는 엔진이 확인하지 못했습니다."}`
+    ? `⚪ **${who}** ${landed.by === "engine" ? "그런데 합친 커밋에 지적이나 CI 실패가 남아 있거나 결과를 읽지 못해, 통과했는지 다시 확인하지 못했습니다." : "검수와 CI를 통과했는지는 엔진이 확인하지 못했습니다."}${heed}`
     : landed && (landed.by !== "engine" || landed.provisional)
-    ? `${risk.level === "low" && plan.auto_merge !== false && !landed.provisional ? "🟢" : "🟠"} **${who}** 엔진 검수와 CI는 통과했습니다.${landed.provisional ? " 다만 Codex가 만들고 Codex가 검수한 임시 통과이고, Claude 재검수는 받지 않았습니다." : ""}${risk.level === "low" ? "" : " 확인이 필요한 변경이 있으니 아래 '주의할 점'을 봐 주세요."}`
+    ? `${risk.level === "low" && plan.auto_merge !== false && !landed.provisional ? "🟢" : "🟠"} **${who}** 엔진 검수와 CI는 통과했습니다.${landed.provisional ? " 다만 Codex가 만들고 Codex가 검수한 임시 통과이고, Claude 재검수는 받지 않았습니다." : ""}${heed}`
     : landed
     ? `${risk.level !== "low" ? "🟠 **확인 필요 항목이 있지만 자동 모드" : plan.auto_merge === false ? "🟠 **계획에서 자동 반영을 꺼 두었지만(`auto_merge: false`) 자동 모드" : "🟢 **위험 낮음"} → 검수와 CI를 통과해 main에 바로 반영했습니다.** 아래 ${risk.level !== "low" ? "'주의할 점'을 확인해 주세요." : "'확인 방법'으로 써볼 수 있습니다."}`   // 합친 뒤에 쓰는 글이라 지금의 자동 모드 스위치(overridden)를 보지 않는다
     : overridden
