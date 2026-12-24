@@ -158,7 +158,8 @@ export function plainProblem(v) {
   if (/[\r\n]/.test(t)) return "한 문장이 아님(줄바꿈)";
   if (n > PLAIN_MAX) return `너무 김(${n}자)`;
   if (!/[가-힣]/.test(t)) return "한국어가 아님";
-  return /`|#\d|\b\w+_\w+\b|\b[\w-]+\.(?:mjs|cjs|js|tsx?|py|sql|md|json|ya?ml)\b/.test(t) ? "코드 이름이나 번호가 들어감" : null;
+  // 코드 표시·번호(#1, PR 12, GH-12, 세 자리부터 'N번')·밑줄 이름·파일(이름.확장자)·소문자로 시작하는 경로·이어 쓴 영문 이름(aB)·호출 괄호. 'iPhone'·'ON/OFF'·'1.5배'는 괜찮다
+  return /`|#\d|\b(?:PR|GH)[ -]?#?\d|\d{3,}번|\w_\w|[\w-]\.(?:mjs|cjs|jsx?|tsx?|py|sql|md|json|ya?ml|css|html?|sh|toml|txt|csv)(?![A-Za-z])|(?<![A-Za-z])\.?[a-z][\w.-]*\/[\w-]|[a-z]{2}[A-Z]|[A-Za-z]\(\)/.test(t) ? "코드 이름이나 번호가 들어감" : null;
 }
 
 const isStr = (v) => typeof v === "string" && v.trim().length > 0;

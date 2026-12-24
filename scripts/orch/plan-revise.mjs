@@ -52,7 +52,7 @@ export const CHANGES_RULE = [
 export const WHOLE_RULE = "1. `.orch/PLAN_REVISED.json`: 고친 계획 JSON 전체(코드 블록 없이 JSON만).";
 
 /** 2.244.0: 쉬운 설명이 없거나 규칙과 다르면 이번에 채우게 하고, 있으면 지우지 않게 한다. */
-const plainNote = (plain) => { const why = C.plainProblem(plain); return why ? `- 지금 계획의 \`plain\`: ${why}. 지적에 없어도 이번에 쓰거나 고친다(맨 위 칸이라 \`"plain":"…"\`처럼 바로 적는다).` : "- 지금 계획의 `plain`은 그대로 둔다. 목표가 바뀌어 맞지 않게 됐을 때만 고친다."; };
+const plainNote = (plain) => { const why = C.plainProblem(plain); return why ? `- 지금 계획의 \`plain\`: ${why}. 지적에 없어도 이번에 쓰거나 고친다(맨 위 칸이라 \`"plain":"…"\`처럼 바로 적는다).` : "- 지금 계획의 `plain`은 되도록 그대로 둔다. 목표가 바뀌어 맞지 않게 됐거나 파일·함수 이름, 번호가 들어 있을 때만 고친다."; };
 
 export function revisePrompt({ plan, review, final, whole = false, codex = false, base = null }) {
   return [
@@ -213,7 +213,7 @@ export function checkRevised(text, oldPlan, { final = true, whole = true } = {})
   }
   if (raw && typeof raw === "object") {
     for (const k of ["partial", "edits", "remove"]) delete raw[k];   // 적는 법에만 쓰는 칸
-    if (raw.phase === undefined && oldPlan.phase !== undefined) raw.phase = oldPlan.phase;   // AI가 빠뜨려도 단계를 이어받음
+    if (raw.phase === undefined || raw.phase === null || raw.phase === "") { delete raw.phase; if (oldPlan.phase !== undefined) raw.phase = oldPlan.phase; }   // AI가 빠뜨리거나 비워도 단계를 이어받음
     if (typeof raw.plain !== "string" || !raw.plain.trim()) { delete raw.plain; if (oldPlan.plain !== undefined) raw.plain = oldPlan.plain; }   // 쉬운 설명도(2.244.0)
   }
   normalizeModels(raw);
@@ -282,6 +282,9 @@ async function load() {
 
 /** AI가 본 계획(감사 라운드와 지문). AI가 고치는 사이 사람이 계획을 바꿨으면 그 위에 덮어쓰지 않는다. */
 const seenOf = (d) => { const { plain: _plain, ...plan } = d.plan; return JSON.stringify([d.review.round, planHash(plan)]); };   // 쉬운 설명은 언제 고쳐도 되는 칸이라 뺀다(2.244.0)
+/** 2.244.0: AI가 본 쉬운 설명. 고치는 사이 사람이 넣거나 고쳤으면 계획의 다른 고침은 그대로 넣되 쉬운 설명은 사람 것을 남긴다. 기록이 없으면(모름) 지금 본문의 것을 남긴다. */
+const plainSeen = () => { try { return JSON.parse(fs.readFileSync(`${seenFile()}-plain`, "utf8")); } catch { return undefined; } };
+export const keepHumanPlain = (next, now, seen) => (typeof now?.plain === "string" && now.plain.trim() && now.plain !== seen ? { ...next, plain: now.plain } : next);
 const seenFile = () => path.join(env.RUNNER_TEMP ?? ".", "plan-revise-seen");
 /** 이 워크플로를 다시 부른다. BOT_PAT에는 Actions 권한이 없어 워크플로 토큰으로. mode는 final 입력으로 넘기고 REVISE_MODE로 받는다. */
 const WHOLE = "whole";
@@ -305,6 +308,7 @@ async function prepare() {
   const { gh, n, issue, d } = await load();
   if (d.skip) { console.log(`[plan-revise] skip #${n}: ${d.reason}`); setOutput("skip", "true"); return; }
   fs.writeFileSync(seenFile(), seenOf(d));
+  fs.writeFileSync(`${seenFile()}-plain`, JSON.stringify(d.plan.plain ?? null));
   // 2.98.0: 일시정지·모델 스위치(엔진 스텝과 같은 규칙). 건너뛰면 순찰 G7이 나중에 다시 부른다.
   const sw = C.readSwitches(env), codex = sw.codexDev && (await codexOpen(gh, sw, env));
   const w = writerGate("plan-revise", sw, Date.now(), codex);
@@ -349,6 +353,7 @@ async function publish() {
   }
   // 2.221.0: 미리 쓴 계획의 after는 AI가 빠뜨려도 지킨다 — 빠지면 앞 계획이 끝나기 전에 그 코드 없이 시작한다
   if (r.ok && prewritten(issue, d.plan)) r.plan.after = [...new Set([...d.plan.after, ...(r.plan.after ?? [])])];
+  if (r.ok) r.plan = keepHumanPlain(r.plan, d.plan, plainSeen());
   let changed = false, plainOnly = false, saved = issue.body;
   if (r.ok && !samePlan(r.plan, d.plan)) {
     const body = replacePlan(issue.body, r.plan);
