@@ -147,8 +147,8 @@ test("startPlan [실패·되풀이·순서]: 로드맵을 못 읽으면 던지�
 });
 
 test("2.238.0 [순서] startPlan: 감사가 끝나고 시작하기 직전에 취소됐으면(라벨만 붙음·취소로 적힘) 시킨 계획도 자동 계획도 orch:go를 붙이거나 아이디어함으로 옮기지 않음", async () => {
-  const roadmap = { main: { phases: PHASES } }, off = (i) => ({ ...i, body: C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: i.number, status: "cancelled", updatedAt: "2026-12-24T00:00:00Z" }) });
-  for (const [plan, review] of [[asked, null], [auto({ phase: "4" }), { inRoadmap: true }], [auto({ phase: "9" }), null]]) for (const now of [{ ...plan, labels: [{ name: "orch:cancel" }] }, off(plan)]) {
+  const off = (i) => ({ ...i, body: C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: i.number, status: "cancelled", updatedAt: "2026-12-24T00:00:00Z" }) });
+  for (const [plan, review] of [[asked, null], [auto({ phase: "4" }), { inRoadmap: true }], [auto({ phase: "9" }), null]]) for (const now of [{ ...plan, labels: [{ name: "orch:cancel" }] }, off(plan)]) for (const roadmap of [{ main: ON }, { main: { phases: PHASES } }]) {   // on · hold(기본)
     const gh = fake({ issues: [now], roadmap }); assert.equal(await quiet(() => W.startPlan(gh, plan, review)), "held"); assert.deepEqual(gh.calls, []);
   }
 });

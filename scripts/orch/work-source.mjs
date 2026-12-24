@@ -90,7 +90,7 @@ export async function closeHeld(gh, n) {
  */
 export async function asPicked(gh, issue) {
   if (!selfWritten(issue) || (await readAuto(gh)) !== "hold") return issue;
-  const body = issue.body.replaceAll(PLAN_MARK, "").trimStart();
+  const body = String((await gh.get(`/issues/${issue.number}`)).body ?? "").replaceAll(PLAN_MARK, "").trimStart();   // 지금 본문에서 — 그 사이 저장된 취소를 옛 본문으로 덮지 않게(2.238.0)
   await gh.patch(`/issues/${issue.number}`, { body });
   console.log(`[work-source] #${issue.number}: 사람이 고른 자동 계획 → 시킨 일`);
   return { ...issue, body };
@@ -123,7 +123,7 @@ export async function startPlan(gh, issue, review = null) {
     if (auto === null) throw new Error(`#${n}: ${ROADMAP}의 auto를 읽지 못함 — 시작하지 않음`);
     if (auto === "hold") {
       const now = await gh.get(`/issues/${n}`);
-      if (now.state !== "open" || C.planStopLabel(now)) return "held";
+      if (C.isCalledOff(now) || C.planStopLabel(now)) return "held";
       await closeHeld(gh, n);
       return "closed";
     }

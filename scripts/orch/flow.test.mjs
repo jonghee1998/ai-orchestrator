@@ -2950,7 +2950,9 @@ test("2.238.0 [겹침·순서] 시작 준비의 어느 순간에 취소돼도(�
     resumeLanePlan: () => kinds.resumeLane({ blockKind: "plan", planFrom: "implementing" }),
     resumeTurn: async () => { const i = await kinds.resume(); await goOn(outagePlan()); return i; },
     mockup: () => db.newIssue(plan(2, { kind: "mockup" }), OWNER, { title: "[plan] 시안" }),
-    alert: () => { db.newIssue("알림", OWNER, { title: "반복", labels: [{ name: "orch:alert" }] }); const i = outagePlan(); i.body += "\n<!-- orch:auto-plan -->"; return i; },
+    // 2.246.0: 로드맵을 진행하는 프로젝트(on)의 자동 계획은 알림을 기다리고, 아니면(hold) 사람이 고른 것이라 시킨 일로 바뀐다
+    picked: () => { db.roadmap = null; const i = outagePlan(); i.body += "\n<!-- orch:auto-plan -->"; return i; },
+    alert: () => { db.roadmap = [{ id: "1", title: "t", status: "doing" }]; db.newIssue("알림", OWNER, { title: "반복", labels: [{ name: "orch:alert" }] }); const i = outagePlan(); i.body += "\n<!-- orch:auto-plan -->"; return i; },
   };
   const ended = {};
   for (const [k, make] of Object.entries(kinds)) for (let at = 1; ; at++) {
@@ -2966,7 +2968,7 @@ test("2.238.0 [겹침·순서] 시작 준비의 어느 순간에 취소돼도(�
     if (!hit) { ended[k] = at; break; }
     assert.equal(state(n).status, "cancelled", `${k} ${at} ${hit}`); assert.deepEqual(labels(n).filter((l) => l !== "orch:go"), [], `${k} ${at} ${hit}`); assert.equal(db.dispatches.length, works, `${k} ${at} ${hit}: 구현을 맡기지 않음`);
   }
-  for (const [k, at] of Object.entries(ended)) assert.ok(at > 3, `${k}: 준비 단계를 다 지나 봄(${at})`); closeAll();
+  for (const [k, at] of Object.entries(ended)) assert.ok(at > 3, `${k}: 준비 단계를 다 지나 봄(${at})`); closeAll(); db.roadmap = null;
 }));
 
 test("2.238.0 [순서·겹침] 취소 실행의 어느 요청 앞에서 순찰이 끝까지 돌아도, 순찰의 어느 요청 앞에서 취소가 끝까지 돌아도 취소가 남고 다시 시작하지 않음(차례·앞 계획 기다림, 멈춘 계획의 재개 차례, 자동 계획, 여러 단계 동시, 끝난 계획의 끊긴 시작)", () => withAuto(async () => {
