@@ -927,7 +927,7 @@ async function startRun(run, sender) {
   await ensureLabels();
   // 2.226.0: orch:go를 떼고 상태를 저장하기 전에 끊기면 계획이 라벨도 상태도 없이 남아 아무도 잇지 않았다 → '시작 중' 표시를 먼저 붙인다(순찰 G13이 이어 줌).
   if (C.hasLabel(run.issue, C.LABELS.starting)) await setLabels(run.n, [], [C.LABELS.starting]);   // 앞 시작이 남긴 것 — 붙은 시각을 새로
-  await setLabels(run.n, [C.LABELS.starting], [C.LABELS.wait, C.LABELS.go]);   // orch:go를 맨 끝에: 그 전에 죽으면 남은 시작 라벨을 보고 다시 한다
+  await setLabels(run.n, [C.LABELS.starting], [C.LABELS.wait, C.LABELS.go]);   // orch:go를 맨 끝에: 그 전에 끊기면 남은 시작 라벨을 보고 다시 한다
   // 2.97.0: 닫힌 계획은 시작하지 않는다. 2026-12-06 ai-teaching #190은 최종 PR로 끝나 닫힌 직후 orch:go가 다시 붙어 한 번 더 돌았고,
   // 할 일이 이미 main에 있어 '변경 사항 없이 끝남'으로 멈춘 표시가 본문에 남았다. 다시 돌리려면 Issue를 먼저 다시 연다.
   if (run.issue.state !== "open") {
@@ -2765,7 +2765,7 @@ async function settleClosed(n, names) {
   const quit = has(C.LABELS.cancel) && Q.labelAct(run.issue, events, OWNER, st) === "cancel";
   if (live && !quit && (R.MERGING.includes(st.status) || landing(run))) {
     if (!landing(run)) await save(run, { landing: closedAt });
-    return st.status === "blocked" ? undefined : watchOne(n);
+    return st.status !== "blocked" ? watchOne(n) : has(C.LABELS.go) ? start(run, OWNER) : undefined;
   }
   if (live) return quit ? cancel(run, OWNER, "orch:cancel 라벨", true) : run.issue.closed_by?.login && cancel(run, run.issue.closed_by.login, "Issue가 닫힘");   // 취소하고 닫은 계획을 합치지 않는다
   if (st?.status === "cancelled" && (has(C.LABELS.run) || has(C.LABELS.cancel))) return cancel(run, OWNER, "Issue가 닫힘");   // 취소하던 실행이 끝을 못 냄

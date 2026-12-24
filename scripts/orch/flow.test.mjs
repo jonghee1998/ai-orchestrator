@@ -9356,4 +9356,8 @@ killTest("2.257.0 한 줄 [순서·실패]: 계획이 어떤 상태든 취소·�
   for (const on of ["off", "on"]) await withSwitches({ ORCH_AUTO: on }, async () => assert.ok(await sweepStates({
     states, signals, want: (s, sign, auto) => (sign === "최종 PR 닫기" ? new RegExp(`^cancelled \\| ${auto ? "closed" : "open"} \\|  \\| closed \\| $`) : on === "on" ? /^fixing \| closed \| orch:run \| open \| $/ : s === "반영 대기" ? /^awaiting_merge \| closed \| orch:run \| open \| $/ : /^blocked \| closed \| orch:blocked\+orch:run \| open \| $/),
   }) > 20));
+  await sweepStates({   // 그렇게 닫힌 채 멈춘 계획에 시작을 붙이면 '먼저 다시 여세요'라고 적고 라벨을 뗀다(깰 때마다 다시 보지 않게)
+    states: { "닫힌 채 멈춤": bothPlans(["run", "blocked"], { status: "blocked", blockKind: "final", final: true }) }, want: () => /^blocked \| closed \| orch:blocked\+orch:run \| open \| $/,
+    signals: { 시작: ["닫기", (i) => { i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { ...state(i.number), landing: i.closed_at }); }, "orch:go"] },
+  });
 });
