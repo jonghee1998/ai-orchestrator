@@ -934,3 +934,4 @@ jobs:
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
           ORCH_ONE_PR: ${{ (env.ORCH_GATE_ONE_PR || vars.ORCH_ONE_PR) }}   # 2.258.0: 스텝 PR을 여는 곳
+          ORCH_GATHER: ${{ (env.ORCH_GATE_GATHER || vars.ORCH_GATHER) }}   # 2.259.0: 단계는 나눠 쓰고 검수·CI는 모아서 한 번(기본 켬, off면 끔)

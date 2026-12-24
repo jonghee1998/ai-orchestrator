@@ -90,6 +90,8 @@ export interface OrchRun {
    * 해당 없으면 키가 없다. status는 그대로 'blocked'.
    */
   blockedWait?: "pm" | "resume";
+  /** blocked인데 모든 스텝이 이미 통합 갈래에 들어가 최종 PR에서 멈춘 것(모은 스텝이 아직 검수 전이라 steps로는 알 수 없음, 엔진 2.259.0). 아니면 키가 없다. */
+  blockedFinal?: true;
   /**
    * 사진 확인 대기(엔진 core.waitingScreenOnly: finalizing + screenAskFp): "ask" = orch:screen-ok 라벨 없음, "labeled" = 있음, null = 아님.
    * 엔진은 부탁 댓글과 screenAskFp를 늘 함께 남긴다(최종 PR 파일 목록을 못 읽으면 묻지 않고 다음 순찰로, main.mjs askScreen).
@@ -275,12 +277,14 @@ export function parseRun(repo: string, issue: IssueLike, nowMs: number = Date.no
   const laneIds = lanes ? Object.keys(lanes).map(Number).filter((k) => Number.isInteger(k) && k > 0) : null;
   const isNow = (id: number) => (laneIds ? laneIds.includes(id) : id === curStep);
   const allPassed = status === "done" || status === "awaiting_merge" || status === "finalizing" || status === "rechecking";
+  // 엔진 2.259.0: 검수를 뒤 스텝과 모아 받으려고 먼저 합친 스텝은 검수를 받을 때까지 통과가 아니다(계획 Issue의 빈 칸과 같게, core.renderBoard)
+  const waiting = (id: number) => { const i = obj(obj(st?.stepInfo)?.[String(id)]); return status !== "done" && i?.provisional === true && i.reviewer === "gathered"; };
   const runSteps: RunStep[] = [];
   for (const item of steps) {
     const s = obj(item);
     const id = s?.id;
     if (!s || typeof id !== "number" || !Number.isInteger(id)) continue;
-    const state: StepState = allPassed || Object.prototype.hasOwnProperty.call(passedMap, String(id)) ? "passed"
+    const state: StepState = !waiting(id) && (allPassed || Object.prototype.hasOwnProperty.call(passedMap, String(id))) ? "passed"
       : status !== "waiting" && status !== "cancelled" && isNow(id) ? "current"
       : "pending";
     const checks = (Array.isArray(s.done_when) ? s.done_when : [])
@@ -372,6 +376,7 @@ export function parseRun(repo: string, issue: IssueLike, nowMs: number = Date.no
     planModel: str(plan.model),
     held,
     ...(blockedWait ? { blockedWait } : {}),
+    ...(status === "blocked" && runSteps.length > 0 && runSteps.every((s) => Object.prototype.hasOwnProperty.call(passedMap, String(s.id))) ? { blockedFinal: true as const } : {}),
     screenWait,
     ...(runMark ? { mark: runMark } : {}),
     ...(runLimits ? { limits: runLimits } : {}),

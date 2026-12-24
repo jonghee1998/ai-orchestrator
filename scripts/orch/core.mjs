@@ -3,7 +3,7 @@
 // Model
 // - Run = one GitHub Issue. The issue body holds the plan (first ```json block),
 //   a human-readable board, and a machine state marker <!-- orch-state:v1 {...} -->.
-// - Each step = one PR from orch/run-<n>-step-<k> into orch/run-<n> (a one-step plan: straight into main, 2.258.0 one-pr.mjs).
+// - Each step = one PR from orch/run-<n>-step-<k> into orch/run-<n> (a PR that holds the whole plan: straight into main, 2.258.0 one-pr.mjs; steps gathered without a review are reviewed together there, 2.259.0 gather.mjs).
 // - Verdict = trusted Codex review-state on the exact PR head SHA + CI check runs.
 
 import { changedPaths } from "./changed-paths.mjs";
@@ -423,6 +423,7 @@ const HEAVY_TITLE_RE = /(마이그레이션|스키마|데이터베이스|인증|
 
 /** Why a step counts as risky (heavy model), or null. @returns {string|null} */
 export function riskOf(step) {
+  if (step?.risk) return step.risk;   // 2.259.0: 모아 검수하는 보기(gather.groupView)가 스텝마다 따져 둔 것
   const paths = (Array.isArray(step?.paths) ? step.paths : []).map(String);
   const code = paths.filter((p) => !isDocLikePath(p));
   // 제목 단어는 코드 경로가 있을 때만(paths 없는 옛 계획은 제목으로). 문서·테스트·글 데이터만이면 가벼운 일.
@@ -609,7 +610,7 @@ export function weeklyLockReason(reading, cap, nowMs = Date.now()) {
 }
 
 const isFable = (model) => /fable/i.test(model);
-const isHeavy = (model) => /opus|fable/i.test(model);
+export const isHeavy = (model) => /opus|fable/i.test(model);
 
 /**
  * Apply ON/OFF switches to a picked model.
@@ -1092,6 +1093,7 @@ export function renderBoard(plan, state, now = new Date()) {
     : "**상태**: 대기 — `orch:go` 라벨을 붙이면 시작합니다.";
   const passed = st.passed ?? {};
   const lines = plan.steps.map((s) => {
+    if (passed[s.id] && st.status !== "done" && st.stepInfo?.[s.id]?.provisional && st.stepInfo[s.id].reviewer === "gathered") return `- [ ] Step ${s.id}. ${s.title} — 만듦, 검수는 뒤 스텝과 함께 (#${passed[s.id]})`;   // 2.259.0
     if (passed[s.id]) return `- [x] Step ${s.id}. ${s.title} — 통과 (#${passed[s.id]})`;
     // 2.98.4: 끝난 계획은 통과 기록(PR 번호)이 없는 스텝도 체크(상황판 model.ts allPassed와 같음). 순찰 G9가 맞춘 #190이 '완료'인데 빈 칸으로 남았다
     if (st.status === "done") return `- [x] Step ${s.id}. ${s.title} — 완료`;
@@ -2093,7 +2095,7 @@ export function finalReviewFixPrompt(plan, { findings = [], reviewBodies = [], r
   const f = (findings ?? []).map((x, i) => `${i + 1}. \`${x.path}${x.line ? `:${x.line}` : ""}\` — ${String(x.body ?? "").trim()}`);
   const r = (reviewBodies ?? []).map((b) => String(b ?? "").trim()).filter(Boolean);
   return [
-    `너는 이 저장소의 개발자다. 이 run의 모든 스텝은 검수를 통과했고 최종 PR(run 브랜치 → main)의 CI도 통과했지만, 최종 PR 검수에서 지적이 나왔다. 지적을 모두 고친다. (수정 ${round}/${maxRetries}회차)`,
+    `너는 이 저장소의 개발자다. 이 run의 최종 PR(run 브랜치 → main) 검수에서 지적이 나왔다. 지적을 모두 고친다. (수정 ${round}/${maxRetries}회차)`,
     `## 전체 목표\n${plan.goal}`,
     `## 이 run의 스텝 (고칠 범위: 이 스텝들이 바꾼 코드 전체)\n${plan.steps.map((s) => `- Step ${s.id}. ${s.title}`).join("\n")}`,
     f.length ? `## 최종 PR 검수 지적 (현재 커밋 기준)\n${f.join("\n")}` : "",
@@ -2127,7 +2129,7 @@ export function mergePrompt(plan, stepId, files) {
   ].join("\n\n");
 }
 
-export function prBody(n, plan, stepId, summary, tools = "", model = "", { toMain = false } = {}) {
+export function prBody(n, plan, stepId, summary, tools = "", model = "", { toMain = false, gather = false } = {}) {
   const step = plan.steps.find((s) => s.id === stepId);
   return [
     prMarker(n, stepId),
@@ -2140,7 +2142,8 @@ export function prBody(n, plan, stepId, summary, tools = "", model = "", { toMai
     "---",
     `완료 기준:\n${step.done_when.map((x) => `- ${x}`).join("\n")}`,
     "",
-    `_orchestrator가 생성한 스텝 PR입니다. Codex 검증과 CI를 통과하면 ${toMain ? "`main`에 바로" : `\`${runBranch(n)}\`에 자동으로`} 합쳐집니다._`,
+    gather ? `_orchestrator가 생성한 스텝 PR입니다. 검수와 CI를 기다리지 않고 \`${runBranch(n)}\`에 모으고, 뒤 스텝의 PR에서 함께 검수합니다. 검수를 통과하기 전에는 main에 들어가지 않습니다._`
+      : `_orchestrator가 생성한 스텝 PR입니다. Codex 검증과 CI를 통과하면 ${toMain ? "`main`에 바로" : `\`${runBranch(n)}\`에 자동으로`} 합쳐집니다._`,
   ].join("\n");
 }
 
@@ -2286,7 +2289,7 @@ export function finalReport({ n, plan, steps, risk, autoMerge, auto = false, lan
   const cautions = risk.reasons.length
     ? risk.reasons.map((r) => `- **${r.reason}**: ${r.detail}`).join("\n")
     : "- 없음 (DB·로그인·결제·권한·배포 설정·외부 패키지 변경 없음)";
-  const unmet = steps.flatMap((s) => s.unmet.map((u) => `- Step ${s.id}: ${u}`));
+  const unmet = steps.flatMap((s) => s.unmet.map((u) => `- Step ${s.id}: ${u}`)), waiting = steps.filter((s) => s.waiting).map((s) => s.id);   // 2.259.0: 검수 판정 없이 합친 스텝(재검수 뒤에도 맞는 말로 적는다)
   return [
     ...(landed ? [] : [finalMarker(n)]),
     `## 완공 보고서 — ${plan.goal}`,
@@ -2304,7 +2307,7 @@ export function finalReport({ n, plan, steps, risk, autoMerge, auto = false, lan
     "| --- | --- | --- | --- | --- | --- |",
     ...checks,
     "",
-    ...(landed && (!landed.known || landed.provisional) ? [] : ["모든 스텝이 독립 검사와 CI(`npm test`)를 통과했습니다.", ""]),
+    ...(landed && (!landed.known || landed.provisional) ? [] : waiting.length ? [`스텝 ${waiting.join("·")}은 검수 판정 없이 통합 갈래에 들어왔습니다. 이 PR에서 Claude가 검수하고 통과해야 반영됩니다.`, ""] : ["모든 스텝이 독립 검사와 CI(`npm test`)를 통과했습니다.", ""]),
     "### 주의할 점",
     cautions,
     "",
@@ -2615,9 +2618,12 @@ export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previ
 }
 
 /** Claude re-checks steps that Codex both implemented and reviewed (while Claude was limited) on the whole run diff. */
+/** 검수 판정 없이 먼저 합쳐진 스텝의 기록(stepInfo.reviewer): 재개·순찰 때 이미 합쳐져 있던 것(merged), 뒤 스텝과 모아 검수하는 것(gathered, 2.259.0). */
+export const UNJUDGED = Object.freeze(["merged", "gathered"]);
 /** 2.186.0: 임시 통과 이유(재검수 글·지시 공용) — 재개 때 합쳐진 것(merged)과 Codex 구현·검수를 구분. */
 export function provisionalReason(info) {
   if (!info?.provisional) return null;
+  if (info.reviewer === "gathered") return "검수를 뒤 스텝과 모아서 받기로 하고 먼저 통합 갈래에 넣은 스텝 — 아직 아무도 검수하지 않음";   // 2.259.0
   return info.reviewer === "merged" ? "엔진 통과 판정 없이 이미 합쳐진 스텝(재개 또는 순찰 때 기록) — 검수·CI 통과를 확인하지 못함" : "Claude 사용량 한도 동안 Codex가 구현하고 Codex가 검수";
 }
 
@@ -2628,7 +2634,7 @@ export function recheckPrompt(plan, stepIds, baseRef, { finalReview = null, reas
   return [
     finalReview
       ? "너는 이 저장소의 독립 검수자다. 아래 스텝들로 만든 최종 PR(run 전체)에 검수 지적이 있어, run 브랜치에서 고쳤다."
-      : "너는 이 저장소의 독립 검수자다. 아래 스텝들은 '임시 통과'한 것이다 — 스텝마다 적힌 이유(Claude 사용량 한도 동안 Codex가 구현·검수함, 또는 2.185.0 재개 때 이미 합쳐져 있어 검수·CI 판정을 확인하지 못함)를 보고 그 빈 곳을 채우듯 검수한다.",
+      : "너는 이 저장소의 독립 검수자다. 아래 스텝들은 '임시 통과'한 것이다 — 스텝마다 적힌 이유(Claude 사용량 한도 동안 Codex가 구현·검수함, 재개 때 이미 합쳐져 있어 검수·CI 판정을 확인하지 못함(2.185.0), 또는 뒤 스텝과 모아 검수하려고 먼저 합침(2.259.0))를 보고 그 빈 곳을 채우듯 검수한다.",
     "main에 반영하기 전에, 만든 AI와 다른 AI로서 다시 검수한다. 코드는 수정하지 않는다. 판정 파일(과 필요하면 `.orch/` 안의 확인용 파일)만 쓴다.",
     ...(finalReview ? [`## 고친 최종 PR 지적 (먼저 확인)\n${fixed.join("\n") || "- (지적 목록을 읽지 못함: 최종 PR 검수 댓글을 확인)"}\n- 지적마다 지금 코드에서 고쳐졌는지 확인해 summary에 '지적 N개 중 고쳐짐 a·안 고쳐짐 b'로 적고, 안 고쳐진 것은 findings에 다시 적는다. 그다음 새 문제를 찾는다.`] : []),
     `## 전체 목표\n${plan.goal}`,
