@@ -296,6 +296,9 @@ export function missedGo({ issue, owner, goActor, nowMs = Date.now() }) {
   return minutesSince(issue.updated_at, nowMs) >= TIMERS.missedGoMin;
 }
 
+/** 취소된 열린 계획을 다시 시작하려는 표시가 있나 — orch:starting은 시작하다 끊긴 것이라 G13이 먼저 본다(2.256.0). */
+export const restarting = (issue) => labelNames(issue).some((l) => ["orch:go", "orch:wait", "orch:starting"].includes(l));
+
 /** G12가 orch:run이 있어야 한다고 보는 상태. */
 const RUNNING = ["implementing", "fixing", "reviewing", ...FINAL];
 /**
@@ -308,11 +311,11 @@ export function labelRepair(issue, owner, nowMs = Date.now()) {
   const st = planState(issue.body, issue.number), names = labelNames(issue), has = (l) => names.includes(l);
   if (!st) return null;
   if (!issue.updated_at || !(minutesSince(issue.updated_at, nowMs) >= TIMERS.labelRepairMin)) return null;   // 읽을 수 없는 시각(NaN)이면 손대지 않는다
-  const open = issue.state === "open", restarting = has("orch:go") || has("orch:wait");
+  const open = issue.state === "open";
   if (!open && !((has("orch:run") && ENDED.includes(st.status)) || (has("orch:cancel") && st.status === "cancelled"))) return null;   // 닫힌 계획은 끝내다 라벨만 남은 것만
   // 열린 글에 go·wait가 있으면 취소한 계획을 다시 시작하려는 것일 수 있어 손대지 않는다
-  if (st.status === "cancelled" && (!open || !restarting) && ["orch:run", "orch:blocked", "orch:cancel"].some(has)) return { act: "cancel", why: "취소가 덜 끝남" };   // 라벨만 떼면 도는 AI·열린 PR이 남을 수 있어 취소의 남은 일을 처음부터(finishCancel)
-  if (restarting || has("orch:cancel")) return null;
+  if (st.status === "cancelled" && (!open || !restarting(issue)) && ["orch:run", "orch:blocked", "orch:cancel"].some(has)) return { act: "cancel", why: "취소가 덜 끝남" };   // 라벨만 떼면 도는 AI·열린 PR이 남을 수 있어 취소의 남은 일을 처음부터(finishCancel)
+  if (has("orch:go") || has("orch:wait") || has("orch:cancel")) return null;
   if (st.status === "done") return has("orch:run") ? { act: "finish", why: "완료했는데 마무리가 안 됨" } : null;   // 다시 연 계획은 orch:run이 없다
   // 하루 넘게 그대로면 사람이 일부러 떼어 둔 것으로 본다. orch:run이 남은 멈춤은 예외 — 사람이 떼었다면 둘 다 없다
   if (!(minutesSince(st.updatedAt, nowMs) <= TIMERS.labelRepairMaxMin) && !(st.status === "blocked" && has("orch:run"))) return null;

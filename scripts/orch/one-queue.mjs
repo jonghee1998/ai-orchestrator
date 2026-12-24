@@ -15,6 +15,9 @@ export function labeledAt(events, name, who, live = false) {
   return Date.parse(all.slice(from).findLast((x) => isOf(x, "labeled", name) && x.actor?.login === who)?.created_at);
 }
 
+/** 지금 붙어 있는 라벨을 붙인 기록이 목록에 있나(누가 붙였든) — 마지막으로 뗀 뒤의 것만. */
+const shown = (events, name) => (events ?? []).findLastIndex((x) => isOf(x, "labeled", name)) > (events ?? []).findLastIndex((x) => isOf(x, "unlabeled", name));
+
 /** 닫힌 Issue에 닫은 뒤(같은 초는 아님) 이 라벨을 붙였나. 닫은 때나 붙인 기록을 모르면 아니다. */
 export const labeledAfterClose = (issue, events, name) => Date.parse((events ?? []).findLast((x) => x?.event === "labeled" && x.label?.name === name)?.created_at) > Date.parse(issue?.closed_at ?? "");
 
@@ -33,8 +36,8 @@ export function hasSignal(issue, owner) {
  */
 export function labelAct(issue, events, owner, st = null) {
   const l = labelNames(issue), go = l.includes("orch:go") && Number.isFinite(labeledAt(events, "orch:go", owner, true));
+  if (["orch:go", "orch:cancel"].some((name) => l.includes(name) && !shown(events, name))) return null;
   if (l.includes("orch:cancel")) {
-    if (!(events ?? []).some((x) => isOf(x, "labeled", "orch:cancel"))) return null;
     const stop = labeledAt(events, "orch:cancel", owner, true), lastGo = labeledAt(events, "orch:go", owner);
     const live = !!st && !ENDED.includes(st.status);
     if (stop >= lastGo || (Number.isFinite(stop) && !Number.isFinite(lastGo))) return "cancel";
