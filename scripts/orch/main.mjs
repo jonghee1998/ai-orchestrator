@@ -21,7 +21,7 @@ import { noteClaudeAuth } from "./claude-auth.mjs";
 import { codexOpen } from "./codex-memo.mjs";
 import { readInstalledTools, readImpactMap, toolGuide, hasPlaywright, screenStep } from "./tool-guide.mjs";
 import * as R from "./reconcile.mjs";
-import * as Q from "./one-queue.mjs";   // 2.258.0 한 줄
+import * as Q from "./one-queue.mjs";   // 2.260.0 한 줄
 import { checkOwnToken } from "./token-check.mjs";
 import { checkSetup, ENGINE_LABELS, HUB } from "./setup-check.mjs";
 import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
@@ -928,8 +928,8 @@ async function startRun(run, sender) {
   await ensureLabels();
   // 2.226.0: orch:go를 떼고 상태를 저장하기 전에 끊기면 계획이 라벨도 상태도 없이 남아 아무도 잇지 않았다 → '시작 중' 표시를 먼저 붙인다(순찰 G13이 이어 줌).
   if (C.hasLabel(run.issue, C.LABELS.starting)) await setLabels(run.n, [], [C.LABELS.starting]);   // 앞 시작이 남긴 것 — 붙은 시각을 새로
-  await setLabels(run.n, [C.LABELS.starting], [C.LABELS.wait, C.LABELS.go]);   // orch:go를 맨 끝에: 그 전에 끊기면 남은 시작 라벨을 보고 다시 한다
-  if (run.state?.status === "cancelled" && C.hasLabel(run.issue, C.LABELS.cancel)) await setLabels(run.n, [], [C.LABELS.cancel]).catch((e) => log(`#${run.n}: ${C.LABELS.cancel} left behind (${e.message})`));   // 덜 뗀 취소 — 남으면 다시 붙여도 이벤트가 안 와 취소할 수 없다
+  // 덜 뗀 취소도 뗀다(남으면 다시 붙여도 이벤트가 안 와 취소할 수 없다). orch:go는 맨 끝에: 그 전에 끊기면 남은 시작 라벨을 보고 다시 한다. 한 줄은 덜 뗀 취소를 settleSignals가 이미 뗐고, 여기 보이는 것은 방금 붙인 새 신호다
+  await setLabels(run.n, [C.LABELS.starting], [C.LABELS.wait, ...(run.state?.status === "cancelled" && !Q.oneQueue(env) ? [C.LABELS.cancel] : []), C.LABELS.go]);
   // 2.97.0: 닫힌 계획은 시작하지 않는다. 2026-12-06 ai-teaching #190은 최종 PR로 끝나 닫힌 직후 orch:go가 다시 붙어 한 번 더 돌았고,
   // 할 일이 이미 main에 있어 '변경 사항 없이 끝남'으로 멈춘 표시가 본문에 남았다. 다시 돌리려면 Issue를 먼저 다시 연다.
   if (run.issue.state !== "open") {
@@ -1199,7 +1199,7 @@ async function freshStart(run) {
 }
 
 /**
- * keepGo(2.258.0 한 줄): 취소한 뒤 새로 시작할 계획이면 orch:go를 떼지 않는다 — 그 라벨이 '다시 시작할 것'이라는 유일한 기록이라, 여기서 죽어도 다음 실행이 이어서 시작한다(start가 뗌).
+ * keepGo(2.260.0 한 줄): 취소한 뒤 새로 시작할 계획이면 orch:go를 떼지 않는다 — 그 라벨이 '다시 시작할 것'이라는 유일한 기록이라, 여기서 죽어도 다음 실행이 이어서 시작한다(start가 뗌).
  * 한 줄에서는 '취소됨'으로 저장한 뒤 죽어 남은 일(도는 AI 멈추기·PR 닫기·라벨 떼기)도 다시 불려 마저 한다.
  */
 async function cancel(run, sender, why, byLabel = false, keepGo = false) {
@@ -1227,7 +1227,10 @@ async function cancel(run, sender, why, byLabel = false, keepGo = false) {
   if (!waiting && !unstarted && (!st || R.ENDED.includes(st.status))) return Q.oneQueue(env) && byLabel ? setLabels(run.n, [], [C.LABELS.cancel]) : undefined;   // 취소할 것이 없다 — 한 줄에서는 라벨을 남기면 깰 때마다 다시 본다
   // 2.238.0: 기다림·시작 라벨은 취소 상태를 저장하기 전에 뗀다 — 'cancelled + orch:wait'가 잠깐이라도 보이면 그 사이 순찰이 '취소 뒤 다시 orch:go'로 읽고 시작한다.
   // 뗀 뒤 다시 읽는다: 떼기 전에 순찰이 이미 시작했으면 진행 중인 run으로 취소한다.
-  await setLabels(run.n, [], noGo([C.LABELS.wait, C.LABELS.go, C.LABELS.starting]));
+  // 2.256.0: Issue를 닫아 취소하는 기다리던 계획에는 남을 라벨이 없다 → orch:cancel을 표시로 붙여 두고 finishCancel이 맨 끝에 뗀다. 그 사이 끊기면 순찰(G12)이 마저 한다
+  // 한 줄은 겹치는 순찰이 없어, 닫힌 계획의 orch:wait를 그 표시로 두고 맨 끝에 뗀다(settleClosed가 이어 감)
+  const one = Q.oneQueue(env), shut = one && run.issue.state !== "open";
+  await setLabels(run.n, one || byLabel || !waiting ? [] : [C.LABELS.cancel], noGo([...(shut ? [] : [C.LABELS.wait]), C.LABELS.go, C.LABELS.starting]));
   const seen = st?.updatedAt;
   run = (await loadRun(run.n)) ?? run;
   st = run.state;
@@ -2768,7 +2771,7 @@ async function watchRuns() {
 }
 
 /**
- * 2.258.0 한 줄: 엔진 라벨이 남은 닫힌 계획 하나 — 합치는 중에 닫았으면 끝까지 이어 가고(그렇게 정한 닫힘을 landing에 적어, 뒤에 고치기·재검수로 바뀌어도 뒤집지 않는다),
+ * 2.260.0 한 줄: 엔진 라벨이 남은 닫힌 계획 하나 — 합치는 중에 닫았으면 끝까지 이어 가고(그렇게 정한 닫힘을 landing에 적어, 뒤에 고치기·재검수로 바뀌어도 뒤집지 않는다),
  * 돌던 것과 취소가 덜 끝난 것은 취소를 끝까지 하고, 시작 라벨에는 이유를 적고, 그 밖에 남은 라벨은 뗀다.
  */
 async function settleClosed(n, names) {
@@ -2784,7 +2787,8 @@ async function settleClosed(n, names) {
   }
   if (live && !quit && run.issue.closed_by?.login !== OWNER) return watchOne(n);   // 소유자가 닫은 것이 아니면 취소가 아니다 — 끝까지 이어 간다
   if (live) return cancel(run, OWNER, quit ? "orch:cancel 라벨" : "Issue가 닫힘", quit);   // 취소하고 닫은 계획을 합치지 않는다
-  if (st?.status === "cancelled" && (has(C.LABELS.run) || has(C.LABELS.cancel))) return cancel(run, OWNER, "Issue가 닫힘");   // 취소하던 실행이 끝을 못 냄
+  if (st?.status === "cancelled" && [C.LABELS.run, C.LABELS.cancel, C.LABELS.wait].some(has)) return finishCancel(run, [...C.cancelDropLabels(), C.LABELS.done].filter(has));   // 취소하던 실행이 끝을 못 냄
+  if (C.isWaitingRun(run.issue) && run.issue.closed_by?.login === OWNER) return cancel(run, OWNER, "Issue가 닫힘");   // 차례를 기다리던 계획을 닫음
   if (has(C.LABELS.go)) await start(run, OWNER);
   await setLabels(n, [], names.filter((l) => has(l) && !(l === C.LABELS.run && st?.status === "done")));   // 완료 계획의 orch:run은 G12가 마무리한다
 }
@@ -2794,7 +2798,7 @@ const landing = (run) => !!run.issue.closed_at && run.state?.landing === run.iss
 const closedLanding = (run) => Q.oneQueue(env) && run.issue.state !== "open" && !!liveState(run.state) && run.state.status !== "blocked" && (R.MERGING.includes(run.state.status) || landing(run));
 
 /**
- * 2.258.0 한 줄: 시작·취소 라벨과 '도는 채 닫힌' 계획을 지금 모습에서 읽어 처리한다(전에는 라벨·닫힘 이벤트가 실어 온 것). 판단은 one-queue.mjs.
+ * 2.260.0 한 줄: 시작·취소 라벨과 '도는 채 닫힌' 계획을 지금 모습에서 읽어 처리한다(전에는 라벨·닫힘 이벤트가 실어 온 것). 판단은 one-queue.mjs.
  */
 async function settleSignals(patrol) {
   const errors = [];
@@ -2824,7 +2828,7 @@ async function settleSignals(patrol) {
   return errors;
 }
 
-/** 2.258.0 한 줄: 무엇이 깨웠든 하는 일은 같다 — 신호를 처리하고 도는 계획을 모두 본다. 순찰이 깨웠으면 저장소 규칙까지. */
+/** 2.260.0 한 줄: 무엇이 깨웠든 하는 일은 같다 — 신호를 처리하고 도는 계획을 모두 본다. 순찰이 깨웠으면 저장소 규칙까지. */
 let BY_PATROL = true;
 async function conduct(byPatrol) {
   BY_PATROL = byPatrol;
@@ -2925,10 +2929,10 @@ async function startMissedGo(list) {
   for (const issue of list) {
     const events = await gh().all(`/issues/${issue.number}/events`).catch(() => []);
     const goActor = [...(events ?? [])].reverse().find((e) => e?.event === "labeled" && e.label?.name === C.LABELS.go)?.actor?.login ?? null;
-    if (!R.missedGo({ issue, owner: OWNER, goActor })) continue;
+    if (!R.missedGo({ issue, owner: OWNER, goActor, events })) continue;
     log(`patrol G10: #${issue.number} orch:go left unhandled — starting`);
     const run = await loadRun(issue.number);
-    if (!run || !R.missedGo({ issue: run.issue, owner: OWNER, goActor })) continue;   // 2.238.0: 목록은 순찰 맨 앞에서 읽은 것 — 그새 취소됐거나 처리됐으면 놔둠
+    if (!run || C.hasLabel(run.issue, C.LABELS.cancel) !== C.hasLabel(issue, C.LABELS.cancel) || !R.missedGo({ issue: run.issue, owner: OWNER, goActor, events })) continue;   // 2.238.0: 목록은 순찰 맨 앞에서 읽은 것 — 그새 취소됐거나 처리됐으면 놔둠
     await tell(issue.number, `▶️ 붙인 \`orch:go\`를 처리하지 못한 채 ${R.TIMERS.missedGoMin}분이 지나(시작 실행 실패) 순찰이 대신 시작합니다.`);
     await start(run, OWNER);
   }
@@ -2944,7 +2948,7 @@ async function settleCutStarts(list) {
       const act = R.cutStart({ issue: run.issue, state: run.state, events, comments, owner: OWNER, one: Q.oneQueue(env) });
       if (!act) continue;
       log(`patrol G13: #${n} ${C.LABELS.starting} left -> ${act}`);
-      if (act !== "clear" && (await calledOff(n))) continue;
+      if (act !== "clear" && !C.hasLabel(run.issue, C.LABELS.cancel) && (await calledOff(n))) continue;   // 읽은 뒤 취소를 붙임(처음부터 있던 것은 cutStart가 봤다)
       if (act === "again") {
         await setLabels(n, [C.LABELS.go, ...(run.state?.status === "blocked" ? [C.LABELS.blocked] : [])], []);
         await tell(n, `${R.CUT_START_MARK}\n▶️ 시작하다 끊긴 계획이라 순찰이 다시 시작합니다.`);   // 붙인 뒤에 적는다 — 못 붙인 것은 세지 않게
@@ -3092,7 +3096,7 @@ async function watchRun(start, reload) {
   }
 }
 
-/** 2.258.0 한 줄: 이 PR에 부른 검수 실행이 끝났는지 실행 목록에서 읽는다(전에는 끝난 실행의 이벤트가 알려 줌). 스위치가 꺼져 있으면 빈 값. */
+/** 2.260.0 한 줄: 이 PR에 부른 검수 실행이 끝났는지 실행 목록에서 읽는다(전에는 끝난 실행의 이벤트가 알려 줌). 스위치가 꺼져 있으면 빈 값. */
 async function endedReview(run, pr) {
   const st = run.state;
   if (!Q.oneQueue(env) || !st?.reviewRequestedAt || !(st.claudeReviewFor || st.codexReviewFor)) return {};
@@ -3100,7 +3104,7 @@ async function endedReview(run, pr) {
   return Q.reviewFacts(await ro().all(`/actions/workflows/claude-review.yml/runs?created=${encodeURIComponent(`>=${from}`)}`), st, run.n, pr, env.INPUT_REVIEW_RUN);
 }
 
-/** 2.258.0 한 줄: 맡긴 구현·수정 실행이 결과를 못 올리고 끝났으면(취소·실패) 올라온 커밋을 회수하거나 멈춘다 — onEvent의 claude-work 처리와 같은 일. */
+/** 2.260.0 한 줄: 맡긴 구현·수정 실행이 결과를 못 올리고 끝났으면(취소·실패) 올라온 커밋을 회수하거나 멈춘다 — onEvent의 claude-work 처리와 같은 일. */
 async function settleFailedWork(run, reload) {
   const st = run.state;
   if (!Q.oneQueue(env) || !R.WORK.includes(st?.status) || st.held || !st.requestedAt) return false;
@@ -3114,7 +3118,7 @@ async function settleFailedWork(run, reload) {
 const workEndedText = (conclusion) => `Claude 작업 워크플로가 ${conclusion} 상태로 끝났습니다.`;
 
 /** 순찰 보충 로그 — 주간 회고가 patrol_catch로 센다(이벤트가 놓쳐 순찰까지 기다린 횟수, 2.22.0). */
-const patrolCaught = async (n, rule) => !BY_PATROL ? log(`#${n} ${rule}`) :   // 2.258.0 한 줄: 이벤트가 깨운 다시 보기는 보통 길 — 순찰이 깨웠을 때만 정말 놓친 일
+const patrolCaught = async (n, rule) => !BY_PATROL ? log(`#${n} ${rule}`) :   // 2.260.0 한 줄: 이벤트가 깨운 다시 보기는 보통 길 — 순찰이 깨웠을 때만 정말 놓친 일
   comment(n, `🩺 순찰 보충 (${rule}): 이벤트가 놓친 일을 순찰이 이어 갔습니다.`).catch((e) => log(`patrol log failed: ${e.message}`));
 
 /** 순찰 행동 실행 — 모두 예전부터 있던 처리 함수. true면 처리됨(뒤 행동은 하지 않음). */
@@ -3174,7 +3178,7 @@ async function onEvent() {
   const ev = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
   log(`event ${name}/${ev.action ?? "-"}`);
   const patrol = PATROL_EVENTS.includes(name) && !(name === "workflow_dispatch" && /^\d+$/.test(env.INPUT_PR ?? ""));
-  if (Q.oneQueue(env)) return conduct(patrol);   // 2.258.0 한 줄: 아래 이벤트별 갈래를 쓰지 않는다
+  if (Q.oneQueue(env)) return conduct(patrol);   // 2.260.0 한 줄: 아래 이벤트별 갈래를 쓰지 않는다
 
   if (name === "issues") {
     if (ev.action === "labeled" && ev.label?.name === ASK_LABEL) return takeAsk(ev.issue.number);

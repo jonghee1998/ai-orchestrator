@@ -243,7 +243,7 @@ const CASES = {
          const src = fs.readFileSync(path.join(HUB, "scripts/orch/main.mjs"), "utf8");
          assert.match(src, /goLeft: goLeft\.length/, "순찰이 orch:go 계획 수를 넘김");
          assert.match(src, /a\.act === "missedGo"\) await startMissedGo\(goLeft\)/, "G10 연결");
-         assert.match(src, /R\.missedGo\(\{ issue, owner: OWNER, goActor \}\)[\s\S]{0,400}await start\(run, OWNER\)/, "판정 뒤 start()로 시작(소유자 기준 그대로)");
+         assert.match(src, /R\.missedGo\(\{ issue, owner: OWNER, goActor, events \}\)[\s\S]{0,600}await start\(run, OWNER\)/, "판정 뒤 start()로 시작(소유자 기준 그대로)");
        },
        () => {
          assert.ok(!rules(reconcileRepo({ goLeft: 0, auto: true, hasToken: true })).includes("G10:missedGo"), "orch:go 계획이 없으면 안 봄");
@@ -296,7 +296,7 @@ function cut(over = {}, { labels = [], at = 11, idle = 11, user = "o", actor = "
   return { owner: "o", nowMs: NOW, comments: [], events: [{ event: "labeled", label: { name: "orch:starting" }, actor: { login: actor }, created_at: ago(at) }],
     issue: { number: 1, title: "[plan] x", state: "open", user: { login: user }, labels: ["orch:starting", ...labels], updated_at: ago(idle) }, ...over };
 }
-test("2.258.0 한 줄 [순서] 취소하고 바로 새로 시작하다 끊긴 계획: 저장 시각이 시작 표시보다 늦게 보여도(러너 시계·초 단위 라벨 시각) 라벨을 붙인 차례로 다시 시작한다. 시작 뒤에 취소를 붙였으면 표시만 뗀다", () => {
+test("2.260.0 한 줄 [순서] 취소하고 바로 새로 시작하다 끊긴 계획: 저장 시각이 시작 표시보다 늦게 보여도(러너 시계·초 단위 라벨 시각) 라벨을 붙인 차례로 다시 시작한다. 시작 뒤에 취소를 붙였으면 표시만 뗀다", () => {
   const t = (s) => new Date(Date.UTC(2026, 11, 25, 0, 0, 0) + s * 1000).toISOString(), ev = (name, s) => ({ event: "labeled", label: { name }, actor: { login: "o" }, created_at: t(s) });
   const run = (events, one, updatedAt = t(10.9)) => cutStart({ issue: { state: "open", user: { login: "o" }, updated_at: t(11), labels: [{ name: "orch:starting" }] }, state: { status: "cancelled", updatedAt }, events, comments: [], owner: "o", nowMs: Date.parse(t(3600)), one });
   const again = [ev("orch:cancel", 5), ev("orch:go", 6), ev("orch:starting", 10)], stop = [ev("orch:go", 5), ev("orch:starting", 6), ev("orch:cancel", 7)];
@@ -386,7 +386,7 @@ test("순찰은 한 줄로 선다: 정기·푸시·수동 순찰은 같은 동�
   const y = fs.readFileSync(path.join(HUB, ".github/workflows/engine-orchestrator.yml"), "utf8");
   const g = /\n      group: (.*)/.exec(y)?.[1] ?? "";
   assert.match(g, /\|\| 'patrol'\) \}\}$/, "순찰은 'patrol' 그룹");
-  // 2.258.0 한 줄: 줄 이름·시간 상한·엔진에 주는 값이 같은 스위치를 본다(다르면 한 줄이 아닌데 전부 보거나, 한 줄인데 자기 계획만 본다)
+  // 2.260.0 한 줄: 줄 이름·시간 상한·엔진에 주는 값이 같은 스위치를 본다(다르면 한 줄이 아닌데 전부 보거나, 한 줄인데 자기 계획만 본다)
   const on = "(vars.ORCH_ONE_QUEUE || inputs.one_queue)", adv = y.slice(y.indexOf("  advance:"), y.indexOf("  screens-publish:"));
   assert.ok(g.startsWith(`\${{ ${on} == 'on' && 'orch-one' || format('orch-{0}', `), g); assert.ok(adv.includes(`timeout-minutes: \${{ ${on} == 'on' && 20 || 10 }}`)); assert.match(adv, /ORCH_ONE_QUEUE: \$\{\{ vars\.ORCH_ONE_QUEUE \|\| inputs\.one_queue \}\}/);
   assert.match(y, /^      one_queue: \{ required: false, type: string, default: '' \}/m); assert.match(adv, /cancel-in-progress: false/, "도는 판단은 끊지 않는다");
