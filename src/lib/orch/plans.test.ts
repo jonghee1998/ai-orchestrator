@@ -112,6 +112,7 @@ test("plans: validation, normalization and hash match the engine (core.mjs parse
     { goal: "g", model: "Opus", steps: [step(1)] }, { goal: "g", model: null, steps: [step(1)] }, { goal: "g", model: "-x", steps: [step(1)] }, { goal: "g", model: "a".repeat(65), steps: [step(1)] },
     { goal: "g", steps: [step(1, { model: "bad model" })] }, { goal: "g", steps: [step(1, { model: null })] },
     { goal: "g", auto_merge: "true", steps: [step(1)] }, { goal: "g", auto_merge: null, steps: [step(1)] },
+    { goal: "g", join: "false", steps: [step(1)] }, { goal: "g", join: 0, steps: [step(1)] },   // 2.249.0
     { goal: "g", try: 1, steps: [step(1)] }, { goal: "g", try: "x".repeat(2001), steps: [step(1)] },
     // 2.191.1: paths · needs · kind
     ...[null, "src/", [], Array.from({ length: 21 }, (_, i) => `p${i}/`), ["a".repeat(201)], [" "], ["/etc"], ["../x"], ["a/../b"]].map((paths) => ({ goal: "g", steps: [step(1, { paths })] })),
