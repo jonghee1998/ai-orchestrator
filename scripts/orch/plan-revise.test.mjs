@@ -113,7 +113,7 @@ test("2.88.0 목표 고치기: 마지막 라운드가 아니면 받고(다음 �
   assert.match(revisePrompt({ plan: PLAN, review: { round: 1, findings: [] }, final: false }), /목표 바꿈: 전 → 후, 이유/);
   assert.match(revisePrompt({ plan: PLAN, review: { round: 3, findings: [] }, final: true }), /목표\(goal\) 문장은 한 글자도 바꾸지 않는다/);
   const src = fs.readFileSync(new URL("./plan-revise.mjs", import.meta.url), "utf8");
-  assert.match(src, /checkRevised\(read\("\.orch\/PLAN_REVISED\.json"\), d\.plan, \{ final: d\.final, whole: env\.REVISE_MODE === WHOLE \}\)/, "publish가 마지막 라운드인지 넘김");
+  assert.match(src, /checkRevised\(read\("\.orch\/PLAN_REVISED\.json"\), d\.plan, \{ final: d\.final \|\| inline, whole: env\.REVISE_MODE === WHOLE \}\)/, "publish가 마지막 라운드인지 넘김");
 });
 
 // 2.95.2 — 이미 된 일을 '확인만 하고 닫기' 계획으로 바꾸지 않고 닫는다(12-12 허브 #616: 코드 없는 스텝이 엔진에서 멈춰 사람을 부름).

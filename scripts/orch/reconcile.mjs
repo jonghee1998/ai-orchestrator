@@ -422,6 +422,11 @@ export function planRunMissed(runs, n, act, { only = "plan-review|plan-revise", 
   if (PLAN_RUN_WORKFLOW[act] === workflow) return { missed: true, workflow, why: "건너뜀(주간 잠금·일시정지·모델 없음 등)" };
   return { missed: false, workflow };
 }
+/**
+ * 2.252.0: 마지막 감사를 단 바로 그 plan-review 실행이 실패로 끝났나 — 감사한 AI가 이어서 고친 계획은 넣었는데 댓글을 못 단 경우다(engine-plan-review.yml '이어서 고치기 끊김').
+ * 그 뒤에 돈 실행의 실패는 감사와 상관없어 세지 않는다.
+ */
+export const auditFixCut = (runs, n, reviewAt) => { const at = Date.parse(reviewAt); return (runs ?? []).some((r) => r?.display_title === `plan-review #${Number(n)}` && r.status === "completed" && PLAN_RUN_FAILED.includes(r.conclusion) && Date.parse(r.created_at) <= at && Date.parse(r.updated_at) >= at); };
 /** 실행을 찾을 시작 시각(ISO) — 준 시각보다 planRunLookbackMin 앞. 시각을 모르면 null(목록 전체). R7도 씀. */
 export function planRunsSince(at) {
   const t = Date.parse(at) - TIMERS.planRunLookbackMin * 60000;
@@ -474,7 +479,7 @@ export function stalePlan({ auto, issue, owner, autoMark, reviews = [], retries 
     if (gated || !(idle >= TIMERS.planRunFailMin) || retries >= PLAN_RETRY_MAX) return null;
     const a = reviseStart ? START_ONLY : planAct({ reviews, hash, next, roundsLeft });
     // 사람 계획은 닫지 않으므로, 다시 불러도 안 되는 것은 사람에게 한 번 알린다(예: 마지막 라운드에 계획은 고쳤는데 댓글부터 못 단 수정)
-    const stuck = a.act === "close" && !own && planRunMissed(runs, issue.number, "go", { only: "plan-revise", reviewAt }).missed;
+    const stuck = a.act === "close" && !own && (planRunMissed(runs, issue.number, "go", { only: "plan-revise", reviewAt }).missed || auditFixCut(runs, issue.number, reviewAt));
     if (a.act === "close" && !stuck) return null;
     if (stuck) return quickCapNoted ? null : { act: "quickCap", reason: `계획을 고친 실행이 실패했고 ${a.reason} — ${hash ? "이대로 시작하려면 `orch:go`를 붙여 주세요" : "계획 형식을 고쳐 주세요. 고친 뒤 감사가 다시 시작되지 않으면(감사 차례를 다 쓴 계획) `orch:go`를 붙여 주세요"}` };
     const m = reviseStart ? { missed: true, workflow: "plan-revise", why: "시작 라벨을 못 붙이고 끝남" } : planRunMissed(runs, issue.number, a.act, { reviewAt });

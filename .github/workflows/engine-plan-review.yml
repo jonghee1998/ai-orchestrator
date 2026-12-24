@@ -86,7 +86,7 @@ jobs:
       group: plan-review-${{ inputs.issue || github.event.issue.number }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45   # 2.252.0: 감사한 AI가 이어서 고치기까지
     permissions:
       contents: read
       issues: write
@@ -136,6 +136,7 @@ jobs:
           ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
           ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
+          ORCH_AUDIT_FIX: ${{ (env.ORCH_GATE_AUDIT_FIX || vars.ORCH_AUDIT_FIX) }}   # 2.252.0: 감사한 AI가 이어서 고침(기본 켬, off면 따로 고침)
       - name: Look at the branch of the plan that is finishing (2.221.0, prewrite.mjs)
         id: base
         if: steps.prep.outputs.base_ref != ''
@@ -256,7 +257,7 @@ jobs:
           allowed_bots: "*"
           prompt: ${{ steps.prep.outputs.prompt }}
           claude_args: >-
-            --max-turns 40
+            --max-turns 60
             ${{ steps.model.outputs.args }}
             ${{ vars.ORCH_CMD_LOCK != 'off' && '--permission-mode dontAsk' || '' }}
             --tools "Read,Write,Glob,Grep,Bash,Agent"
@@ -289,6 +290,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
+          ORCH_AUDIT_FIX: ${{ (env.ORCH_GATE_AUDIT_FIX || vars.ORCH_AUDIT_FIX) }}   # 2.252.0: 감사한 AI가 이어서 고침(기본 켬, off면 따로 고침)
           ISSUE: ${{ inputs.issue || github.event.issue.number }}
           ROUND: ${{ steps.prep.outputs.round }}
           HASH: ${{ steps.prep.outputs.hash }}
@@ -305,10 +307,25 @@ jobs:
           READ_TOKEN: ${{ github.token }}   # 2.240.0: 주간 잠금 읽기는 저장소 몫으로
           ISSUE: ${{ inputs.issue || github.event.issue.number }}
         run: node "$RUNNER_TEMP/orch/plan-review.mjs" start
+      - name: Write back the auditor's own fix (2.252.0)
+        id: fix
+        if: always() && steps.post.outputs.next == 'fix'
+        continue-on-error: true   # 못 넣으면 아래 단계가 예전처럼 따로 고치게 부른다
+        run: node "$RUNNER_TEMP/orch/plan-revise.mjs" publish
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+          GITHUB_TOKEN: ${{ github.token }}
+          REVISE_MODE: inline
+          ISSUE: ${{ inputs.issue || github.event.issue.number }}
+          ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
       - name: Auto revise (Claude applies the findings)
-        if: always() && steps.post.outputs.next == 'revise'
+        if: always() && (steps.post.outputs.next == 'revise' || (steps.post.outputs.next == 'fix' && steps.fix.outcome != 'success' && steps.fix.outputs.applied != 'true'))
         env:
           GH_TOKEN: ${{ github.token }}
           ISSUE: ${{ inputs.issue || github.event.issue.number }}
           FINAL: ${{ steps.post.outputs.final }}
         run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/plan-revise.yml/dispatches" -f ref=main -f "inputs[issue]=$ISSUE" -f "inputs[final]=$FINAL"
+      # 고친 계획은 들어갔는데 댓글·시작을 못 하고 끝남: 다시 고치면 두 번이라 부르지 않고, 실행을 실패로 남겨 순찰 G7이 알리거나 이어 간다(reconcile.auditFixCut·startPending).
+      - name: Mark the run failed when the fix was cut short (2.252.0)
+        if: always() && steps.fix.outcome == 'failure' && steps.fix.outputs.applied == 'true'
+        run: echo "::error::고친 계획은 넣었지만 댓글이나 시작 라벨을 못 달았습니다."; exit 1

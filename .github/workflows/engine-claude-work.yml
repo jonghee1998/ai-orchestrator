@@ -95,6 +95,7 @@ jobs:
           STEP: ${{ inputs.step }}
           IMPL: ${{ inputs.impl }}
           ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
+          ORCH_LOW_EFFORT: ${{ (env.ORCH_GATE_LOW_EFFORT || vars.ORCH_LOW_EFFORT) }}   # 2.252.0: on이면 가벼운 모델, all이면 무거운 모델도 처음 만들 때 생각을 줄임(기본 끔)
           ORCH_RUN_CATCHUP: ${{ vars.ORCH_RUN_CATCHUP }}   # 2.82.0: off면 스텝 시작 전 main 따라잡기를 끔
           ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
           ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
@@ -252,6 +253,7 @@ jobs:
             --max-turns 150
             --settings ${{ runner.temp }}/orch-tool-time-settings.json
             ${{ steps.prep.outputs.model_args }}
+            ${{ steps.prep.outputs.effort_args }}
             --tools "Read,Write,Edit,Glob,Grep,Bash,Skill,Agent"
             --allowedTools "Edit,Write,Read,Glob,Grep,LS,Skill,Task,Agent,Bash(npm:*),Bash(npx:*),Bash(node:*),Bash(python3:*),Bash(python:*),Bash(ls:*),Bash(cat:*),Bash(mkdir:*),Bash(echo:*),Bash(printf:*),Bash(head:*),Bash(tail:*),Bash(grep:*),Bash(wc:*),Bash(cd:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git rm:*),Bash(git commit:*)"
             --permission-mode acceptEdits
