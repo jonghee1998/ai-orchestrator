@@ -1170,7 +1170,7 @@ async function freshStart(run) {
   await dispatchWork(run, "implement");
 }
 
-async function cancel(run, sender, why, byLabel = false) {
+async function cancel(run, sender, why, byLabel = false, missed = false) {   // missed: 순찰이 실패한 취소를 대신 처리(시작 라벨은 그 실행이 이미 뗐을 수 있음)
   if (sender && sender !== OWNER) return;
   let st = run.state;
   // 선행 계획을 기다리던(orch:wait, 진행 중인 run 상태 없음) 계획도 취소되게 한다(2.14.1 — 전에는 아무 일도 안 일어남).
@@ -1180,13 +1180,16 @@ async function cancel(run, sender, why, byLabel = false) {
   // 2.238.0: 아직 시작하지 않은 계획(감사 중·승인 대기)에 붙인 취소도 — 전에는 말없이 버려져, 자동 모드면 감사가 끝난 뒤 그대로 시작했다. 닫힌 계획은 그대로(다시 열면 처음부터).
   // 시작하는 중(orch:starting — 끊긴 것도, 끝난 계획을 다시 시작하는 것도)이거나 아직 처리 못 한 orch:go가 있으면 그 시작을 취소한다: 상태가 cancelled가 되면 notCancelled가 시작을 멈추고, 끊긴 시작은 순찰이 잇지 않는다.
   // 닫힌 계획과 닫힘 이벤트(그새 다시 열렸어도)는 이 길로 오지 않는다(다시 열면 처음부터).
-  const unstarted = byLabel && !liveState(st) && !waiting && run.issue.state === "open" && C.isPlanIssue(run.issue) && (!st || [C.LABELS.starting, C.LABELS.go].some((l) => C.hasLabel(run.issue, l)));
+  const unstarted = byLabel && !liveState(st) && !waiting && run.issue.state === "open" && C.isPlanIssue(run.issue) && (!st || missed || [C.LABELS.starting, C.LABELS.go].some((l) => C.hasLabel(run.issue, l)));
   if (unstarted && !run.plan) {
     await setLabels(run.n, [], [C.LABELS.go, C.LABELS.starting, C.LABELS.cancel]);   // 순찰(G10·G13)이 다시 시작하지 않게 시작 라벨도
     await tell(run.n, `ℹ️ 계획을 읽을 수 없어 취소 표시를 남기지 못했어요(${run.planError}). 그만두려면 Issue를 닫아 주세요.`);
     return;
   }
-  if (!waiting && !unstarted && (!st || R.ENDED.includes(st.status))) return;
+  if (!waiting && !unstarted && (!st || R.ENDED.includes(st.status))) {
+    if (byLabel && st?.status === "cancelled") await setLabels(run.n, [], [C.LABELS.cancel]);   // 이미 취소됨 — 남은 라벨이 처리 못 한 취소로 보이지 않게
+    return;
+  }
   // 2.238.0: 기다림·시작 라벨은 취소 상태를 저장하기 전에 뗀다 — 'cancelled + orch:wait'가 잠깐이라도 보이면 그 사이 순찰이 '취소 뒤 다시 orch:go'로 읽고 시작한다.
   // 뗀 뒤 다시 읽는다: 떼기 전에 순찰이 이미 시작했으면 진행 중인 run으로 취소한다.
   await setLabels(run.n, [], [C.LABELS.wait, C.LABELS.go, C.LABELS.starting]);
@@ -2394,6 +2397,7 @@ async function startWaitingInner(doneN) {
     if (is.pull_request) continue;
     const w = await loadRun(is.number);
     if (!w || !C.isWaitingRun(w.issue)) continue;   // 2.238.0: 목록을 읽은 뒤 취소됨(라벨을 뗌) — 취소 상태로 읽힌 계획을 '다시 orch:go'로 보고 시작하지 않게. orch:cancel 라벨은 보지 않음(옛 라벨일 수 있고, 방금 붙었으면 취소 실행이 진행 중인 것도 취소함)
+    if (C.hasLabel(w.issue, C.LABELS.cancel) && R.cancelAge(await gh().all(`/issues/${w.n}/events`).catch(() => []), OWNER) === "new") continue;   // 2.238.0: 막 붙은 취소(실행이 실패했을 수도)는 G13이 처리, 옛 라벨은 세지 않음
     const ls = begunState(w.state);
     // 2.15.1: 취소된 뒤 다시 orch:go로 기다리던 계획도 시작한다. 2.23.5: 재개를 기다리던 멈춘 run도 같은 차례로 재개한다.
     if (!w?.plan || w.issue.state !== "open" || (ls && ls.status !== "blocked")) continue;
@@ -2664,7 +2668,9 @@ async function watchdog() {
   const pmPrs = (await gh().all(`/issues?labels=${encodeURIComponent(OUTSIDE_PM_LABEL)}&state=open`)).filter((i) => i.pull_request).length;
   const alerts = (await gh().get(`/issues?labels=${encodeURIComponent(ALERT_LABEL)}&state=open&per_page=10`).catch(() => [])).filter((i) => !i.pull_request);
   const goLeft = (await gh().all(`/issues?labels=${encodeURIComponent(C.LABELS.go)}&state=open`).catch(() => [])).filter(R.isPlanIssue);
-  const cutLeft = (await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.starting)}&state=open&per_page=50`).catch(() => [])).filter((i) => !i.pull_request);
+  // 2.238.0: 처리 못 한 취소(orch:cancel)가 남은 계획도 함께 본다
+  const cutLeft = [];
+  for (const l of [C.LABELS.starting, C.LABELS.cancel]) for (const i of await gh().get(`/issues?labels=${encodeURIComponent(l)}&state=open&per_page=50`).catch(() => [])) if (!i.pull_request && !cutLeft.some((x) => x.number === i.number)) cutLeft.push(i);
   // 2.163.0: 다른 run이 돌고 있을 때만 읽는다(안 돌면 G1이 어차피 기다리는 계획을 모두 본다).
   const waitingNow = active ? (await gh().get(`/issues?labels=${encodeURIComponent(C.LABELS.wait)}&state=open&per_page=50`).catch(() => [])).filter((i) => !i.pull_request) : [];
   const mockupWaiting = waitingNow.filter((i) => C.isMockupIssue(i)).length;
@@ -2749,10 +2755,14 @@ async function settleCutStarts(list) {
       const run = await loadRun(n);   // 목록은 늦을 수 있어 방금 것으로 판단
       if (!run) continue;
       const events = await gh().all(`/issues/${n}/events`), comments = C.trustedOnly(await gh().all(`/issues/${n}/comments`), OWNER);
+      if (R.missedCancel({ issue: run.issue, state: run.state, events, owner: OWNER })) {
+        log(`patrol G13: #${n} ${C.LABELS.cancel} left -> cancel`);
+        await cancel(run, OWNER, "orch:cancel 라벨(취소 실행이 끝나지 않아 순찰이 처리)", true, true);
+        continue;
+      }
       const act = R.cutStart({ issue: run.issue, state: run.state, events, comments, owner: OWNER });
       if (!act) continue;
       log(`patrol G13: #${n} ${C.LABELS.starting} left -> ${act}`);
-      if (act === "cancel") { await cancel(run, OWNER, "orch:cancel 라벨(취소 실행이 끝나지 않아 순찰이 처리)", true); continue; }
       if (act !== "clear" && (await calledOff(n, C.hasLabel(run.issue, C.LABELS.cancel)))) continue;
       if (act === "again") {
         await setLabels(n, [C.LABELS.go, ...(run.state?.status === "blocked" ? [C.LABELS.blocked] : [])], []);

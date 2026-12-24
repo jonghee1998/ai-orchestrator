@@ -3003,6 +3003,20 @@ test("2.238.0 [순서] 순찰이 기다림 라벨을 붙이려는 순간 취소�
   closeAll();
 }));
 
+test("2.238.0 [실패] 취소 실행이 어느 요청에서 실패해도 10분 뒤 순찰이 대신 취소함(시작 전·끊긴 시작·끝난 계획의 재시작·차례 기다림·재개 차례). 그 전 순찰은 시작시키지 않고, 옛 취소 라벨은 그대로 시작", () => withAuto(async () => {
+  const make = (st, ls) => { const i = outagePlan(1, { labels: ls.map((name) => ({ name })) }); if (st) i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: i.number, step: 1, attempt: 1, updatedAt: "2026-01-01T00:00:00Z", ...st }); return i; };
+  const kinds = { idle: () => make(null, []), cut: () => make(null, ["orch:starting"]), cutDone: () => make({ status: "done" }, ["orch:starting"]), cutAgain: () => make({ status: "cancelled" }, ["orch:starting"]), wait: () => make(null, ["orch:wait"]), resume: () => make({ status: "blocked", reason: "r", blockKind: "work", blockedAt: "2026-01-01T00:00:00Z" }, ["orch:blocked", "orch:wait"]) };
+  const mark = (n, mins, order = ["orch:go", "orch:cancel"]) => { (db.events ??= {})[n] = order.map((name) => ({ event: "labeled", label: { name }, actor: { login: OWNER.login }, created_at: new Date(Date.now() - mins * 60000).toISOString() })); };
+  for (const [k, of] of Object.entries(kinds)) { let at = 1; for (; ; at++) {
+    closeAll(); const i = of(), n = i.number; i.labels.push({ name: "orch:cancel" }); mark(n, 1); let seen = 0, hit = null;
+    db.outage = { left: 1e9, hit: (method, p) => { if (++seen < at) return false; hit ??= `${method} ${p}`; return true; } };
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: OWNER.login }, issue: i }).catch(() => {}); db.outage = null; if (!hit) break;
+    const why = `${k} ${at} ${hit}`; await fire("schedule", {}); assert.notEqual(state(n)?.status, "implementing", `${why}: 10분 전`);
+    mark(n, 11); await fire("schedule", {}); assert.equal(state(n)?.status, "cancelled", why); assert.deepEqual(labels(n), [], why);
+  } assert.ok(at > 3, `${k}: 요청을 다 지나 봄(${at})`); }
+  closeAll(); const old = kinds.wait(); old.labels.push({ name: "orch:cancel" }); mark(old.number, 30, ["orch:cancel", "orch:go"]); await fire("schedule", {}); assert.equal(state(old.number).status, "implementing"); closeAll();
+}));
+
 test("after 대기 중인 B를 취소하면 B를 기다리던 C가 시작 (2.15.1)", async () => {
   const a = db.newIssue(plan(1));
   await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: a });
@@ -8055,8 +8069,8 @@ test("2.226.0 [실패·되풀이] 갈래를 못 만들어 시작이 끊기면 '�
 test("2.226.0 [순서] 멈춘 계획 재개가 끊기면 멈춤 라벨과 함께 다시 시작, 끊긴 뒤 닫았다 다시 연 계획은 표시만 떼고, 처리 못 한 취소는 순찰이 대신 처리(옛 취소 라벨은 세지 않음)", () => withAuto(async () => {
   closeAll(); const shut = outagePlan(1, { labels: [{ name: "orch:starting" }] }); cutPlan(shut.number); db.events[shut.number].push({ event: "closed" }); await fire("schedule", {}); assert.deepEqual(labels(shut.number), []); assert.equal(state(shut.number), null);
   // 취소를 붙인 순서: 끊긴 뒤(취소 실행이 실패함) → 순찰이 취소, 시작 전부터 있던 옛 라벨 → 다시 시작. 처음 시작·취소했던 계획·끝난 계획 모두
-  for (const before of [null, "cancelled", "done"]) for (const order of [["orch:go", "orch:starting", "orch:cancel"], ["orch:cancel", "orch:go", "orch:starting"]]) {
-    closeAll(); const i = outagePlan(), n = i.number, late = order[2] === "orch:cancel"; if (before) i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: n, status: before, updatedAt: "2026-01-01T00:00:00Z" });
+  for (const before of [null, "cancelled", "done"]) for (const order of [["orch:go", "orch:starting", "orch:cancel"], ["orch:go", "orch:cancel", "orch:starting"], ["orch:cancel", "orch:go", "orch:starting"]]) {
+    closeAll(); const i = outagePlan(), n = i.number, late = order[0] === "orch:go"; if (before) i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: n, status: before, updatedAt: "2026-01-01T00:00:00Z" });
     i.labels = ["orch:cancel", "orch:starting"].map((name) => ({ name })); cutPlan(n, order); await fire("schedule", {});
     if (late) { assert.equal(state(n).status, "cancelled", before); assert.deepEqual(labels(n), [], before); } else { assert.deepEqual(labels(n), ["orch:cancel", "orch:go"], before); await goOn(i); assert.equal(state(n).status, "implementing", before); }
   }
