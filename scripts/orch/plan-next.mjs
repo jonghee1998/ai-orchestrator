@@ -67,7 +67,8 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
   if (!Array.isArray(phases)) return { skip: true, reason: "docs/roadmap.json을 읽지 못함 — 로드맵에 남은 일인지 확인할 수 없어 쓰지 않음" };
   const list = !phases.length, st = readNextState(human?.body);
   if (list) {   // 2.245.0: 로드맵이 끝난 저장소 — 저절로 할 일이 없다. 찾은 일을 하루 한 번, 목록이 찰 때까지만 적는다
-    if (base) return { skip: true, reason: `진행 중인 run 이 있음 (#${blocker.number}) — 저절로 할 로드맵 단계가 없어 미리 쓸 것이 없음` };
+    // 2.248.0: 다음 할 일을 올릴 차례면 앞 계획이 끝나는 중에 미리 고른다 — 끝났다고 알릴 때 다음 후보가 이미 있게
+    if (base && !wantNext) return { skip: true, reason: `진행 중인 run 이 있음 (#${blocker.number}) — 저절로 할 로드맵 단계가 없어 미리 쓸 것이 없음` };
     if (found === null) return { skip: true, reason: "아이디어함의 찾은 일을 읽지 못함" };
     if (found >= FOUND_MAX && !wantNext) return { skip: true, reason: `저절로 할 로드맵 단계가 없고, 찾은 일 ${found}개가 아이디어함에서 결정을 기다림` };
     const since = nowMs - Date.parse(st?.listAt ?? "");   // 기록이 없거나 깨졌거나(NaN) 앞날이면 쉬지 않음
@@ -490,8 +491,8 @@ async function readFailures(gh, issues) {
 }
 
 async function prepare() {
-  const { gh, issues, human, mainSha, source, failures, next, held, ...ctx } = await context();
-  let phases = ctx.phases;
+  const { gh, issues, human, mainSha, source, failures, held, ...ctx } = await context();
+  let { phases, next } = ctx;
   const found = held ? ctx.found : ctx.found && ctx.found.filter((i) => !openNext([i]).length);   // on으로 바꿨으면 올려 둔 다음 할 일은 이제 계획할 수 있다
   const sw = C.readSwitches(env), codex = await codexOpen(gh, sw, env);
   const g = gate({ auto: sw.auto, issues, human, mainSha, dailyCap: dailyCapOf(env.ORCH_DAILY_PLANS), switches: sw, source, codex: codex && sw.codexDev, phases, ...foundFacts(found, next) });
@@ -500,8 +501,9 @@ async function prepare() {
   if (g.base) {   // 2.221.0: 앞 계획이 끝나는 중 — 그 결과가 든 갈래를 보고 미리 쓴다. 갈래를 모르면 예전처럼 끝난 뒤에
     base = await lookAt(gh, issues.find((i) => i.number === g.base.number));
     if (!base) { const reason = `진행 중인 run 이 있음 (#${g.base.number})`; console.log(`[plan-next] skip: ${reason}`); setOutput("skip", "true"); setOutput("reason", reason); return; }
-    phases = await readPhases(gh, base.ref);   // 앞 계획이 단계를 넘기는 중일 수 있어 그 갈래의 로드맵을 본다
-    if (!phases?.length) { const reason = `앞 계획 #${base.number}이 끝나면 저절로 할 로드맵 단계가 없음(또는 읽지 못함) — 미리 쓰지 않음`; console.log(`[plan-next] skip: ${reason}`); setOutput("skip", "true"); setOutput("reason", reason); return; }
+    const left = await readPhases(gh, base.ref);   // 앞 계획이 단계를 넘기는 중일 수 있어 그 갈래의 로드맵을 본다
+    if (g.list) next = left ?? []; else phases = left;
+    if (!left?.length) { const reason = `앞 계획 #${base.number}이 끝나면 저절로 할 로드맵 단계가 없음(또는 읽지 못함) — 미리 쓰지 않음`; console.log(`[plan-next] skip: ${reason}`); setOutput("skip", "true"); setOutput("reason", reason); return; }
     console.log(`[plan-next] 앞 계획 #${base.number}이 끝나는 중 — ${base.ref}를 보고 미리 씀${base.missing.length ? `(아직 없는 스텝 ${base.missing.map((s) => s.id).join(", ")})` : ""}`);
   }
   setOutput("base_ref", base?.ref ?? "");
@@ -626,7 +628,9 @@ async function publish() {
   const now = new Date().toISOString();
   const { items, state: readState } = readFinds(read(".orch/FOUND.json"));
   // 2.246.0: 로드맵의 다음 할 일은 올릴 차례(left)일 때만. 쓰는 사이 on으로 바뀌었거나 이미 열려 있으면 버린다(로드맵에 그대로 있음). 찾은 일과 파일을 나눠, 어느 쪽 형식이 틀려도 다른 쪽은 올라간다
-  const step = left.length ? readNextStep(read(".orch/NEXT_STEP.json"), left) : { item: null, why: null };
+  // 앞 계획이 끝나는 중에 골랐으면(base) 그 갈래의 로드맵과 대조한다(앞 계획이 새 단계를 열었을 수 있음, 2.248.0). 못 읽으면 main의 것
+  const turn = left.length && base ? (await readPhases(gh, (await lookAt(gh, front))?.ref ?? "main")) ?? left : left;
+  const step = left.length ? readNextStep(read(".orch/NEXT_STEP.json"), turn) : { item: null, why: null };
   const finds = [...(step.item ? [step.item] : []), ...items], foundState = step.item && readState !== "broken" ? "items" : readState;
   if (step.why) console.log(`::warning::[plan-next] ${step.why}`);
   // 앞 계획의 갈래는 지금 다시 찾는다 — 쓰는 사이 스텝 갈래가 합쳐져 지워졌으면 통합 갈래, 앞 계획이 끝났으면 main.

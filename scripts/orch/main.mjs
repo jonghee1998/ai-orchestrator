@@ -25,7 +25,7 @@ import { checkOwnToken } from "./token-check.mjs";
 import { checkSetup, ENGINE_LABELS, HUB } from "./setup-check.mjs";
 import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
 import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
-import { startPlan, selfWritten, readAuto, closeHeld, asPicked } from "./work-source.mjs";   // 2.245.0 저절로 시작해도 되는 일인지 한 곳
+import { startPlan, selfWritten, readAuto, closeHeld, asPicked, readFound, nextUpText } from "./work-source.mjs";   // 2.245.0 저절로 시작해도 되는 일인지 한 곳
 import { nearlyDone, prewritten, baseLost } from "./prewrite.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
 import { previousReviews, planHash, autoNext, capAfter, MAX_ROUNDS } from "./plan-review.mjs";
@@ -2334,7 +2334,8 @@ async function finishRun(run, line) {
   // 2.100.8: 같은 run을 다른 실행이 이미 완료 처리했으면 두 번 하지 않는다(완료 댓글·다음 계획 호출·대기 계획 시작이 겹침).
   const live = await gh().get(`/issues/${run.n}`).catch(() => null);
   if (live && C.readState(live.body, run.n)?.status === "done") return log(`run #${run.n} already finished by another run`);
-  await save(run, { status: "done" }, line);
+  const next = await readFound(ro()).then(nextUpText).catch((e) => (log(`run #${run.n}: 다음 후보를 읽지 못함 (${e.message})`), ""));   // 2.248.0
+  await save(run, { status: "done" }, `${line}${next}`);
   await closeDone(run);
 }
 /** 끝난 run의 라벨·닫기·다음 계획. orch:run은 맨 나중에 뗀다 — 중간에 끊기면 '끝났는데 orch:run이 붙은 계획'(열렸든 닫혔든)으로 남아 순찰 G12가 마저 한다(2.212.0). */

@@ -56,6 +56,7 @@ function fakeGitHub() {
     const denied = (perm) => db.tokenDeny?.has(perm) && method !== "GET";
     const flaky = (perm) => db.tokenFlaky?.has(perm) && method !== "GET";
     if (p === "/git/refs" && method === "POST" && flaky("Contents")) return json(502, { message: "Bad Gateway" });
+    if (p === "/issues" && method === "GET" && db.foundDown && u.searchParams.get("labels") === "orch:found") return json(500, {});   // 2.248.0
     if (p === "/issues" && method === "GET" && db.failTokenLookup && u.searchParams.get("labels") === "orch:token") return json(500, { message: "Server Error" });
     if (p === "/issues" && method === "POST") {
       if (denied("Issues")) return json(403, { message: "Resource not accessible by personal access token" });
@@ -546,6 +547,23 @@ test("owner merges the final PR -> pull_request_target closed finishes the run w
   assert.equal(once, 1, "completion logged once");
   await fire("pull_request_target", ev);
   assert.equal(logs(), once, "second event adds no completion log");
+});
+
+// 2.248.0 재발 방지: 저절로 시작을 막은 뒤 사용자가 아이디어함을 매번 열어 봐야 다음 일을 알 수 있었다(사용자 12-24) → 끝났다는 댓글에 다음 후보를 적는다
+test("2.248.0 [경로·실패] 계획이 끝나면 완료 댓글에 다음 후보를 로드맵 일 먼저 둘까지 적고, 아이디어함이 비었거나 못 읽어도 완료는 그대로", async () => {
+  const finish = async (before = () => {}) => {
+    const issue = db.newIssue(plan(1, { auto_merge: false })), n = issue.number;
+    await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue });
+    db.refs[C.stepBranch(n, 1)] = sha("7"); await publish(n, "implement", 1); ciPass(sha("7")); await codexSays(state(n).pr, sha("7"), "completed", false);
+    const final = db.issues[state(n).finalPr]; Object.assign(final, { merged_at: "2026-11-24T05:00:00Z", state: "closed" }); before();
+    await fire("pull_request_target", { action: "closed", pull_request: { number: final.number, merged: true, head: { ref: C.runBranch(n) } } }); db.foundDown = false;
+    assert.equal(state(n).status, "done"); return db.comments[n].map((c) => c.body).find((b) => /완료 처리했습니다/.test(b));
+  };
+  assert.doesNotMatch(await finish(), /다음에 할 만한 일/);
+  const idea = (title, body = "") => db.newIssue(body, OWNER, { title: `[idea] ${title}`, labels: [{ name: "orch:found" }] }), a = idea("찾은 일"), b = idea("로드맵 2단계: 다음 일", '<!-- orch-found:v1 {"step":"2"} -->');
+  assert.match(await finish(), new RegExp(`다음에 할 만한 일[^\\n]*\\n- #${b.number} 로드맵 2단계: 다음 일\\n- #${a.number} 찾은 일`));
+  assert.doesNotMatch(await finish(() => { db.foundDown = true; }), /다음에 할 만한 일/);
+  a.state = b.state = "closed";
 });
 
 test("owner closes the final PR without merging -> pull_request_target closed cancels the run", async () => {

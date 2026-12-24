@@ -590,6 +590,16 @@ test("2.221.0 plan-next 실제 실행: 끝나는 중인 계획의 갈래를 보�
   const merged = [{ ...roadmap([{ id: "2", title: "다음 단계", status: "doing" }]), query: "ref=orch%2Frun-7" }, { method: "GET", path: "^/git/ref/heads/orch/run-7-step-2$", status: 404 }, ...prewriteRoutes([endingRun(7)])];
   const late = runCli("plan-next.mjs", ["publish"], merged, { env, files: { ".orch/NEXT_PLAN.md": `[plan] 다음 일\n\n${planBody(1, { phase: "2" })}` } });
   assert.equal(plans(late).length, 1, late.out);
+  // 2.248.0: 시키신 일만 시작하는 프로젝트(hold)도 앞 계획이 끝나는 중에 그 갈래의 로드맵을 보고 다음 할 일을 미리 올린다(계획은 만들지 않음). 이미 열려 있으면 전처럼 쉼
+  const holdRoutes = (more = []) => [...more, roadmap(undefined, null), ...merged.map((r) => (r.path.includes("roadmap") ? { ...r, body: roadmap([{ id: "2", title: "다음 단계", status: "doing" }], null).body } : r))].sort((a, b) => !!b.query - !!a.query);
+  fs.writeFileSync(out, ""); const early = runCli("plan-next.mjs", ["prepare"], holdRoutes(), { env });
+  assert.match(fs.readFileSync(out, "utf8"), /base_ref<<(\S+)\norch\/run-7\n\1/, early.out);
+  runCli("plan-next.mjs", ["claude"], [], { env });
+  assert.match(fs.readFileSync(path.join(temp, "plan-next-pm.md"), "utf8"), /앞 계획 #7이 끝나는 중[\s\S]*로드맵의 다음 할 일 하나/); assert.match(fs.readFileSync(path.join(temp, "plan-next-pm.md"), "utf8"), /단계 2 "다음 단계"/);
+  const listed = runCli("plan-next.mjs", ["publish"], holdRoutes(), { env, files: { ".orch/NEXT_STEP.json": '{"phase":"2","title":"둘째 일"}' } });
+  assert.deepEqual(sent(listed.calls, "POST", /^\/issues$/).map((c) => c.body.title), ["[idea] 로드맵 2단계: 둘째 일", "사람 할 일 (자동 모드)"], listed.out);
+  const opened = { method: "GET", path: "^/issues$", query: "labels=orch%3Afound&state=all", body: [{ number: 30, state: "open", title: "[idea] 로드맵 2단계: 둘째 일", labels: [{ name: "orch:found" }], body: '<!-- orch-found:v1 {"step":"2"} -->' }] };
+  assert.match(runCli("plan-next.mjs", ["prepare"], holdRoutes([opened]), { env }).out, /skip: 진행 중인 run 이 있음 \(#7\)/);
   // 본 적 없는 계획이 끝에 와 있으면 올리지 않는다
   go("prepare", []);
   assert.doesNotMatch(fs.readFileSync(out, "utf8"), /orch\/run-7/);
