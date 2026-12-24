@@ -3,7 +3,7 @@
 // 인수인계·실패 알림에서 일을 골라 계속 시작했다(허브 #991). 승인은 자동으로 두고, 저절로 시작하는 일을 둘로 줄인다:
 //   (1) 시킨 일 — 사람이나 사람 대신 PM 대화가 쓴 계획(자동 계획 표시 PLAN_MARK가 없음)
 //   (2) 로드맵 일 — 자동 모드가 쓴 계획 중, 적힌 단계(phase)가 docs/roadmap.json에 아직 남아 있고(엔진이 직접 읽음) 감사도 그 단계의 일이라고 본 것
-//   로드맵 일도 사용자가 그 프로젝트를 멈춰 두었으면(docs/roadmap.json 맨 위 "auto": "hold", 2.246.0) 새로 쓰지 않고, 이미 쓴 것은 열어 둔 채 기다린다(orch:wait).
+//   로드맵 일도 사용자가 그 프로젝트를 멈춰 두었으면(docs/roadmap.json 맨 위 "auto": "hold", 2.246.0) 새로 쓰지 않고, 이미 쓴 것은 시작하지 않고 닫는다(풀면 새로 씀).
 // 그 밖의 일은 시작하지 않고 아이디어함([idea] Issue, 라벨 orch:found)에 목록으로만 남긴다. 사용자가 고르면 PM이 계획을 새로 써 (1)이 된다.
 // 엔진이 계획에 시작 라벨을 붙이는 곳(감사 뒤·수정 뒤·순찰 G7)은 모두 startPlan을 거친다(work-source.test가 다른 길이 생기면 실패).
 // 사람이 직접 붙인 orch:go는 고른 것이므로 여기서 보지 않는다.
@@ -77,20 +77,24 @@ export function mayStart(issue, phases, review = null) {
   return { ok: true, why: `로드맵 단계 ${phase.id} ${phase.title}` };
 }
 
-/** 멈춰 둬서 기다린다는 안내 — 계획마다 한 번(순찰마다 되풀이하지 않게. 댓글을 못 읽거나 못 쓰면 다음 순찰에). */
-export async function tellHeld(gh, n) {
-  const MARK = "<!-- orch-roadmap-held -->";
-  try {
-    if ((await gh.all(`/issues/${n}/comments`)).some((c) => String(c.body ?? "").includes(MARK))) return;
-    await gh.post(`/issues/${n}/comments`, { body: `⏸ 이 프로젝트의 로드맵 일을 멈춰 두어 시작하지 않고 기다립니다. 멈춤을 풀면 자동으로 시작합니다. 안 하실 거면 이 계획을 닫아 주세요. 이 계획만 지금 하시려면 다른 계획이 돌고 있지 않을 때 \`orch:go\`를 붙여 주세요(돌고 있으면 차례가 와도 시작하지 않습니다).\n${MARK}` });
-  } catch (e) { console.log(`[work-source] #${n}: 멈춤 안내를 남기지 못함 (${e?.status ?? "오류"})`); }
+/** 멈춰 둔 프로젝트의 로드맵 계획은 시작하지 않고 닫는다. 멈춤을 풀면 자동 모드가 그때의 코드와 로드맵으로 새로 쓴다(오래 기다린 계획이 이미 끝난 단계를 다시 하지 않게). */
+export async function closeHeld(gh, n) {
+  await gh.post(`/issues/${n}/comments`, { body: "⏸ 이 프로젝트의 로드맵 일을 멈춰 두어 시작하지 않고 닫습니다. 멈춤을 풀면 자동 모드가 그때 코드로 다음 계획을 새로 씁니다. 이 계획만 지금 하시려면 다시 열고 `orch:go`를 붙여 주세요." });
+  await gh.patch(`/issues/${n}`, { state: "closed", state_reason: "not_planned" });
 }
+const PICKED = "<!-- orch-picked -->";
+/** 멈춘 동안 붙은 orch:go는 사람이 고른 것이다(엔진은 멈췄거나 모르면 붙이지 않는다) → 기록해 두고, 차례를 기다리게 되어도 시작한다. 못 적으면 던진다(순찰 G13이 다시). */
+export async function notePicked(gh, issue) {
+  if (!selfWritten(issue) || (await readAuto(gh)) === "on" || (await wasPicked(gh, issue.number))) return;
+  await gh.post(`/issues/${issue.number}/comments`, { body: `▶️ 고르신 계획이라 로드맵 멈춤과 상관없이 진행합니다.\n${PICKED}` });
+}
+export const wasPicked = async (gh, n) => (await gh.all(`/issues/${n}/comments`)).some((c) => String(c.body ?? "").includes(PICKED));
 
 /**
  * 엔진이 계획을 시작시키는 유일한 길: 시작해도 되면 orch:go를 붙이고, 아니면 아이디어함에 옮기고 계획을 닫는다.
  * 모르면(로드맵 못 읽음) 던진다 — 실행이 실패로 남아 순찰 G7이 다시 부른다. 조용히 시작하거나 조용히 멈추지 않는다.
  * @param gh 소유자 토큰 client(엔진은 소유자의 라벨로만 시작)
- * @returns {Promise<"started"|"listed"|"held"|"waiting">} held = 그새 사람이 시작·취소·닫음, waiting = 로드맵을 멈춰 둬서 기다림(멈춤을 풀면 순찰의 startWaiting이 시작)
+ * @returns {Promise<"started"|"listed"|"held"|"closed">} held = 그새 사람이 시작·취소·닫음, closed = 로드맵을 멈춰 둬서 닫음
  */
 export async function startPlan(gh, issue, review = null) {
   const n = issue.number;
@@ -114,9 +118,8 @@ export async function startPlan(gh, issue, review = null) {
     if (auto === "hold") {
       const now = await gh.get(`/issues/${n}`);
       if (now.state !== "open" || C.planStopLabel(now)) return "held";
-      await gh.post(`/issues/${n}/labels`, { labels: [C.LABELS.wait] });
-      await tellHeld(gh, n);
-      return "waiting";
+      await closeHeld(gh, n);
+      return "closed";
     }
   }
   await gh.post(`/issues/${n}/labels`, { labels: [C.LABELS.go] });

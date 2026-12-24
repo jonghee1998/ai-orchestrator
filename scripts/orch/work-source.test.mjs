@@ -21,8 +21,6 @@ function fake({ issues = [], roadmap = {}, refs = [], fail = null } = {}) {
     calls.push([method, path, body]);
     if (fail?.(method, path)) throw Object.assign(new Error("503"), { status: 503 });
     if (method === "POST" && path === "/issues") { const i = { number: ++next, state: "open", labels: [], ...body }; map.set(i.number, i); return i; }
-    const add = method === "POST" && /^\/issues\/(\d+)\/labels$/.exec(path);
-    if (add) { const i = map.get(Number(add[1])); map.set(i.number, { ...i, labels: [...i.labels, ...body.labels] }); }
     if (method === "PATCH") Object.assign(map.get(Number(path.split("/")[2])), body);
     return {};
   };
@@ -59,7 +57,7 @@ test("readPhases [없음·실패·경로]: 파일이 없으면 빈 목록, 못 �
   assert.deepEqual((await read(both, "orch/run-8")).map((p) => p.id), ["4"]);
 });
 
-test("2.246.0 로드맵 멈춤(auto): 로드맵 일은 옮기거나 닫지 않고 기다리게, 로드맵 밖의 일은 전처럼 목록에, 시킨 계획은 시작. 모르는 값은 모름", async () => {
+test("2.246.0 로드맵 멈춤(auto): 로드맵 일은 시작하지 않고 닫음(풀면 새로 씀), 로드맵 밖의 일은 전처럼 목록에, 시킨 계획은 시작. 모르는 값은 모름", async () => {
   const of = (auto) => W.roadmapAuto(JSON.stringify({ auto, phases: PHASES }));
   assert.deepEqual([of(undefined), of("on"), of("hold")], ["on", "on", "hold"]);
   for (const bad of ["", "off", "HOLD", true, false, null, 0, {}]) assert.equal(of(bad), null, JSON.stringify(bad));
@@ -70,12 +68,15 @@ test("2.246.0 로드맵 멈춤(auto): 로드맵 일은 옮기거나 닫지 않�
   const start = async (issue, review, map = roadmap) => { const gh = fake({ issues: [issue], roadmap: map }); const out = await quiet(() => W.startPlan(gh, issue, review)); return { gh, out, now: gh.map.get(issue.number), ideas: [...gh.map.values()].filter((i) => i.title.startsWith("[idea]")).length }; };
   assert.equal((await start(asked, null)).out, "started");
   const r = await start(auto({ phase: "4" }), { inRoadmap: true });
-  assert.deepEqual([r.out, r.now.state, r.now.labels, r.ideas, did(r.gh, "POST", /comments$/).length], ["waiting", "open", ["orch:wait"], 0, 1]);
-  await quiet(() => W.tellHeld(r.gh, 5)); assert.equal(did(r.gh, "POST", /comments$/).length, 1, "안내는 한 번");
+  assert.deepEqual([r.out, r.now.state, r.ideas, did(r.gh, "POST", /labels$/).length], ["closed", "closed", 0, 0]);
   for (const [issue, review] of [[auto({ phase: "4" }), { inRoadmap: false }], [auto({ phase: "99" }), { inRoadmap: true }], [auto({}), { inRoadmap: true }]]) {
     const o = await start(issue, review);
     assert.deepEqual([o.out, o.ideas], ["listed", 1]);
   }
+  // 멈춘 동안(또는 모르는 값) 사람이 고른 자동 계획은 한 번 기록. 켜져 있거나 시킨 계획이면 적지 않고, 못 적으면 던짐
+  const pick = async (issue, map, opt = {}) => { const gh = fake({ issues: [issue], roadmap: map, ...opt }); await W.notePicked(gh, issue); await W.notePicked(gh, issue); return [did(gh, "POST", /comments$/).length, await W.wasPicked(gh, issue.number)]; };
+  assert.deepEqual([await pick(auto({ phase: "4" }), roadmap), await pick(auto({ phase: "4" }), { main: { auto: "?" } }), await pick(auto({ phase: "4" }), { main: { phases: PHASES } }), await pick(asked, roadmap)], [[1, true], [1, true], [0, false], [0, false]]);
+  await assert.rejects(pick(auto({ phase: "4" }), roadmap, { fail: (m) => m === "POST" }));
   await assert.rejects(start(auto({ phase: "4" }), { inRoadmap: true }, { main: { auto: "?", phases: PHASES } }), /멈춤/);
 });
 

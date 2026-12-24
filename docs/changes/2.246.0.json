@@ -6,12 +6,12 @@
   "items": [
     "계기: 퀀트를 멈춰 두려면 저장소 설정에 값을 직접 넣으셔야 했어요.",
     "이제 멈춰 두라고 말씀하시면 PM이 그 프로젝트의 로드맵 파일에 '멈춤'을 적어요. 남은 단계가 있어도 저절로 시작하지 않아요.",
-    "이미 써 두고 차례를 기다리던 계획도 멈춘 동안에는 시작하지 않아요.",
+    "이미 써 두고 차례를 기다리던 계획은 닫고, 멈춤을 풀면 그때 코드로 새로 써요.",
     "시키신 일은 멈춘 동안에도 지금처럼 저절로 시작하고 반영돼요.",
     "다시 하자고 하시면 멈춤만 풀면 돼요.",
     "재발 방지: 멈춘 프로젝트에서 계획이 만들어지거나 시작되면 테스트가 실패해요."
   ],
-  "dev": "docs/roadmap.json 맨 위 auto: on(없음)·hold, 그 밖은 모름. work-source.mjs roadmapAuto·readAuto(언제나 main). plan-next gate가 hold면 쉼. startPlan은 감사를 통과한 로드맵 계획을 orch:wait로 두고, main.mjs startWaiting이 멈춤이 풀렸을 때만 시작(12-24 퀀트 #771). check-projects D3이 잘못된 값을 알림. 시험: work-source.test·cli-paths.test·flow.test의 2.246.0.",
+  "dev": "docs/roadmap.json 맨 위 auto: on(없음)·hold, 그 밖은 모름. work-source.mjs roadmapAuto·readAuto(언제나 main). plan-next gate가 hold면 쉼. startPlan과 main.mjs startWaiting은 시작 전인 로드맵 계획을 닫음(closeHeld, 12-24 퀀트 #771). 멈춘 동안의 orch:go는 고른 것으로 기록(notePicked)해 기다려도 시작. check-projects D3이 잘못된 값을 알림. 시험: work-source.test·cli-paths.test·flow.test의 2.246.0.",
   "docs": [
     "docs/ORCH_MANUAL.md"
   ]
