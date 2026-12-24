@@ -238,6 +238,7 @@ jobs:
             --max-turns 40
             --settings ${{ runner.temp }}/orch-tool-time-settings.json
             ${{ steps.model.outputs.args }}
+            ${{ vars.ORCH_CMD_LOCK != 'off' && '--permission-mode dontAsk' || '' }}
             --tools "Read,Write,Glob,Grep,Bash,Agent"
             --allowedTools "Read,Glob,Grep,Write,Task,Agent,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(npm test:*),Bash(npm run:*),Bash(npx tsc:*),Bash(node:*),Bash(pytest:*),Bash(python -m pytest:*),Bash(python3:*),Bash(ls:*),Bash(mkdir:*)"
       - name: Token use (step-review, 실행 요약)

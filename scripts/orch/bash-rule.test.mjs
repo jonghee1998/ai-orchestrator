@@ -2,7 +2,7 @@ import "./test-env.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { bashRule, PLAN_BASH, PM_REVIEW_BASH, STEP_REVIEW_BASH, PREREVIEW_BASH, READ_BASH } from "./bash-rule.mjs";
+import { bashRule, PLAN_BASH, PM_REVIEW_BASH, STEP_REVIEW_BASH, PREREVIEW_BASH, READ_BASH, LOCK_ARG } from "./bash-rule.mjs";
 import { reviewPrompt as stepPrompt, recheckPrompt } from "./core.mjs";
 import { prereviewPrompt } from "./prereview.mjs";
 import { claudePrompt, codexPrompt, recentDone, doneSection, DONE_MAX, failureIssueInfo } from "./plan-next.mjs";
@@ -27,6 +27,52 @@ test("2.210.0 [경로] 지시에 적은 명령 목록이 워크플로 --allowedT
   const step = w.slice(w.indexOf("prompt: ${{ steps.prereview.outputs.prompt }}"));
   assert.ok(w.includes("prompt: ${{ steps.prereview.outputs.prompt }}"));
   assert.deepEqual([...step.match(/--allowedTools "([^"]*)"/)[1].matchAll(/Bash(?:\([^)]*\))?/g)].map((m) => m[0]).sort(), PREREVIEW_BASH.map((x) => `Bash(${x}:*)`).sort(), "미리 검수");
+});
+
+/** claude-code-action 단계마다 claude_args 줄들(워크플로 전부). */
+function claudeSteps(dir = new URL("../../.github/workflows/", import.meta.url)) {
+  return fs.readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).flatMap((f) => fs.readFileSync(new URL(f, dir), "utf8").split(/\n      - /)
+    .filter((s) => s.includes("uses: anthropics/claude-code-action"))
+    .map((s) => ({ f, args: (/\n {10}claude_args: >-\n((?: {12}.*(?:\n|$))+)/.exec(s)?.[1] ?? "").split("\n").map((l) => l.trim()).filter(Boolean) })));
+}
+
+test("2.247.0 [경로] 계획·검수·PM·회고·아이디어 검수 AI는 모두 목록 밖 명령을 막고, 구현 워크플로(미리 검수 포함)만 acceptEdits다 — 새 단계가 빠뜨려도, 더 넓은 모드로 바꿔도 잡음", () => {
+  const steps = claudeSteps();
+  const lock = steps.filter((s) => s.args.includes(LOCK_ARG)).map((s) => s.f).sort();
+  assert.deepEqual(lock, ["engine-claude-review.yml", "engine-plan-next.yml", "engine-plan-review.yml", "engine-plan-revise.yml", "engine-pm-merge.yml", "engine-pm-unblock.yml", "idea-review.yml", "retro.yml"]);
+  for (const { f, args } of steps) {
+    const modes = args.filter((l) => /permission-mode|dangerously|add-dir/.test(l));
+    assert.deepEqual(modes, [f === "engine-claude-work.yml" ? "--permission-mode acceptEdits" : LOCK_ARG], `${f}: 권한 모드가 없거나 다름`);
+  }
+});
+
+test("2.247.0 [경계·겹침] 막은 단계의 허용 목록은 상수와 글자까지 같다 — `gh pr view`처럼 한 줄 더하거나 --allowedTools를 두 번 적어도 잡음", () => {
+  const LISTS = { "engine-claude-review.yml": STEP_REVIEW_BASH, "engine-pm-merge.yml": PM_REVIEW_BASH };   // 나머지는 계획 쓰기와 같은 목록
+  const steps = claudeSteps().filter((s) => s.args.includes(LOCK_ARG));
+  assert.equal(steps.length, 8);
+  for (const { f, args } of steps) {
+    const all = args.join(" ");
+    assert.equal(all.match(/--allowed-?tools/gi)?.length, 1, `${f}: 목록은 한 번만`);
+    assert.doesNotMatch(all, /--settings(?! \$\{\{ runner\.temp \}\}\/orch-tool-time-settings\.json)|--add-dir/, f);
+    const tools = /--allowedTools "([^"]*)"/.exec(all)[1].split(",").filter((t) => !["Task", "Agent"].includes(t)).sort();
+    assert.deepEqual(tools, ["Read", "Glob", "Grep", "Write", ...(LISTS[f] ?? PLAN_BASH).map((x) => `Bash(${x}:*)`)].sort(), f);
+  }
+  // 상수와 워크플로를 함께 넓혀도 잡는다: 막을 때(12-24) 사용자가 허락한 목록을 글자로 못박음. 넓히려면 사용자에게 먼저 묻는다
+  assert.deepEqual([PLAN_BASH, PM_REVIEW_BASH, STEP_REVIEW_BASH].map((l) => l.join(", ")), [
+    "ls, git log, mkdir",
+    "git diff, git log, git show, node, ls, mkdir",
+    "git diff, git log, git show, npm test, npm run, npx tsc, node, pytest, python -m pytest, python3, ls, mkdir",
+  ]);
+});
+
+test("2.247.0 [값] 끄는 스위치: ORCH_CMD_LOCK이 off일 때만 모드를 빼고, 없거나 다른 값이면 막는다", () => {
+  const m = /^\$\{\{ vars\.(\w+) != '(\w+)' && '([^']+)' \|\| '' \}\}$/.exec(LOCK_ARG);
+  assert.ok(m, "GitHub 식 모양");
+  const arg = (v) => (String(v ?? "").toLowerCase() !== m[2] ? m[3] : "");   // GitHub의 글자 비교는 대소문자를 가리지 않고, 없는 변수는 빈 글자
+  assert.equal(m[1], "ORCH_CMD_LOCK");
+  for (const v of [undefined, "", "on", "0"]) assert.equal(arg(v), "--permission-mode dontAsk", String(v));
+  for (const v of ["off", "OFF"]) assert.equal(arg(v), "");
+  assert.match(fs.readFileSync(new URL("../../docs/ORCH_MANUAL.md", import.meta.url), "utf8"), /\| `ORCH_CMD_LOCK` \|/, "끄는 법이 문서에 있어야 함");
 });
 
 test("2.216.0 [경로·경계] 스텝 검수·재검수·미리 검수 지시에 그 단계의 목록이 한 번 들어가고 Codex에는 없다 — 일부만 되는 npm·npx는 거절 목록에 적지 않는다", () => {

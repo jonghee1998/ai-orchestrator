@@ -1,0 +1,18 @@
+{
+  "version": "2.247.0",
+  "date": "2026-12-24",
+  "engine": true,
+  "title": "계획하고 검수하는 AI는 허락한 명령만 쓸 수 있어요",
+  "items": [
+    "계기: 계획·검수 AI에게 쓸 수 있는 명령 목록을 줬는데, 목록에 없는 명령도 가끔 그대로 돌았어요.",
+    "이제 계획 쓰기·감사·고치기, 단계 검수, 합치기 전 검수, PM 막힘 풀기, 회고, 아이디어 검수에서는 목록에 있는 명령과 읽기 명령만 돌아가요. GitHub 직접 부르기, 인터넷 접속, 지우기, 복사, 명령으로 파일 쓰기는 거절돼요.",
+    "허락하는 명령은 늘리지 않았어요. 하루 동안 쓴 명령 기록과 시험장 확인에서 필요한 읽기 명령은 모두 그대로 됐어요.",
+    "검수 AI는 코드를 돌려 확인해야 해서 node 같은 실행 명령은 전처럼 쓸 수 있어요.",
+    "막힌 명령 때문에 일이 멈추면 저장소 변수 ORCH_CMD_LOCK을 off로 두어 바로 끌 수 있어요.",
+    "재발 방지: 새 AI 단계가 이 막기를 빠뜨리거나 더 넓은 허락으로 바꾸면 테스트가 실패해요."
+  ],
+  "dev": "워크플로 8개(engine-plan-next·plan-review·plan-revise·claude-review·pm-merge·pm-unblock, retro, idea-review)의 claude_args에 bash-rule.LOCK_ARG 한 줄. 권한 모드 dontAsk: 목록 + Claude Code 내장 읽기 명령만 통과(시험장 #1781). 구현 잡은 acceptEdits 그대로. 끄기 vars.ORCH_CMD_LOCK=off(doc-sync ENGINE_ENV에 추가). 시험: bash-rule.test 2.247.0 셋.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}
