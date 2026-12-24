@@ -2341,13 +2341,13 @@ async function finishRun(run, line) {
   if (live && C.readState(live.body, run.n)?.status === "done") return log(`run #${run.n} already finished by another run`);
   await save(run, { status: "done" }, line);
   await closeDone(run);
-  await tellNextUp(run.n).catch((e) => log(`run #${run.n}: 다음 후보를 적지 못함 (${e.message})`));   // 2.248.0: 완료 처리가 다 끝난 뒤 — 못 적어도 완료는 그대로
 }
 /** 끝난 run의 라벨·닫기·다음 계획. orch:run은 맨 나중에 뗀다 — 중간에 끊기면 '끝났는데 orch:run이 붙은 계획'(열렸든 닫혔든)으로 남아 순찰 G12가 마저 한다(2.212.0). */
 async function closeDone(run) {
   await setLabels(run.n, [C.LABELS.done], []);
   if (run.issue.state === "open") await gh().patch(`/issues/${run.n}`, { state: "closed", state_reason: "completed" });
   await setLabels(run.n, [], [C.LABELS.run]).catch((e) => log(`closeDone #${run.n}: ${C.LABELS.run} left for G12 — ${e.message}`));   // 기다리던 계획·다음 계획은 막지 않는다
+  await tellNextUp(run.n).catch((e) => log(`run #${run.n}: 다음 후보를 적지 못함 (${e.message})`));   // 2.248.0: 상태·라벨·닫기가 끝난 뒤(순찰 G12가 마저 닫을 때도, 2.248.1) — 못 적어도 완료는 그대로
   await startWaiting(run.n).catch((e) => log(`startWaiting failed: ${e.message}`));
   await dispatchNextPlan("run 완료");
 }
