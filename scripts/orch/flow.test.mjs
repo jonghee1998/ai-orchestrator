@@ -8517,6 +8517,7 @@ test("2.246.0 로드맵 멈춤: 기다리던 자동 계획은 멈춘 동안 시�
       db.roadmapAuto = auto; asked.state = "open"; if (state(asked.number)?.status !== "implementing") await label(asked, "orch:go");
       const pick = db.newIssue(own(extra)); await label(pick, "orch:go");
       assert.deepEqual([state(pick.number), labels(pick.number).includes("orch:wait")], [null, true], `${name} ${auto}`);
+      db.outage = { method: "GET", path: new RegExp(`/issues/${pick.number}/comments`), left: 99 }; await fire("schedule", {}); db.outage = null;   // 고른 기록을 못 읽어도
       await fire("schedule", {}); assert.equal(open(pick), "open", `${name} ${auto}: 닫지 않음`);
       asked.body = past(plan(1), { issue: asked.number, status: "done" }); Object.assign(asked, { state: "closed", closed_at: new Date().toISOString(), labels: [{ name: "orch:done" }] });
       await fire("schedule", {}); assert.equal(state(pick.number)?.status, "implementing", `${name} ${auto}: 차례가 오면 시작`);

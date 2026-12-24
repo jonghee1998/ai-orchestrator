@@ -2362,9 +2362,11 @@ async function startWaitingInner(doneN) {
     // 시작 라벨을 붙일 때만 보면, 미리 써 두고 기다리던 계획이 앞 계획이 끝나는 순간 시작한다(12-24 퀀트 #771이 #766 뒤에서 그랬음).
     if (!liveState(w.state) && selfWritten(w.issue)) {
       hold ??= { auto: await readAuto(ro()) };
-      if (hold.auto !== "on" && !(await wasPicked(gh(), w.n).catch(() => null))) {
-        log(`startWaiting #${w.n} held: roadmap auto=${hold.auto}`);
-        if (hold.auto === "hold") { await setLabels(w.n, [], [C.LABELS.wait]); await closeHeld(gh(), w.n); }
+      const picked = hold.auto === "on" || (await wasPicked(gh(), w.n).catch(() => null));   // null = 못 읽음 → 고른 계획일 수 있어 닫지 않음
+      if (!picked) {
+        log(`startWaiting #${w.n} held: roadmap auto=${hold.auto}, picked=${picked}`);
+        // 닫다가 실패해도 뒤에 기다리는 시킨 계획은 계속 본다(이 계획은 순찰 G7·다음 차례가 다시 닫음)
+        if (hold.auto === "hold" && picked === false) await setLabels(w.n, [], [C.LABELS.wait]).then(() => closeHeld(gh(), w.n)).catch((e) => log(`startWaiting #${w.n}: close failed (${e.message})`));
         continue;
       }
     }
