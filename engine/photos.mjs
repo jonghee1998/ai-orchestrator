@@ -34,13 +34,21 @@ export function diffShots(before, after) {
   return names.filter((n) => !before?.has(n) || !after.has(n) || hash(before.get(n)) !== hash(after.get(n))).sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : 1));
 }
 
+/** 견줄 main 사진: 이 일이 시작한 바로 그 커밋의 것(찍는 중이면 기다림). 없으면 그 앞의 가장 새것. */
+async function baseline(gh, base, wait = 12 * 60_000) {
+  const runs = async () => (await gh.get("/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=30")).workflow_runs;
+  let list = await runs();
+  for (const end = Date.now() + wait; Date.now() < end && list.some((r) => r.head_sha === base && r.status !== "completed"); list = await runs()) await new Promise((r) => setTimeout(r, 10_000));
+  const at = Math.max(0, list.findIndex((r) => r.head_sha === base));
+  for (const r of list.slice(at)) { const s = r.status === "completed" && await shots(gh, r.id); if (s) return s; }
+  return null;
+}
+
 /** → { found: 사진이 있나, base: main 사진이 있나, changed: [이름], before, after } */
-export async function compare(gh, runId) {
+export async function compare(gh, runId, base) {
   const after = await shots(gh, runId);
   if (!after) return { found: false, base: false, changed: [] };
-  const { workflow_runs: runs } = await gh.get("/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=30");
-  let before = null;
-  for (const r of runs) { before = await shots(gh, r.id); if (before) break; }
+  const before = await baseline(gh, base);
   return { found: true, base: !!before, changed: diffShots(before, after), before, after };
 }
 

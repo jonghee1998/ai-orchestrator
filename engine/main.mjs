@@ -100,7 +100,7 @@ const steps = {
     if (files.length) {
       git(["-c", "user.name=orch-bot", "-c", "user.email=orch-bot@users.noreply.github.com", "commit", "-q", "-m", `${card.title} (#${n})`]);
       git(["push", "-q", "--force", pushUrl(gh), `HEAD:refs/heads/${branchOf(n)}`]);
-      s.sha = git(["rev-parse", "HEAD"]).trim();
+      s.sha = git(["rev-parse", "HEAD"]).trim(); s.base = base;
     }
     if (r.until) {
       s.until = r.until; note(s, `Claude 사용량 한도. ${kst(r.until)}에 풀리면 이어서 해요`);
@@ -157,7 +157,7 @@ const steps = {
     }
     s.findings = []; s.ci = "";
     if (s.ok.photo !== s.sha) {
-      const shot = await compare(gh, ci.run);
+      const shot = await compare(gh, ci.run, s.base);
       if (shot.changed.length && (shot.base || a.see)) {
         const table = await publishPhotos(gh, n, s.sha, shot), words = changedWords(first.card, s);
         return ask(gh, n, s, "photo", `${a.see ? "바뀐 화면을 봐 주세요." : "화면이 그대로일 줄 알았는데 달라졌어요. 봐 주세요."}\n\n${table}\n\n${words}\n좋으면 \`${LABEL.photoOk}\`를 붙여 주세요. 고칠 곳은 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요.`, LABEL.photo);
