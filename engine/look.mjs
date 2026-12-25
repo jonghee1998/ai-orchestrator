@@ -14,7 +14,6 @@ function bones(ts, src) {
     return kids.length ? kids.flatMap(words) : [n.getText(file)];
   };
   const unit = (n, head = "") => units.push([head, ...words(n)].join(" "));
-  // 화면 조각끼리는 자리를 옮겨도 겉만 바뀐 것이다.
   function screen(n) {
     const open = n.openingElement ?? n;
     if (open.tagName) units.push(`<${open.tagName.getText()}>`);
@@ -28,7 +27,7 @@ function bones(ts, src) {
     }
   }
   unit(file);
-  return JSON.stringify(units.sort());
+  return JSON.stringify(units);
 }
 
 /** changes: [{ file, before, after }] → 겉만 바뀌었으면 null, 아니면 까닭. */

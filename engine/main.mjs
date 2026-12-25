@@ -52,7 +52,7 @@ const steps = {
   async make() {
     const { card, state: s } = await load(github());
     const base = git(["rev-parse", "HEAD"]).trim(), { started, conflict } = replay(branchOf(n));
-    if (s.reuse && s.done && started && !conflict) {   // 만든 것은 그대로 두고 지금 main에 맞추기만 한다
+    if (s.reuse && s.done && started && !conflict && git(["rev-parse", `origin/${branchOf(n)}`]).trim() === s.sha) {   // 만든 것은 그대로 두고 지금 main에 맞추기만 한다
       save("work.patch", git(["diff", "--cached", "--binary", base]));
       save("done.json", s.done); return save("result.json", { base, reused: true, left: [], answers: s.answers });
     }
@@ -73,7 +73,7 @@ const steps = {
       if (r.until || r.auth) break;
       g = gate({ card, answers, done: readJson(".orch/done.json"), base });
       const found = secrets();
-      if (found.length) g.problems.push(`공개 저장소에 올릴 수 없는 값이 있어요. 지우거나 드러나지 않게 바꿔 주세요. 꼭 있어야 하면 stop에 적어요: ${hitWords(found)}`);
+      if (found.length) g.problems.push(`공개 저장소에 올릴 수 없는 값이 있어요. 지우거나 드러나지 않게 바꿔 주세요. 가짜 값이 분명하면 그 줄에 pii-allow를, 진짜인데 꼭 있어야 하면 stop에 적어요: ${hitWords(found)}`);
       if (g.stop || !g.problems.length) break;
       console.log(`[gate] 돌려줌 ${rounds + 1}: ${g.problems.map((p) => p.split("\n")[0]).join(" / ")}`);
       prompt = againPrompt(g.problems);
@@ -82,7 +82,7 @@ const steps = {
     const hits = secrets();
     // 공개 저장소의 보관함은 누구나 받을 수 있으니, 비밀값이 보이면 만든 것을 넘기지도 않는다.
     if (!hits.length) { save("work.patch", git(["diff", "--cached", "--binary", base, ...mine])); save("done.json", told); }
-    save("result.json", { hits, base, more, cost, tokens, until: r.until, auth: r.auth, answers: g?.answers, look: g?.look, left: g ? g.problems.filter((p) => !p.startsWith(OUTSIDE)) : ["만들기가 도중에 끝남"], returns: rounds });
+    save("result.json", { hits, base, more, cost, tokens, until: r.until, auth: r.auth, answers: g?.answers, look: g?.look, left: g ? g.problems.filter((p) => !p.startsWith(OUTSIDE)).map((p) => p.split("\n")[0]) : ["만들기가 도중에 끝남"], returns: rounds });
   },
 
   /** 새 컴퓨터에서 다시 걸러 올린다. 만든 AI가 돌던 자리에는 GitHub 쓰기 토큰이 없다. */
@@ -149,7 +149,7 @@ const steps = {
     if (until) { s.until = until; s.held = Date.now(); note(s, `검수 중 Claude 사용량 한도. ${kst(until)}에 풀리면 이어서 해요`); return saveState(gh, n, s); }
     if (verdicts.some((v) => !Array.isArray(v?.findings))) return again(gh, s, "검수가 결과 없이 끝남");
     const ci = await waitCi(gh, s);
-    if (ci.moved) return moved(gh, s);
+    if (ci.moved) return wake(gh, n, s, "make");
     const now = await load(gh);   // 기다리는 동안 멈추거나 취소하셨을 수 있다
     if (now.stopped) return;
     const findings = verdicts.flatMap((v) => v.findings).filter((f) => REASONS[f?.reason]).map((f) => `[${REASONS[f.reason]}] ${f.where ?? ""} ${f.what}`);
@@ -184,10 +184,10 @@ const steps = {
     }
     Object.assign(s, { phase: "done", end: Date.now() });
     note(s, "합침");
-    await saveState(gh, n, s);
     await gh.say(n, `끝났어요. ${s.done.summary}\n\n일한 시간 ${spent(s, s.end)}분, 비용 $${s.cost.toFixed(2)}, 바뀐 줄 +${s.lines.add} −${s.lines.del}, 돌아온 횟수 ${(s.fails ?? []).length}번${s.notes?.length ? `\n\n참고:\n${s.notes.map((x) => `- ${x}`).join("\n")}` : ""}${s.done.extra?.length ? `\n\n카드에 없던 파일: ${s.done.extra.map((e) => `${e.path}(${e.why})`).join(", ")}` : ""}`);
     await gh.label(n, [LABEL.done], [LABEL.run]);
     await gh.patch(`/issues/${n}`, { state: "closed", state_reason: "completed" });
+    await saveState(gh, n, s);   // 마무리까지 된 뒤에 적는다: 도중에 끊기면 이 단계가 다시 돌아 마저 한다
     await gh.del(`/git/refs/heads/${branchOf(n)}`);
     await gh.dispatch("orch.yml", {});
   },

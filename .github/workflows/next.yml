@@ -29,7 +29,7 @@ jobs:
   make:
     if: inputs.phase == 'make'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions: { issues: read, contents: read }
     steps:
       - uses: actions/checkout@v4
