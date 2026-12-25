@@ -147,7 +147,7 @@ export const WRITE_KINDS = ["경우 표", "요약", "검수 결과", "기타 .or
 export function writeKind(file) {
   const f = String(file ?? "").replace(/\\/g, "/");
   const o = /(?:^|\/)\.orch\/(.+)$/.exec(f)?.[1];
-  if (o) return /^CASES\.md$/i.test(o) ? "경우 표" : /^SUMMARY\.md$/i.test(o) ? "요약" : /^(?:PRE)?REVIEW\.json$/i.test(o) ? "검수 결과" : "기타 .orch";
+  if (o) return /^CASES\.md$/i.test(o) ? "경우 표" : /^SUMMARY\.md$/i.test(o) ? "요약" : /^(?:PRE)?REVIEW(?:-2)?\.json$/i.test(o) ? "검수 결과" : "기타 .orch";
   if (!f) return "기타";
   if (isTestPath(f) || inTestDir(f)) return "테스트";
   return /\.(?:mdx?|txt)$/i.test(f) || /(?:^|\/)docs\//i.test(f) ? "문서" : "코드";

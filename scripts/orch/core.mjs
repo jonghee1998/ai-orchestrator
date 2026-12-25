@@ -9,7 +9,7 @@
 import { changedPaths } from "./changed-paths.mjs";
 export { changedPaths };
 import { WORDING_IMPL, WORDING_REVIEW } from "./wording.mjs";   // 2.142.0 문구 규칙
-import { shortRules, SHORT_CHECK, shortWhyNot, saidBlock } from "./short-path.mjs";   // 2.263.0 짧은 길
+import { COMPARE, shortRules, SHORT_CHECK, shortWhyNot, saidBlock } from "./short-path.mjs";   // 2.263.0 짧은 길
 import { MOCKUP_KIND, MOCKUP_PLAN_RULE, mockupProblems, mockupRules } from "./mockup.mjs";   // 2.143.0 화면 시안
 import { TIMERS, parkedSince, minutesSince, cancelledState, isPlanIssue, PLAN_STOP_LABELS, labelNames, planStopLabel, personHeld, HELD_WHY, HELD_HOW } from "./reconcile.mjs";
 import { withTestSwitches, mapModelArgs } from "./test-switches.mjs";
@@ -2499,12 +2499,18 @@ export function diffStatNote(stat, base) {
 }
 
 /** Validate the reviewer's .orch/REVIEW.json. Returns null if malformed (treated as ERROR). */
-const cleanAsks = (a) => (Array.isArray(a) ? a : []).map((x) => String(x ?? "").trim().slice(0, 600)).filter(Boolean).slice(0, 3);   // 2.263.0
 /** 짧은 길 검수가 사용자에게 넘기는 것: asks(두 가지로 읽힘), danger(위험한 일이라 허락이 필요함). 없으면 칸도 없다. */
-const askFields = (j) => Object.fromEntries(["asks", "danger"].map((k) => [k, cleanAsks(j?.[k])]).filter(([, v]) => v.length));
-export function parseReviewFile(text) {
+const askFields = (j) => Object.fromEntries(["asks", "danger"].map((k) => [k, cleanAsked(j?.[k])]).filter(([, v]) => v.length));
+/** 2.266.0: 하나도 조용히 버리지 않는다 — 글 하나면 한 줄로 받고, 많으면 몇 개가 더 있는지 적는다. */
+const ASKED_MAX = 12;
+function cleanAsked(a) {
+  const all = (Array.isArray(a) ? a : typeof a === "string" ? [a] : []).map((x) => (typeof x === "string" ? x : x == null ? "" : JSON.stringify(x)).trim().slice(0, 600)).filter(Boolean);
+  return all.length > ASKED_MAX + 1 ? [...all.slice(0, ASKED_MAX), `그 밖에 ${all.length - ASKED_MAX}개 더 있습니다(검수 실행 로그에 있음).`] : all;
+}
+export function parseReviewFile(text, { short = false } = {}) {   // short(2.266.0): 짧은 길의 통과는 위험한 일을 살폈다는 칸(danger)이 있어야 한다. 없거나 읽을 수 없으면 판정 없음 → 같은 커밋을 다시 검수
   const j = parseAiJson(text);   // 2.147.1: 코드 블록으로 감싸도 읽음(전에는 ERROR → 같은 커밋 재검수)
   if (!j || !["PASS", "FAIL"].includes(j.verdict)) return null;
+  if (short && j.verdict === "PASS" && !Array.isArray(j.danger) && typeof j.danger !== "string") return null;
   const findings = Array.isArray(j.findings) ? j.findings : [];
   if (j.verdict === "FAIL" && findings.length === 0) return null; // a FAIL must say what to fix
   const clean = findings.slice(0, 30).map((f) => ({
@@ -2513,7 +2519,7 @@ export function parseReviewFile(text) {
     body: String(f?.body ?? "").slice(0, 2000),
   })).filter((f) => f.body);
   if (j.verdict === "FAIL" && clean.length === 0) return null;
-  return { verdict: j.verdict, summary: String(j.summary ?? "").slice(0, 3000), findings: clean, ...askFields(j) };
+  return { verdict: j.verdict, summary: String(j.summary ?? "").slice(0, 3000), findings: clean, ...(short ? askFields(j) : {}) };   // 보통 길은 묻는 칸을 시키지 않으므로 적어 와도 받지 않는다
 }
 
 /**
@@ -2634,6 +2640,25 @@ export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previ
     plan.short ? SHORT_CHECK : "",
     said ? saidBlock(said) : "",   // 2.263.0
   ].filter(Boolean).join("\n\n");
+}
+
+/** 2.266.0 짧은 길의 두 번째 검수 지시. 셸 명령·판정 파일 규칙은 첫 검수와 같은 글을 쓰고, 둘이 동시에 돌므로 파일 이름만 다르다. */
+export const SECOND_REVIEW_FILE = ".orch/REVIEW-2.json";
+export function secondReviewPrompt(plan, stepId, baseRef) {
+  const full = reviewPrompt({ ...plan, short: false }, stepId, baseRef), at = full.indexOf(bashRule(STEP_REVIEW_BASH));
+  if (at < 0) throw new Error("검수 지시에서 셸 명령 절을 찾지 못함");
+  return `${COMPARE(baseRef)}\n\n${full.slice(at).replaceAll(".orch/REVIEW.json", SECOND_REVIEW_FILE).replaceAll(".orch/check.mjs", ".orch/check-2.mjs")}`;
+}
+/**
+ * 두 검수를 하나로: 하나라도 막으면 FAIL이고 지적은 모두 모은다. 하나가 판정을 못 냈으면 다른 하나의 통과만으로 통과시키지 않고 ERROR로 올린다(같은 커밋을 다시 검수).
+ * ERROR 글에는 어느 쪽이 왜 못 냈는지 적는다. 끝나기 전에 멈춘 것이면 검수가 하나일 때와 같은 말로 시작해, 되풀이되면 고치기 회차로 이어진다(unfinishedError).
+ */
+export function mergeReviews(first, second, why = "") {
+  const both = [["부탁과 맞춰 봄", first, why], ["옛 코드와 견줌", second, ""]];
+  const got = both.map(([, r]) => r).filter((r) => r && !unfinishedReview(r)), fail = got.some((r) => r.verdict === "FAIL"), all = (k) => got.flatMap((r) => r[k] ?? []);
+  const said = both.map(([name, r, w]) => `**${name}:** ${!r ? `판정 파일이 없거나 형식이 잘못됨${w ? ` (${w})` : ""}` : unfinishedReview(r) ? "끝나기 전에 멈춤(턴·시간 초과)" : r.summary}`).join("\n\n");
+  if (got.length < 2 && !fail) return { verdict: "ERROR", summary: `${[first, second].some(unfinishedReview) ? REVIEW_UNFINISHED_ERROR : "검수 둘 가운데 판정을 내지 못한 것이 있어 통과시키지 않습니다. 같은 커밋을 한 번 더 검수합니다."}\n\n${said}`, findings: [] };
+  return { verdict: fail ? "FAIL" : "PASS", summary: said, findings: got.flatMap((r) => (r.verdict === "FAIL" ? r.findings : [])), ...askFields({ asks: all("asks"), danger: all("danger") }) };
 }
 
 /** Claude re-checks steps that Codex both implemented and reviewed (while Claude was limited) on the whole run diff. */

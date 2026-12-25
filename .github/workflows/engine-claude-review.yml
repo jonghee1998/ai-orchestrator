@@ -221,6 +221,45 @@ jobs:
         # 2.172.0: 검수 Claude가 도구(테스트 등)마다 쓴 시간도 잰다(퀀트 검수 단계 약 7.7분 — 어디에 쓰는지 몰랐음). 구현 잡과 같은 tool-time.mjs.
         # 실패해도 빈 설정을 둬서 검수는 그대로 돈다.
         run: node "$RUNNER_TEMP/orch/tool-time.mjs" settings "$RUNNER_TEMP/orch-tool-time-settings.json" || echo '{}' > "$RUNNER_TEMP/orch-tool-time-settings.json"
+      # 2.266.0 짧은 길의 두 번째 검수: 옛 코드와 새 코드만 견준다. 첫 검수와 동시에 돌게 뒤에서 시작하고, 아래 'Second reviewer finished'가 끝나기를 기다린다.
+      - name: claude CLI 2.1.341 (cache)
+        id: cli_second
+        if: steps.prep.outputs.second == 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.orch-cli/claude
+          key: orch-cli-claude-2.1.341-${{ runner.os }}-${{ runner.arch }}
+      - name: claude CLI 2.1.341 (install if not cached)
+        if: steps.prep.outputs.second == 'true'
+        continue-on-error: true   # 못 깔면 둘째의 판정이 없어 같은 커밋을 다시 검수한다
+        env:
+          CLI_VERSION: '2.1.341'
+        run: |
+          [ -x ~/.orch-cli/claude/bin/claude ] || npm i -g --prefix ~/.orch-cli/claude "@anthropic-ai/claude-code@$CLI_VERSION" >/dev/null 2>&1
+      - name: claude CLI 2.1.341 (save before AI runs)
+        if: steps.prep.outputs.second == 'true' && steps.cli_second.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.orch-cli/claude
+          key: orch-cli-claude-2.1.341-${{ runner.os }}-${{ runner.arch }}
+      - name: Second reviewer, in the background (짧은 길, 2.266.0)
+        id: second_start
+        if: steps.prep.outputs.second == 'true'
+        continue-on-error: true
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m
+          CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'   # 없으면 뒤에서 돌린 명령을 기다리느라 다 보고도 10분을 안 끝난다(시험장 재기 998)
+          ARGS: >-
+            --max-turns 40
+            ${{ steps.model.outputs.args }}
+            ${{ vars.ORCH_CMD_LOCK != 'off' && '--permission-mode dontAsk' || '' }}
+            --tools "Read,Write,Glob,Grep,Bash"
+            --allowedTools "Read,Glob,Grep,Write,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(npm test:*),Bash(npm run:*),Bash(npx tsc:*),Bash(node:*),Bash(pytest:*),Bash(python -m pytest:*),Bash(python3:*),Bash(ls:*),Bash(mkdir:*)"
+        run: node "$RUNNER_TEMP/orch/second-review.mjs" start
       - name: Claude review
         id: claude
         if: steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex'
@@ -246,6 +285,12 @@ jobs:
         if: always() && steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/tokens.mjs" step-review "$RUNNER_TEMP/claude-execution-output.json"
+      # 둘은 같은 때 시작하고 보통 30초쯤 차이로 끝난다. 여기서 끝나기를 기다리고 남은 프로세스를 모두 끈다.
+      # 토큰(BOT_PAT·github.token)을 받는 단계는 첫 검수(전과 같이 액션이 받음) 말고는 모두 이 뒤에 둔다: 둘째 검수가 도는 동안 같은 러너의 다른 프로세스에서 토큰을 읽지 못하게(second-review.test가 순서를 지킴).
+      - name: Second reviewer finished (짧은 길, 2.266.0)
+        if: always() && steps.prep.outputs.second == 'true' && steps.second_start.outcome == 'success'
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/second-review.mjs" wait --all
       - name: Claude weekly usage memo (주간 잠금용, 2.103.0)
         if: always() && steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex'
         continue-on-error: true
@@ -276,6 +321,27 @@ jobs:
         if: always() && steps.prep.outputs.skip != 'true' && inputs.reviewer != 'codex'
         continue-on-error: true
         run: node "$RUNNER_TEMP/orch/limit.mjs" "$RUNNER_TEMP/claude-execution-output.json"
+      - name: Second reviewer record (짧은 길, 2.266.0)
+        id: tokens_second
+        if: always() && steps.prep.outputs.second == 'true' && steps.second_start.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set +e   # 하나가 실패해도 나머지 기록은 남긴다
+          node "$RUNNER_TEMP/orch/tokens.mjs" step-review-2 "$RUNNER_TEMP/second.json"
+          node "$RUNNER_TEMP/orch/limit.mjs" "$RUNNER_TEMP/second.json"
+          node "$RUNNER_TEMP/orch/weekly-record.mjs" "$RUNNER_TEMP/second.json"
+          exit 0
+        env:
+          BOT_PAT: ${{ secrets.BOT_PAT }}
+      - name: Upload token record (두 번째 검수, 2.266.0)
+        if: always() && steps.tokens_second.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.tokens_second.outputs.artifact }}
+          path: ${{ runner.temp }}/orch-tokens.json
+          retention-days: 30
+          if-no-files-found: ignore
       - name: Post verdict
         if: always() && steps.prep.outputs.skip != 'true'
         run: node "$RUNNER_TEMP/orch/main.mjs" review-publish
@@ -288,7 +354,9 @@ jobs:
           CODEX_OK: ${{ steps.codex.outputs.ok }}
           CODEX_NOTE: ${{ steps.codex.outputs.note }}
           CODEX_LIMIT_UNTIL: ${{ steps.codex.outputs.limit_until }}
-          CLAUDE_LIMIT_UNTIL: ${{ steps.limit.outputs.until }}
+          CLAUDE_LIMIT_UNTIL: ${{ steps.limit.outputs.until || steps.tokens_second.outputs.until }}
+          SECOND: ${{ steps.prep.outputs.second }}
+          SHORT: ${{ steps.prep.outputs.short }}
           TOOLS: ${{ steps.tools.outputs.tools }}
       - name: Wake the orchestrator for this PR
         if: always() && steps.prep.outputs.skip != 'true'

@@ -152,6 +152,15 @@ test("plans: paths·needs가 든 계획의 감사 지문이 엔진과 같아 sta
   assert.equal(changed.review!.stale, true);
 });
 
+test("plans: 감사하는 사이 본문이 바뀌어 판정하지 않은 표시(changed)는 엔진처럼 감사로 세지 않는다 — '감사 실패'나 '재감사 대기'로 보이지 않게", async () => {
+  const engine = (await load("scripts/orch/plan-review.mjs")) as unknown as { reviewComment: (o: Record<string, unknown>) => string };
+  for (const error of ["", "계획 JSON 파싱 실패"]) for (const hash of [H, "aaaa"]) {
+    const skipped: PlanComment = { user: BOT, created_at: "2026-12-25T00:00:00Z", body: engine.reviewComment({ round: 1, hash, reviewer: "mechanical", review: null, runUrl: "u", changed: { error } }) };
+    assert.equal(parsePendingPlan(REPO, issue(), [skipped])!.review, null);
+    assert.equal(parsePendingPlan(REPO, issue(), [comment(1, H, "OK"), skipped])!.review!.verdict, "OK", "앞선 진짜 감사는 그대로");
+  }
+});
+
 test("plans: validatePlan이 읽는 필드 이름이 엔진과 같다(엔진에 필드가 생기면 알 수 있게)", async () => {
   const core = (await load("scripts/orch/core.mjs")) as unknown as { validatePlan: (p: unknown) => unknown };
   const names = (src: string, v: "p" | "s") => new Set([...src.matchAll(new RegExp(`(?<![\\w.])${v}\\.(\\w+)`, "g"))].map((m) => m[1]));

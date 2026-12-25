@@ -55,12 +55,13 @@ test("2.263.0 [순서] 켜면 시킨 계획은 AI 감사 없이 바로 넘어가
 });
 
 test("2.263.0 [없음·잘림] 검수 답의 asks만 받아 판정 댓글로 오가고, 짧은 길이 아니면 검수 지시와 답 모양이 그대로다", () => {
-  const r = C.parseReviewFile(JSON.stringify({ verdict: "PASS", summary: "s", findings: [], asks: [" 어느 쪽? ", "", null, "b", "c", "d"] })); assert.deepEqual(r.asks, ["어느 쪽?", "b", "c"]);
-  for (const asks of [undefined, [], "x", [""]]) assert.ok(!("asks" in C.parseReviewFile(JSON.stringify({ verdict: "PASS", summary: "s", findings: [], asks }))));
+  const r = C.parseReviewFile(JSON.stringify({ verdict: "PASS", summary: "s", findings: [], danger: [], asks: [" 어느 쪽? ", "", null, "b", "c", "d"] }), { short: true }); assert.deepEqual(r.asks, ["어느 쪽?", "b", "c", "d"]);
+  for (const asks of [undefined, [], "", 3, [""]]) assert.ok(!("asks" in C.parseReviewFile(JSON.stringify({ verdict: "PASS", summary: "s", findings: [], danger: [], asks }), { short: true })));
+  const off = C.parseReviewFile(JSON.stringify({ verdict: "PASS", summary: "s", findings: [], asks: ["x"], danger: ["y"] })); assert.deepEqual([off.asks, off.danger], [undefined, undefined], "보통 길은 시키지 않은 칸을 받지 않는다");
   const sha = "a".repeat(40), body = C.claudeReviewComment({ sha, verdict: "PASS", summary: "s", findings: [], asks: r.asks, runUrl: "u" }); assert.deepEqual(C.parseClaudeReview(body).asks, r.asks); assert.match(body, /사용자에게 물을 것\*\*\n- 어느 쪽\?/);
   const long = C.reviewPrompt(mk(), 1, "origin/main"), short = C.reviewPrompt(mk({ short: true }), 1, "origin/main", { said: "답: MK" });
   assert.doesNotMatch(long, /asks|부탁 대조/); assert.match(short, /## 부탁 대조[\s\S]*asks[\s\S]*답: MK/); assert.match(short, /위험한 일[\s\S]*부탁이 분명히 시킨 일이어도[\s\S]*"danger":/); assert.doesNotMatch(long, /danger/); assert.ok(C.reviewSchema({ short: true }).required.includes("danger"));
-  const d = C.parseReviewFile(JSON.stringify({ verdict: "PASS", summary: "s", findings: [], danger: [" 로그인 검사를 뺍니다 ", ""] })); assert.deepEqual([d.danger, "asks" in d], [["로그인 검사를 뺍니다"], false]);
+  const d = C.parseReviewFile(JSON.stringify({ verdict: "PASS", summary: "s", findings: [], danger: [" 로그인 검사를 뺍니다 ", ""] }), { short: true }); assert.deepEqual([d.danger, "asks" in d], [["로그인 검사를 뺍니다"], false]);
   const db = C.claudeReviewComment({ sha, verdict: "PASS", summary: "s", findings: [], danger: d.danger, runUrl: "u" }); assert.deepEqual(C.parseClaudeReview(db).danger, d.danger); assert.match(db, /위험한 일[^\n]*\n- 로그인 검사를 뺍니다/);
   assert.match(short, /독립 검수자/); assert.equal(C.reviewSchema(mk()), C.REVIEW_SCHEMA); assert.ok(C.reviewSchema({ short: true }).required.includes("asks"));
 });
@@ -70,7 +71,15 @@ test("2.263.0 [이름] 답은 멈춘 뒤 주인이 직접 쓴 댓글만 본다(�
   assert.equal(askAnswer([c("o", "2026-12-25T00:59:00Z", "전"), c("x", "2026-12-25T01:01:00Z", "남"), c("o", "2026-12-25T01:01:00Z", "<!-- L --> 엔진"), c("o", "2026-12-25T01:02:00Z", " MK ")], o), "MK"); assert.equal(askAnswer(null, o), "");
 });
 
-test("2.263.0 [설정] 아직 실제 프로젝트에서는 켤 수 없다: 워크플로는 시험장의 시험 스위치만 읽고 저장소 변수는 읽지 않는다", () => {
-  const dir = new URL("../../.github/workflows/", import.meta.url), all = fs.readdirSync(dir).map((f) => fs.readFileSync(new URL(f, dir), "utf8")).join("\n");
-  assert.equal(all.match(/ORCH_SHORT: \$\{\{ env\.ORCH_GATE_SHORT \}\}/g).length, 3); assert.doesNotMatch(all, /vars\.ORCH_SHORT/);
+test("2.263.0 [설정] 워크플로: 시작과 감사가 스위치를 받는다", () => {
+  for (const f of ["engine-orchestrator.yml", "engine-plan-review.yml"]) assert.match(fs.readFileSync(new URL(`../../.github/workflows/${f}`, import.meta.url), "utf8"), /ORCH_SHORT: \$\{\{ \(env\.ORCH_GATE_SHORT \|\| vars\.ORCH_SHORT\) \}\}/, f);
+});
+
+test("2.266.0 [없음·잘림] 위험한 일은 하나도 조용히 버리지 않는다: 글 하나도 받고, 많으면 남은 수를 적고, 칸이 없거나 읽을 수 없는 통과는 판정 없음이다", () => {
+  const p = (o, opt = { short: true }) => C.parseReviewFile(JSON.stringify({ verdict: "PASS", summary: "s", findings: [], ...o }), opt);
+  assert.deepEqual([p({ danger: "로그인 검사를 뺍니다" }).danger, p({ danger: ["a", "b", "c", "d", "e"] }).danger.length, "danger" in p({ danger: [] })], [["로그인 검사를 뺍니다"], 5, false]);
+  const many = p({ danger: Array.from({ length: 20 }, (_, i) => `일 ${i}`) }).danger; assert.deepEqual([many.length, many.at(-1).startsWith("그 밖에 8개")], [13, true]);
+  assert.match(p({ danger: [{ what: "표 칸을 지움" }] }).danger[0], /표 칸을 지움/);
+  for (const o of [{}, { danger: null }, { danger: {} }, { danger: 3 }]) { assert.equal(p(o), null, JSON.stringify(o)); assert.ok(p(o, {}), "보통 길은 그대로"); }
+  assert.ok(C.parseReviewFile(JSON.stringify({ verdict: "FAIL", summary: "s", findings: [{ path: "a", body: "b" }] }), { short: true }), "막는 판정은 칸이 없어도 받는다");
 });
