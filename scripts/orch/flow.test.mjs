@@ -6082,7 +6082,7 @@ test("경로 점검(12-13) 모델 스위치: Sonnet OFF면 일반 스텝을 prep
 });
 
 // 2.105.0: 커밋 단계가 SUMMARY 끝에 스텝 전체의 `git diff --stat`(기준 = run 브랜치와 갈린 곳)을 붙인다 — 검수가 'diff 확인 기록 없음'으로 FAIL하지 않게(허브 #683).
-async function commitRun({ mode, summary, files, runFirst = null, cases = null }) {
+async function commitRun({ mode, summary, files, runFirst = null, cases = null, mark = null }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orch-commit-"));
   const g = (cwd, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   g(dir, "init", "-q", "--bare", "origin.git");
@@ -6100,6 +6100,7 @@ async function commitRun({ mode, summary, files, runFirst = null, cases = null }
   fs.mkdirSync(path.join(work, ".orch"));
   fs.writeFileSync(path.join(work, ".orch/SUMMARY.md"), summary);
   if (cases != null) fs.writeFileSync(path.join(work, ".orch/CASES.md"), cases);
+  if (mark != null) fs.writeFileSync(path.join(dir, "orch-mockup"), mark);
   const out = path.join(dir, "out");
   const cwd = process.cwd();
   const saved = { ...process.env };
@@ -6117,6 +6118,13 @@ async function commitRun({ mode, summary, files, runFirst = null, cases = null }
   fs.rmSync(dir, { recursive: true, force: true });
   return { summaries: vals("summary"), changed: vals("changed").at(-1), msg };
 }
+
+test("2.263.0 [경로] 커밋 글의 경우 표 검사는 짧은 길에서만 빠지고, 보통 스텝과 화면 시안은 예전 그대로다", async () => {
+  for (const [mark, has] of [[null, true], ["화면 시안", true], ["짧은 길", false]]) {
+    const r = await commitRun({ mode: "implement", summary: "## 변경 요약\n- a 추가", files: { "a.mjs": "export const a = 1;\n" }, mark });
+    assert.equal(/### 경우 표 검사 \(엔진 자동/.test(r.msg), has, String(mark));
+  }
+});
 
 test("2.105.0 commit: SUMMARY and the commit message end with the step's git diff --stat (fix round counts from the run branch, not just this round)", async () => {
   const r = await commitRun({ mode: "implement", summary: "## 변경 요약\n- a 추가", files: { "a.mjs": "export const a = 1;\n" } });

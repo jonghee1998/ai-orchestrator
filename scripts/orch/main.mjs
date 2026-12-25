@@ -3758,6 +3758,9 @@ function readNote(file) {
   }
 }
 
+/** 준비 단계가 남긴 표시: "화면 시안"·"짧은 길"(2.263.0), 보통 스텝이면 null. 둘이 같은 파일을 쓰므로 한쪽에만 할 일은 글로 가른다. */
+const markedAs = () => { try { return fs.readFileSync(path.join(env.RUNNER_TEMP ?? ".", MOCKUP_MARK), "utf8").trim(); } catch { return null; } };
+
 async function commitAndPush() {
   const branch = env.BRANCH, startSha = env.START_SHA, n = env.ISSUE, step = env.STEP;
   const blocked = readNote("BLOCKED.md");
@@ -3766,7 +3769,7 @@ async function commitAndPush() {
   // 2.107.0 경우 먼저: .orch/CASES.md(코드보다 먼저 쓴 경우 표)를 지우기 전에 기계로 확인해 SUMMARY에 붙인다 — 검수자가 표와 빠진 것을 본다.
   // 모자라면 이미 같은 작업 안에서 'Claude (경우 표 채우기)'가 한 번 더 돌았다(engine-claude-work). 여기는 마지막 결과를 남길 뿐 막지 않는다.
   let caseNote = "";
-  if (!blocked && !merging0 && startSha && !fs.existsSync(path.join(env.RUNNER_TEMP ?? ".", MOCKUP_MARK))) {
+  if (!blocked && !merging0 && startSha && markedAs() !== "짧은 길") {   // 2.263.0 짧은 길은 경우 표를 쓰지 않는다
     try {
       const { rows, res } = checkCasesNow({ startSha, mode: env.MODE, execFile: path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json") });
       caseNote = casesNote(res, rows, { mode: env.MODE });

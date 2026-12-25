@@ -311,8 +311,10 @@ async function publish() {
     plan = parsed.ok ? parsed.plan : null;
     const lint = plan ? C.lintPlan(plan, readImpactMap()) : [];
     linted = lint.length > 0;
-    if (mechanical && !plan?.kind) review.summary = SHORT_SUMMARY;
-    if (lint.length) { review.findings = [...review.findings, ...lint]; if (!mechanical || plan.kind) review.verdict = "REVISE"; }   // 2.263.0 짧은 길: 적어만 두고 바로 시작
+    // 2.263.0 짧은 길: 지적을 적어만 두고 바로 시작한다. AI 없이 감사한 것이 시안인지 짧은 길인지는 감사할 때의 그 본문으로만 가른다 — 감사하는 사이 본문이 바뀌거나 깨졌으면 예전처럼(시안 글, 지적이 있으면 수정 필요).
+    const short = mechanical && !!plan && !plan.kind && planHash(plan) === env.HASH;
+    if (short) review.summary = SHORT_SUMMARY;
+    if (lint.length) { review.findings = [...review.findings, ...lint]; if (!short) review.verdict = "REVISE"; }
   }
   const parts = plan && planHash(plan) === env.HASH ? planParts(plan) : null;   // 2.200.0: 감사하는 사이 본문이 바뀌었으면 남기지 않음(모름)
   const cap = review && plan ? roundCap(plan, review.findings, review.verdict) : MAX_ROUNDS;

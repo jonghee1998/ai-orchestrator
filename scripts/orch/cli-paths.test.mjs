@@ -10,6 +10,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as C from "./core.mjs";
+import { planHash } from "./plan-review.mjs";
 import { humanBody, HUMAN_LABEL, PLAN_MARK, readNextState } from "./plan-next.mjs";
 import { writeMarker } from "./markers.mjs";
 import { askedMark } from "./ask.mjs";
@@ -181,6 +182,20 @@ test("2.245.0 plan-next 실제 실행: 로드맵이 끝났으면 AI가 계획을
   const blind = { method: "GET", path: "^/contents/docs/roadmap\\.json$", status: 500 };
   assert.match(runCli("plan-next.mjs", ["prepare"], routes(null, blind), { env }).out, /skip: docs\/roadmap\.json을 읽지 못함/);
   assert.deepEqual(titles(runCli("plan-next.mjs", ["publish"], routes(null, blind), { files: wrote, env })), []);
+});
+
+test("2.263.0 [순서·잘림] plan-review publish 실제 실행: AI 없는 감사 도중 본문이 보통 계획으로 바뀌거나 깨져도 짧은 길로 읽지 않는다(예전처럼 지적이 있으면 수정 필요)", () => {
+  const bad = planBody(1, { steps: [{ id: 1, title: "t", task: "고친다", done_when: ["ok"], stop_if: [], paths: [".github/workflows/x.yml"] }] });
+  const run = (body, hash) => {
+    const temp = fs.mkdtempSync(path.join(tmp, "audit-")), out = path.join(temp, "out.txt"); fs.writeFileSync(out, "");
+    const r = runCli("plan-review.mjs", ["publish"], [{ method: "GET", path: "^/issues/5$", body: { number: 5, title: "[plan] 일", state: "open", user: { login: "o" }, labels: [], body } }, { method: "GET", path: "^/issues/5/comments$", body: [] }, { method: "POST", path: "^/issues/5/", status: 201 }],
+      { env: { ORCH_AUTO: "on", ISSUE: "5", GITHUB_TOKEN: "t", RUNNER_TEMP: temp, GITHUB_OUTPUT: out, ROUND: "1", HASH: hash, REVIEWER: "mechanical", CLAUDE_RAN: "false" } });
+    return { text: sent(r.calls, "POST", /comments$/)[0].body.body, next: /next<<(\S+)\n(\w+)\n\1/.exec(fs.readFileSync(out, "utf8"))?.[2] };
+  };
+  const changed = run(bad, "감사할 때의 지문"), broken = run("```json\n{,\n```", "x"), short = run(bad, planHash(C.parsePlan(bad).plan));
+  assert.deepEqual([changed.next, /화면 시안/.test(changed.text), /짧은 길|"short"/.test(changed.text)], ["revise", true, false]);
+  assert.deepEqual([/화면 시안/.test(broken.text), /짧은 길|"short"/.test(broken.text)], [true, false]);
+  assert.deepEqual([short.next, /"short":true/.test(short.text)], ["go", true]);
 });
 
 test("2.245.0 plan-review 실제 실행: 자동 계획은 로드맵 단계를 보여 주고 답을 받는다 — 답이 없으면 판정 없음, 로드맵을 못 읽으면 실패로 끝남, 시작은 로드맵 일일 때만", () => {
