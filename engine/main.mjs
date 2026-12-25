@@ -103,7 +103,7 @@ const steps = {
       s.sha = git(["rev-parse", "HEAD"]).trim(); s.base = base;
     }
     if (r.until) {
-      s.until = r.until; note(s, `Claude 사용량 한도. ${kst(r.until)}에 풀리면 이어서 해요`);
+      s.until = r.until; s.held = Date.now(); note(s, `Claude 사용량 한도. ${kst(r.until)}에 풀리면 이어서 해요`);
       await saveState(gh, n, s); return stop();
     }
     if (r.stop || g.stop) {
@@ -140,7 +140,7 @@ const steps = {
     const verdicts = need.map((w) => readJson(path.join(OUT, `verdict-${w}.json`)));
     for (const v of verdicts) { s.cost += v?.cost ?? 0; s.tokens = (s.tokens ?? 0) + (v?.tokens ?? 0); }
     const until = Math.max(0, ...verdicts.map((v) => v?.until ?? 0));
-    if (until) { s.until = until; note(s, `검수 중 Claude 사용량 한도. ${kst(until)}에 풀리면 이어서 해요`); return saveState(gh, n, s); }
+    if (until) { s.until = until; s.held = Date.now(); note(s, `검수 중 Claude 사용량 한도. ${kst(until)}에 풀리면 이어서 해요`); return saveState(gh, n, s); }
     if (verdicts.some((v) => !Array.isArray(v?.findings))) return again(gh, s, "검수가 결과 없이 끝남");
     const ci = await waitCi(gh, s.sha);
     const now = await load(gh);   // 기다리는 동안 멈추거나 취소하셨을 수 있다

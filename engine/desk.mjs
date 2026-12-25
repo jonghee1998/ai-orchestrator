@@ -28,6 +28,7 @@ export function decide({ labels, open, state, active, busy, now }) {
 const holds = (c, now) => c.open && (c.active || (c.labels.includes(LABEL.run) && !c.labels.includes(LABEL.human) && c.state?.phase !== "ask" && !(c.state?.until > now)));
 
 export async function wake(gh, n, s, phase, now = Date.now()) {
+  if (s.held) { s.waited += now - s.held; delete s.held; }   // 멈춰 있던 때는 일한 시간이 아니다
   s.phase = phase; s.sent = now; delete s.until;
   await saveState(gh, n, s);
   await gh.dispatch(WORKFLOW, { issue: String(n), phase });
@@ -94,7 +95,7 @@ const ACTS = {
   lost: (gh, c) => ask(gh, c.n, c.state, "rounds", `세 번 이어서 해 봤지만 도중에 끊겨요. 실행 기록을 봐야 해요.\n\n다시 하려면 \`${LABEL.go}\`를, 그만두려면 \`${LABEL.cancel}\`을 붙여 주세요.`),
   async halt(gh, c) {
     await stopRuns(gh, c);
-    if (c.state) { Object.assign(c.state, { sent: 0, tries: 0 }); await saveState(gh, c.n, note(c.state, "사용자가 멈춤")); }
+    if (c.state) { Object.assign(c.state, { sent: 0, tries: 0, held: Date.now() }); await saveState(gh, c.n, note(c.state, "사용자가 멈춤")); }
   },
   async cancel(gh, c, { now }) {
     await stopRuns(gh, c);
