@@ -284,7 +284,7 @@ export function runPreflight({ cwd = process.cwd(), base = "origin/main", run = 
     details.push(`ℹ️ 바뀐 파일을 읽는 테스트: ${tests.join(", ")}`);
   } else {
     const env = path.join(cwd, "scripts/orch/test-env.mjs");
-    const args = ["--test", "--test-timeout=120000", ...(fs.existsSync(env) ? ["--import", pathToFileURL(env).href] : []), ...nodeTests];
+    const args = ["--test", "--test-timeout=240000", ...(fs.existsSync(env) ? ["--import", pathToFileURL(env).href] : []), ...nodeTests];
     // NODE_TEST_CONTEXT: 이 검사 자체가 node --test 안에서 돌 때(우리 테스트) 자식 실행이 결과를 부모 형식으로 보내 늘 0으로 끝나는 것을 막음
     const { NODE_TEST_CONTEXT: _ctx, ...childEnv } = process.env;
     const r = spawnSync(process.execPath, args, { cwd, encoding: "utf8", env: childEnv, maxBuffer: 64 * 1024 * 1024, timeout: 15 * 60_000 });

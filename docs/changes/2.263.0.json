@@ -8,7 +8,8 @@
     "켜면 AI 하나가 끝까지 만들고, 다른 AI가 부탁 글과 하나씩 맞춰 보는 검수 한 번과 자동 검사 한 번으로 끝내요.",
     "돈·주문, 자료 지우기, DB 모양, 로그인·권한, 배포가 들어간 일은 켜도 지금 방식 그대로예요. 잘 모르면 지금 방식이에요.",
     "부탁이 정말 두 가지로 읽히거나, 위험한 일이 섞여 들어온 것을 검수가 알아보면 합치지 않고 사용자에게 물어요.",
-    "재발 방지: 꺼 두면 지시와 검수가 예전과 같은지, 위험한 일이 짧은 길로 새지 않는지, 묻고 멈춘 것을 AI가 대신 답하지 않는지, 답을 받은 뒤 통과한 것을 버리지 않는지 테스트가 확인해요."
+    "재발 방지: 꺼 두면 지시와 검수가 예전과 같은지, 위험한 일이 짧은 길로 새지 않는지, 묻고 멈춘 것을 AI가 대신 답하지 않는지, 답을 받은 뒤 통과한 것을 버리지 않는지 테스트가 확인해요.",
+    "가장 큰 테스트 파일이 시간 상한(2분)에 걸려 자동 검사가 가끔 이유 없이 떨어지던 것을 상한 4분으로 고쳤어요."
   ],
   "dev": "short-path.mjs(shortOn·shortWhyNot·shortRules·SHORT_CHECK·askAnswer), core.shortBlocked·implementPrompt·fixPrompt·reviewPrompt·reviewSchema, join-steps joinBody({short}), plan-review goesShort(감사와 시작이 같은 판단), previousReviews(comments, hash)(옛 본문의 짧은 길 라운드는 안 셈), leaveShort(만들기를 맡길 때마다 다시 봄), danger·dangerOk(위험한 일은 허락 전까지 멈춤), 표시는 상태의 short, main freshStart·prepare·evaluatePR(멈춤 종류 ask)·start. 켜기: 아직 시험장 시험 스위치 short만(저장소 변수는 읽지 않음). 시험: short-path.test, flow.test 2.263.0.",
   "docs": [
