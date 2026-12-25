@@ -84,7 +84,7 @@ export function gate({ card, answers: before, done, base, cwd = process.cwd(), t
   const outs = outside(files, card, done, answers);
   if (outs.length) problems.push(`${OUTSIDE}: ${outs.slice(0, 10).join(", ")}. 되돌리거나(git diff로 보고 원래대로), 꼭 필요하면 extra에 까닭을 적어 주세요(메모와 .github·.claude는 안 돼요)`);
   const inside = files.filter((f) => !outs.includes(f));
-  if (!answers.store && inside.some((f) => STORE_FILE.test(f))) answers.store = true;
+  if (!answers.store && inside.some((f) => STORE_FILE.test(f) && !TEST_FILE.test(f))) answers.store = true;
   const newer = ["store", "risk"].filter((k) => answers[k] && !before[k]);
   if (newer.length) out.stop = `만들어 보니 ${newer.map((k) => (k === "store" ? "저장된 것의 모양" : "되돌리기 어려운 것")).join("과 ")}도 바뀌어요. 이대로 이어 갈까요?`;
   if (tests && !answers.do && !answers.store && !answers.risk) {

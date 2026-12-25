@@ -52,7 +52,7 @@ export function readRun(events, now = Date.now()) {
 
 export function claude(mode, prompt, { resume, cwd = process.cwd(), bin = "claude" } = {}) {
   const env = Object.fromEntries(PASS.filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
-  Object.assign(env, { DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_PROMPT_CACHE_TTL: "5m", BASH_DEFAULT_TIMEOUT_MS: "300000", BASH_MAX_TIMEOUT_MS: "600000" });
+  Object.assign(env, { DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_PROMPT_CACHE_TTL: "5m", BASH_DEFAULT_TIMEOUT_MS: "120000", BASH_MAX_TIMEOUT_MS: "600000" });
   return new Promise((done) => {
     const p = spawn(bin, args(mode, resume), { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     const events = []; let rest = "", err = "";
@@ -68,8 +68,13 @@ export function claude(mode, prompt, { resume, cwd = process.cwd(), bin = "claud
     p.stdin.end(prompt);
   });
 }
-/** 진행을 로그에: 도구 이름만(내용은 공개 로그에 찍지 않는다). */
+/** 진행을 로그에: 도구 이름만(내용은 공개 로그에 찍지 않는다). 1분 넘게 걸린 명령만 앞머리를 적는다. */
+const began = new Map();
 function show(e) {
-  for (const c of e.type === "assistant" ? e.message?.content ?? [] : []) if (c.type === "tool_use") console.log(`[claude] ${c.name}`);
+  for (const c of Array.isArray(e.message?.content) ? e.message.content : []) {
+    if (c.type === "tool_use") { console.log(`[claude] ${c.name}`); began.set(c.id, [Date.now(), String(c.input?.command ?? c.name)]); }
+    const [at, what] = began.get(c.type === "tool_result" ? c.tool_use_id : null) ?? [Infinity];
+    if (Date.now() - at > 60_000) console.log(`[claude] ${Math.round((Date.now() - at) / 1000)}초 걸림: ${what.replace(/\s+/g, " ").slice(0, 160)}`);
+  }
   if (e.type === "result") console.log(`[claude] ${e.subtype} ${e.num_turns}번 $${(e.total_cost_usd ?? 0).toFixed(2)}`);
 }
