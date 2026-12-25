@@ -13,8 +13,8 @@ export function github({ repo = process.env.GITHUB_REPOSITORY, read = process.en
         res = await fetchFn(url, { method, headers: { authorization: `Bearer ${auth}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
       } catch (e) { err = e; }
       if (res?.ok) return res.status === 204 ? null : raw ? Buffer.from(await res.arrayBuffer()) : res.json();
-      if (res?.status === 404 && missing) return null;
       const text = res ? (await res.text()).slice(0, 300) : String(err?.message);
+      if (missing && (res?.status === 404 || /Reference does not exist/.test(text))) return null;
       const limited = res && [403, 429].includes(res.status) && /rate limit/i.test(text);
       // POST는 한도로 거절된 때만 다시 한다(이미 됐을 수 있는 요청을 두 번 하지 않게).
       if (i < waits.length && (limited || (method !== "POST" && (!res || res.status >= 500)))) { await sleep(limited ? Math.max(waits[i], 60_000) : waits[i]); continue; }
