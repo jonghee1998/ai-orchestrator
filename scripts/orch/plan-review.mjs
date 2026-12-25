@@ -19,6 +19,7 @@ import { reviseNote } from "./reconcile.mjs";
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { planBase, baseNote } from "./prewrite.mjs";
 import { auditFixOn, auditFixReady, auditFixText, rememberPlain } from "./plan-revise.mjs";
+import { shortOn, shortWhyNot } from "./short-path.mjs";   // 2.263.0
 import { selfWritten, readPhases, roadmapCheck, startPlan } from "./work-source.mjs";
 import { askedBy } from "./ask.mjs";
 import { draftOn, draftWhyNot } from "./draft.mjs";
@@ -73,7 +74,8 @@ export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = 
   if (sw.paused) return { skip: true, reason: "전체 일시정지 중" };
   if (sw.lock) return { skip: true, reason: sw.lock };   // 2.103.0 주간 사용량 잠금
   // 2.143.0 화면 시안: AI 감사 없이 자동 검사(lintPlan: 한 단계·화면 파일만)로만 판정한다 — 사진까지 빨리 가게.
-  if (parsed.plan.kind === "mockup") return { skip: false, round: prev.length + 1, reviewer: "mechanical", hash, plan: parsed.plan, previous: prev.at(-1) ?? null };
+  // 2.263.0 짧은 길: 감사 없이 바로(시킨 일만 — 스스로 찾은 일은 로드맵 일인지 감사가 봐야 한다).
+  if (parsed.plan.kind === "mockup" || goesShort(issue, parsed.plan, env)) return { skip: false, round: prev.length + 1, reviewer: "mechanical", hash, plan: parsed.plan, previous: prev.at(-1) ?? null };
   // 2.36.0: 저장소 Codex 한도 메모가 아직 유효하면 Codex를 시도하지 않고 바로 Claude가 감사한다.
   // 2.150.0: "지금 Codex를 쓸 수 있나"는 core.codexUsable 한 곳 판단.
   const codexOk = C.codexUsable({ sw, hasKey: !!hasCodexKey, memoUntil: codexLimitedUntil, nowMs }).ok;
@@ -84,6 +86,8 @@ export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = 
   const notes = last ? reviseNote(comments, String(env.GITHUB_REPOSITORY ?? "").split("/")[0], last.round) : null;
   return { skip: false, round: prev.length + 1, reviewer, hash, plan: parsed.plan, previous: last ? { ...last, ...(notes ? { notes } : {}), ...(prev.length >= 2 && prev.slice(-2).every(auditedBefore) ? { twice: true } : {}) } : null };
 }
+
+export const goesShort = (issue, plan, e) => shortOn(e) && !selfWritten(issue) && !C.shortBlocked(plan);
 
 export const REVIEW_SCHEMA = {
   type: "object",
@@ -297,7 +301,7 @@ async function publish() {
     plan = parsed.ok ? parsed.plan : null;
     const lint = plan ? C.lintPlan(plan, readImpactMap()) : [];
     linted = lint.length > 0;
-    if (lint.length) { review.findings = [...review.findings, ...lint]; review.verdict = "REVISE"; }
+    if (lint.length) { review.findings = [...review.findings, ...lint]; if (!mechanical || plan.kind) review.verdict = "REVISE"; }   // 2.263.0 짧은 길: 적어만 두고 바로 시작
   }
   const parts = plan && planHash(plan) === env.HASH ? planParts(plan) : null;   // 2.200.0: 감사하는 사이 본문이 바뀌었으면 남기지 않음(모름)
   const cap = review && plan ? roundCap(plan, review.findings, review.verdict) : MAX_ROUNDS;

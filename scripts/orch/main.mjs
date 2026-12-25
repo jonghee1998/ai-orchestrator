@@ -30,6 +30,7 @@ import { startPlan, selfWritten, readAuto, closeHeld, asPicked, readFound, nextU
 import { nearlyDone, prewritten, baseLost } from "./prewrite.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
 import { draftBranch, draftOn, takeDraft, startDraft, firstStep, isDraftTitle, DRAFT_STEP, DRAFT_RULE } from "./draft.mjs";   // 2.253.0 감사받는 동안 쓴 초안
+import { shortOn, shortText, askText, askAnswer } from "./short-path.mjs";   // 2.263.0 짧은 길
 import { joinOn, joinBody, joinedText } from "./join-steps.mjs";   // 2.249.0 이어지는 스텝을 한 번에
 import { previousReviews, planHash, autoNext, capAfter, MAX_ROUNDS } from "./plan-review.mjs";
 import { readTestSwitches, withTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
@@ -1059,6 +1060,12 @@ async function startRun(run, sender) {
         `▶️ 재개: 최종 PR #${pr.number}의 Claude 재검수를 다시 진행합니다.`);
       await markRunning(run);
       return evaluateRecheck(await loadRun(run.n), pr);
+    } else if (st.blockKind === "ask" && pr?.state === "open") {   // 2.263.0: 사용자가 답했으면 그대로 고치고, 답 없이 이어 가면 지금대로 통과
+      const said = askAnswer(await gh().all(`/issues/${run.n}/comments`), { owner: OWNER, since: st.blockedAt, logMark: C.LOG_MARK });
+      await save(run, { status: "reviewing", reason: null, askSaid: said ? `${st.reason}\n\n답: ${said}`.slice(0, 4000) : null, ...pinNow() }, said ? "▶️ 재개: 답해 주신 대로 고칩니다." : "▶️ 재개: 지금 만든 그대로 이어 갑니다.");
+      await markRunning(run);
+      if (said) return onFail(await loadRun(run.n), pr, "사용자가 다른 쪽을 골랐습니다", { note: `사용자의 답(이대로 고친다):\n${said}` });
+      return evaluatePR(pr.number);
     } else if (st.blockKind === "review" && pr?.state === "open") {
       await save(run, { status: "reviewing", reason: null, reviewRequestedAt: now(), nudged: [], claudeReviewFor: null, codexReviewFor: null, codexFallbackFor: null, codexFallbackWhy: null, claudeRetried: [], ...pinNow() },
         `▶️ 재개: PR #${pr.number} 재검증을 요청했습니다.`);
@@ -1193,13 +1200,14 @@ async function freshStart(run) {
     if (probs.length) return block(run, `화면 시안 계획 규칙에 맞지 않아 시작하지 않습니다: ${probs.map((p) => p.body.replace(/^\[자동 검사\]\s*/, "")).join(" / ")}`, null, "plan", { step: null });
   }
   // 2.249.0 [시간]: 한 줄로 이어지는 작은 스텝은 한 번에 만든다. 본문의 계획도 같은 저장에서 바뀐다(save).
-  const joined = joinOn(env) ? joinBody(run.issue.body) : null;
+  const wasSteps = run.plan.steps.length, notShort = shortOn(env) ? C.shortBlocked(run.plan) : "꺼짐";   // 2.263.0 짧은 길
+  const joined = !notShort ? joinBody(run.issue.body, { short: true }) : joinOn(env) ? joinBody(run.issue.body) : null;
   if (joined) {
     run.plan = joined.plan;
     run.issue = { ...run.issue, body: joined.body };
     run.joined = joined.groups;
   }
-  const joinNote = joined ? `\n\n${joinedText(joined.groups)}` : "";
+  const joinNote = !joined ? "" : `\n\n${joined.plan.short ? shortText(wasSteps) : joinedText(joined.groups)}`;
   const main = await gh().get("/git/ref/heads/main");
   try {
     await gh().post("/git/refs", { ref: `refs/heads/${C.runBranch(run.n)}`, sha: main.object.sha }, { retry: true });
@@ -1522,6 +1530,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   if (d.action === "wait") return { run, pr, codex: review.source === "codex" ? review : codex, fallback: review.source === "claude" };
   if (d.action === "block") return block(run, d.reason, codex.url ?? pr.html_url, "review");
   // 2.106.0: Codex 앱이 사용량 한도로 이 head를 검수하지 못했으면(codexVerdict status usage_limit) 통과 기록에 따로 남긴다.
+  if (d.action === "pass" && run.plan.short && review.asks?.length && !st.askedFor) return block(run, askText(review.asks), pr.html_url, "ask", { askedFor: pr.head.sha });   // 2.263.0 한 계획에 한 번만
   if (d.action === "pass") return onPass(run, pr, review.source === "claude" ? "claude" : "codex", { appLimit: codex.status === "usage_limit", appOnly: review === codex });
   // 2.164.0: 검수는 통과·대기인데 검사가 시간 초과·취소나 설치 단계 실패로만 끝났으면 고치지 않고 한 번 다시 돌린다(검수 FAIL이면 어차피 고침).
   if (review.result !== "fail" && ci.result === "failure" && (await rerunInfraChecks(run, pr, stepChecks, "스텝"))) return { run, pr, codex: review.source === "codex" ? review : codex, fallback: review.source === "claude" };
@@ -3547,10 +3556,11 @@ async function prepare() {
   // 2.129.0 미리 검수: 어려운 스텝(동시 실행·대기 뒤 모양)이면 PR 열기 전에 다른 Claude 세션이 검수한다(prereview.mjs gate가 모양을 보고 정함).
   // 정식 검수와 같은 지시를 쓰려고 여기서 만들어 둔다. 변경 범위 기준은 이 작업의 시작 커밋.
   // 2.143.0 화면 시안: 미리 검수(검수 지시 파일이 없으면 건너뜀)·경우 표 검사를 하지 않는다는 표시. 금지 문구·검증 명령 검사는 그대로.
-  if (isMockup(run.plan)) { try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", MOCKUP_MARK), ""); } catch (e) { log(`시안 표시 못 남김: ${e.message}`); } }
+  // 2.263.0 짧은 길도 같다(경우 표·미리 검수 없음).
+  if (isMockup(run.plan) || run.plan.short) { try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", MOCKUP_MARK), ""); } catch (e) { log(`시안 표시 못 남김: ${e.message}`); } }
   // 2.206.0: 다른 스텝이 맡지 않은 문서를 빠뜨렸는지 구현 직후에 보도록(case-check.docMisses) 아직 안 끝난 스텝의 경로를 남긴다.
   else try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", C.LATER_PATHS_FILE), JSON.stringify(C.laterPaths(run.plan, step, run.state?.passed ?? st.passed))); } catch (e) { log(`남은 스텝 경로 못 남김: ${e.message}`); }
-  if (mode === "implement" && !isMockup(run.plan)) {
+  if (mode === "implement" && !isMockup(run.plan) && !run.plan.short) {
     try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base.md"), pytestRule(C.reviewPrompt(run.plan, step, git("rev-parse", "HEAD"), { reviewer: "claude", pre: true }), splitsPytest("."), C.PYTEST_TEXTS)); }
     catch (e) { log(`미리 검수 지시 못 만듦(건너뜀): ${e.message}`); }
     const together = preGather(run, step);   // 2.261.0: 모은 스텝을 함께 볼 때의 계획 보기(없으면 null)
@@ -3731,7 +3741,7 @@ async function commitAndPush() {
   // 2.107.0 경우 먼저: .orch/CASES.md(코드보다 먼저 쓴 경우 표)를 지우기 전에 기계로 확인해 SUMMARY에 붙인다 — 검수자가 표와 빠진 것을 본다.
   // 모자라면 이미 같은 작업 안에서 'Claude (경우 표 채우기)'가 한 번 더 돌았다(engine-claude-work). 여기는 마지막 결과를 남길 뿐 막지 않는다.
   let caseNote = "";
-  if (!blocked && !merging0 && startSha) {
+  if (!blocked && !merging0 && startSha && !fs.existsSync(path.join(env.RUNNER_TEMP ?? ".", MOCKUP_MARK))) {
     try {
       const { rows, res } = checkCasesNow({ startSha, mode: env.MODE, execFile: path.join(env.RUNNER_TEMP ?? ".", "claude-execution-output.json") });
       caseNote = casesNote(res, rows, { mode: env.MODE });
@@ -4069,14 +4079,14 @@ async function reviewPrepare() {
   if (env.REVIEWER === "codex") {
     // Direct Codex review (2.17.0): only step reviews; the final-PR re-check stays Claude's (the other AI).
     const tmp = env.RUNNER_TEMP ?? ".";
-    fs.writeFileSync(path.join(tmp, "review-prompt.md"), C.reviewPrompt(run.plan, st.step, base, { reviewer: "codex", previous }));
-    fs.writeFileSync(path.join(tmp, "review-schema.json"), JSON.stringify(C.REVIEW_SCHEMA));
+    fs.writeFileSync(path.join(tmp, "review-prompt.md"), C.reviewPrompt(run.plan, st.step, base, { reviewer: "codex", previous, said: st.askSaid }));
+    fs.writeFileSync(path.join(tmp, "review-schema.json"), JSON.stringify(C.reviewSchema(run.plan)));
     return;
   }
   // 2.93.0: 최종 PR 검수 지적 수정 뒤 재검수는 고친 지적(그 커밋의 Codex 앱 인라인 지적 + 앞 커밋 엔진 FAIL 지적)을 먼저 확인한다.
   const finalReview = recheck && st.finalReviewFix ? await finalReviewFindings(prNumber, st.fixFrom, sha).catch((e) => (log(`final review findings read failed: ${e.message}`), [])) : null;
   const reasons = Object.fromEntries((st.recheck ?? []).map((id) => [id, C.provisionalReason(st.stepInfo?.[id])]).filter(([, r]) => r));
-  setOutput("prompt", pytestRule(recheck ? C.recheckPrompt(run.plan, st.recheck ?? [], base, { finalReview, reasons }) : C.reviewPrompt(run.plan, st.step, base, { previous }), splitsPytest("."), C.PYTEST_TEXTS));
+  setOutput("prompt", pytestRule(recheck ? C.recheckPrompt(run.plan, st.recheck ?? [], base, { finalReview, reasons }) : C.reviewPrompt(run.plan, st.step, base, { previous, said: st.askSaid }), splitsPytest("."), C.PYTEST_TEXTS));
 }
 
 async function finalReviewFindings(prNumber, fixFrom, head) {
@@ -4101,7 +4111,7 @@ async function reviewPublish() {
   const why = reviewer === "codex" ? `Codex: ${C.oneLine(env.CODEX_NOTE || (env.CODEX_OK === "true" ? "결과 형식 오류" : "실행 실패"), 200)}` : `Claude 실행 결과: ${env.CLAUDE_OUTCOME}`;
   const summary = parsed?.summary ?? `검수 결과 파일이 없거나 형식이 잘못되었습니다 (${why}).`;
   await ro().post(`/issues/${env.PR}/comments`, {
-    body: C.claudeReviewComment({ sha, verdict, summary, findings: parsed?.findings ?? [], runUrl: RUN_URL, tools: env.TOOLS ?? "", reviewer,
+    body: C.claudeReviewComment({ sha, verdict, summary, findings: parsed?.findings ?? [], asks: parsed?.asks ?? [], runUrl: RUN_URL, tools: env.TOOLS ?? "", reviewer,
       limitUntil: verdict === "ERROR" ? C.validLimitUntil(reviewer === "codex" ? env.CODEX_LIMIT_UNTIL : env.CLAUDE_LIMIT_UNTIL) : null }),
   });
   log(`${reviewer} review ${verdict} for ${sha.slice(0, 7)}`);

@@ -1356,7 +1356,7 @@ test("stale publish after cancel is a no-op; forged Codex marker is ignored", as
 // ---------------------------------------------------------------- ON/OFF switches
 
 const withSwitches = async (vars, fn) => {
-  const keys = [...new Set([...Object.keys(vars), "ORCH_SONNET", "ORCH_OPUS", "ORCH_CODEX", "ORCH_PAUSED", "ORCH_AUTO", "ORCH_CODEX_DEV", "ORCH_PARALLEL", "ORCH_CLAUDE_LOCK", "ORCH_JOIN_STEPS", "ORCH_ONE_PR", "ORCH_GATHER", "ORCH_ASK", "ORCH_HAS_CODEX_KEY"])];   // 2.262.0: 넘겨받은 것은 모두 되돌린다(목록에 없는 스위치가 다음 시험까지 켜져 있었다)
+  const keys = [...new Set([...Object.keys(vars), "ORCH_SONNET", "ORCH_OPUS", "ORCH_CODEX", "ORCH_PAUSED", "ORCH_AUTO", "ORCH_CODEX_DEV", "ORCH_PARALLEL", "ORCH_CLAUDE_LOCK", "ORCH_JOIN_STEPS", "ORCH_ONE_PR", "ORCH_GATHER", "ORCH_SHORT", "ORCH_ASK", "ORCH_HAS_CODEX_KEY"])];   // 2.262.0: 넘겨받은 것은 모두 되돌린다(목록에 없는 스위치가 다음 시험까지 켜져 있었다)
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   Object.assign(process.env, vars);
   try { await fn(); } finally { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } }
@@ -9866,4 +9866,52 @@ test("2.250.0 부탁 라벨(orch:ask): 열린 것·닫힌 것은 계획 쓰기�
   r = await put(ask({ labels: [] }));
   assert.deepEqual([r.calls, r.note], [0, ""], "그새 라벨을 뗀 것만 조용히");
   for (const i of Object.values(db.issues)) i.labels = i.labels.map((l) => (l.name ? l : { name: l })).filter((l) => l.name !== "orch:ask");
+});
+
+// ---------------------------------------------------------------- 2.263.0 짧은 길 (기본 끔)
+const shortPlan = (extra = {}) => { const j = JSON.parse(/```json\n([\s\S]*?)```/.exec(plan(3, { context: "맥락", ...extra }))[1]); j.steps.forEach((s, i) => { s.paths = [`src/s${i + 1}/`]; }); return "```json\n" + JSON.stringify(j) + "\n```"; };
+const onShort = (fn, o = {}) => onGather(async (t) => {
+  const say = (head, o2 = {}) => { const pr = state(t.n).pr; db.addComment(pr, C.claudeReviewComment({ sha: head, verdict: "PASS", summary: "ok", findings: [], runUrl: "u", ...o2 }), ACTIONS);
+    return fire("workflow_run", { workflow: { name: "claude-review" }, workflow_run: { name: `claude-review #0 pr ${pr}`, display_title: `claude-review #0 pr ${pr}`, conclusion: "success" } }); };
+  await fn({ ...t, say });
+}, { body: shortPlan(), ...o, vars: { ORCH_SHORT: "on", ORCH_CODEX: "off", ...o.vars } });
+
+test("2.263.0 [순서] 짧은 길: 단계 셋을 상한과 상관없이 하나로 합쳐 큰 모델 하나가 만들고, 검수 한 번·CI 한 번으로 main에 바로 들어간다", async () => {
+  await onShort(async ({ n, write, say, landed, headOf }) => {
+    const p = C.parsePlan(db.issues[n].body).plan;
+    assert.deepEqual([p.short, p.steps.length, p.steps[0].model, p.steps[0].paths], [true, 1, C.MODEL_HEAVY, ["src/s1/", "src/s2/", "src/s3/"]]);
+    assert.ok(saidOn(n, /⚡ 짧은 길[^\n]*단계 3개를 하나로/));
+    await write(1); assert.equal(db.issues[state(n).pr].base.ref, "main");
+    await say(headOf(1));
+    assert.equal(state(n).status, "done"); assert.equal(landed().length, 1); assert.deepEqual(workDispatches(n), ["implement:1"]);
+  });
+});
+
+test("2.263.0 [설정·경로] 끄거나, 돈·자료 지우기·권한 일이거나, 바꿀 경로를 모르면 지금 길 그대로다", async () => {
+  for (const [body, vars] of [[shortPlan(), { ORCH_SHORT: "" }], [shortPlan(), { ORCH_SHORT: "maybe" }], [shortPlan({ goal: "주문 수량 고치기" }), {}], [shortPlan({ goal: "오래된 시세 자료를 지운다" }), {}], [plan(3), {}]]) await onShort(async ({ n }) => {
+    const p = C.parsePlan(db.issues[n].body).plan; assert.equal(p.short, undefined); assert.equal(p.steps.length, 3);
+  }, { body, vars });
+});
+
+test("2.263.0 [경우] 뜻이 갈리면 합치지 않고 멈춰 묻는다: PM AI를 부르지 않고, 답 없이 이어 가면 그대로 통과, 답하면 그 답으로 고치고 다시 묻지 않는다", async () => {
+  const asks = ["세 단어 이름은 ML인가요, MK인가요?"];
+  for (const answer of [null, "MK로 해 줘"]) await onShort(async ({ n, write, say, landed, headOf }) => {
+    await write(1); await say(headOf(1), { asks });
+    assert.deepEqual([state(n).status, state(n).blockKind, landed().length], ["blocked", "ask", 0]); assert.ok(saidOn(n, /ML인가요, MK인가요/));
+    assert.ok(!state(n).unblockAt, "PM AI가 대신 답하지 않는다"); await fire("schedule", {}); assert.equal(state(n).status, "blocked", "순찰도 넘기지 않는다");
+    if (answer) db.addComment(n, answer, { login: "o" });
+    await go(db.issues[n]);
+    if (!answer) { assert.equal(state(n).status, "done"); assert.equal(landed().length, 1); return; }
+    assert.equal(state(n).status, "fixing"); assert.match(state(n).fixNote, /MK로 해 줘/); assert.match(state(n).askSaid, /ML인가요[\s\S]*답: MK로 해 줘/);
+    db.issues[state(n).pr].head.sha = db.refs[C.stepBranch(n, 1)] = H("b7f1"); await publish(n, "fix", 1); ciPass(H("b7f1"));
+    await say(H("b7f1"), { asks });
+    assert.equal(state(n).status, "done", "한 계획에 한 번만 묻는다");
+  });
+});
+
+test("2.263.0 [경로] 구현 준비: 짧은 길이면 지시가 짧고, 경우 표·미리 검수를 건너뛰는 표시가 남고, 미리 검수 지시는 없다. 끄면 지시에 짧은 길 말이 없다", async () => {
+  const on = await prepareModel(shortPlan(), { ORCH_SHORT: "on", ORCH_CODEX: "off" }), off = await prepareModel(shortPlan(), { ORCH_CODEX: "off" });
+  assert.match(on.prompt, /이 대화 하나에서 끝까지[\s\S]*### 3부[\s\S]*## 부탁 대조/); assert.doesNotMatch(on.prompt, /CASES\.md/);
+  assert.equal(on.file("orch-mockup"), ""); assert.equal(on.file("review-base.md"), null); assert.match(on.model, /opus/);
+  assert.match(on.prompt, /`\.github\/`·`scripts\/orch\/`/); assert.doesNotMatch(off.prompt, /짧은 길|부탁 대조/); assert.equal(off.file("orch-mockup"), null); assert.ok(off.file("review-base.md"));
 });

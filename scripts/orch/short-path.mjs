@@ -1,0 +1,64 @@
+// 짧은 길 (엔진 2.263.0, 기본 끔): 엔진의 시작과 끝은 그대로 두고 가운데만 건너뛴다. 결정적, AI 호출 없음.
+//
+// 문제: 계획 하나를 AI 여럿이 나눠 맡으며 저마다 저장소를 처음부터 다시 읽었다(두 단계 계획 28.3분·$5.31에 AI 9번).
+// 고침: 단계를 모두 하나로 합쳐 AI 하나가 끝까지 만들고, 독립 검수 한 번과 CI 한 번으로 확인한다.
+//   건너뛰는 것: 계획 감사·고치기, 단계 나누기, 경우 표 채우기, 미리 검수.
+//   그대로인 것: 승인(orch:go)·취소·일시정지·한도 이어 가기·계획끼리 겹침 차례·경로와 명령 막기·독립 검수·CI·화면 사진 확인·반영.
+// 계획 감사가 없으니 검수가 부탁 글에서 요구를 직접 뽑아 맞춰 보고(SHORT_CHECK), 뜻이 정말 갈리면 사용자에게 묻고 멈춘다(asks).
+// 계획 본문의 "short": true가 표시다(엔진이 적음). 그 뒤 만들기·고치기·검수 지시는 이 표시만 본다 — 도중에 스위치를 바꿔도 하던 계획은 그대로.
+import { onlyOn } from "./test-switches.mjs";
+
+export const shortOn = (e = {}) => onlyOn(e, "ORCH_SHORT");
+
+/** 틀리면 되돌리기 어려운 일: 돈·주문, 로그인·권한, 배포, DB 모양(목표·제목에 있으면) / 자료 지우기(지시 어디에든). 모르면 지금 길. */
+const RISKY = /주문|매매|매수|매도|체결|결제|송금|입금|출금|잔고|계좌|마이그레이션|스키마|데이터베이스|로그인|인증|비밀번호|비밀값|권한|보안|배포|삭제|초기화|(?<![\w./-])(?:orders?|trad(?:e|ing)|payments?|billing|migrations?|schema|sql|supabase|database|auth\w*|login|password|secrets?|permissions?|security|deploy\w*|delete|reset)(?![\w-])/i;
+const WIPES = /(?:데이터|자료|기록|이력|시세|테이블|행|DB|사용자|계정|파일|백업|저장된 값)[^\n.]{0,12}(?:삭제|지운다|지우고|지워|비운다|비우고|초기화)|\b(?:delete\s+from|drop\s+table|truncate)\b/i;
+
+/** 짧은 길로 가면 안 되는 이유. null이면 짧은 길. unwritable: 구현 AI가 못 고치는 경로인가. */
+export function shortWhyNot(plan, { riskOf, unwritable = () => false } = {}) {
+  if (!plan?.steps?.length) return "계획을 읽지 못함";
+  if (plan.kind) return "화면 시안";
+  for (const s of plan.steps) {
+    if (!s.paths?.length) return `스텝 ${s.id}에 바꿀 경로가 없어 위험한 일인지 모름`;
+    const bad = s.paths.find(unwritable);
+    if (bad) return `구현 AI가 고칠 수 없는 경로 ${bad}`;
+    const risk = riskOf(s);
+    if (risk) return risk;
+  }
+  const hit = RISKY.exec([plan.goal, ...plan.steps.map((s) => s.title)].join("\n")) ?? WIPES.exec([plan.goal, ...plan.steps.flatMap((s) => [s.title, s.task, ...s.done_when])].join("\n"));
+  return hit ? `위험한 일일 수 있는 말 '${hit[0]}'` : null;
+}
+
+export const shortText = (n) => `⚡ 짧은 길(엔진 2.263.0): ${n > 1 ? `단계 ${n}개를 하나로 합쳐 ` : ""}AI 하나가 끝까지 만들고, 독립 검수 한 번과 CI 한 번으로 확인합니다. 계획 감사와 미리 검수는 하지 않습니다.`;
+
+/** 만들기·고치기 지시의 일하는 방법(보통 작업 규칙 대신). shell·tools: 보통 지시와 같은 문장. */
+export const shortRules = (step, { shell, tools, wording = "" }) => [
+  "## 일하는 방법 (짧은 길, 엔진 2.263.0 — 이것이 전부다)",
+  "1. 필요한 파일을 한꺼번에 읽는다(여러 Read를 한 번에). 지시가 본보기로 든 파일부터.",
+  "2. 부탁 자체에 빠진 경우가 있는지 먼저 따진다: 빈 값·이상한 값·읽기 실패, 범위 밖, 순서, 경계. 읽지 못한 값이나 모르는 상태가 정상처럼 보이거나, 자료·대상이 조용히 빠지는 곳은 드러나는 쪽으로 정한다.",
+  "3. 코드와 테스트를 같이 쓴다. 따져 본 경우마다 지키는 테스트가 있게. 새 테스트 가운데 핵심 두세 개는 코드를 잠깐 틀리게 바꿔 실패하는지 본다.",
+  "4. 바꾼 코드의 테스트만 돌리다가, 끝내기 전에 완료 기준에 적힌 테스트 명령을 한 번 돌린다. 저장소 전체 `npm test`는 돌리지 않는다(CI가 같은 커밋에서 돌린다).",
+  "5. 처음 보는 검수자처럼 `git diff`와 완료 기준을 맞춰 보고 틀린 것을 고친다. 이번 변경으로 틀린 말이 된 문서·주석·화면 글이 다른 곳에 남았는지 grep으로 찾는다.",
+  "6. `.orch/SUMMARY.md`를 쓴다: `## 변경 요약`(3~5줄), `## 부탁 대조`(부탁 글의 요구를 하나도 빠짐없이 한 줄씩: 요구 — 지키는 코드 위치 — 지키는 테스트. '그대로 둔다'·'하지 않는다'도 요구다), `## 부탁과 다르게 정한 것`(없으면 없음, 있으면 이유), `## 완료 기준 확인`(항목별 ✅/❌와 근거). 못 끝내면 `.orch/BLOCKED.md`에 이유와 사람이 정할 것을 적고 멈춘다.",
+  "## 규칙",
+  `- 바꿔도 되는 곳: ${step.paths.map((p) => `\`${p}\``).join(", ")}와 그 변경에 꼭 따라오는 문서·테스트. \`.github/\`·\`scripts/orch/\`·\`.claude/\`는 고치지 않는다. 커밋·푸시·브랜치·PR은 엔진이 한다. 지울 파일은 \`git rm <경로>\`.`,
+  shell, tools, wording,
+].filter(Boolean);
+
+/** 검수 지시에 더하는 말: 계획 감사가 없어 부탁과 결과가 맞는지는 이 검수가 마지막으로 본다. */
+export const SHORT_CHECK = `## 부탁 대조 (이 검수에서 가장 먼저, 위 규칙보다 우선)
+계획 검수가 따로 없으니 부탁과 결과가 맞는지는 이 검수가 마지막으로 본다.
+1. 커밋 메시지와 만든 AI의 표를 읽기 전에, 위 목표·작업 설명·완료 기준에서 요구를 하나씩 직접 뽑는다(이름·숫자·문구, '그대로 둔다', '하지 않는다'까지).
+2. 요구마다 지키는 코드 줄을 찾는다. 테스트 통과나 만든 AI의 ✅는 근거가 아니다. 이번에 바뀌거나 지워진 테스트의 기대값이 부탁과 같은지, 문서와 코드가 같은지도 본다.
+3. 그다음 만든 AI의 '부탁 대조' 표와 견준다. 표에 없는 요구, 표와 다른 코드가 있으면 적는다.
+### 판정
+- FAIL: 부탁한 것이 빠졌거나 다르게 됐거나, 부탁에 없는 동작이 바뀌었거나, 자료·대상·오류가 조용히 버려져 화면·결과에서 정상처럼 보인다(실제로 들어올 수 있는 입력일 때). 이미 있는 테스트가 까닭 없이 지워지거나 약해진 것도.
+- PASS + asks: 부탁 글이 두 가지로 읽히고, **흔한 입력에서 사용자가 보는 결과가 달라지며**, 저장소나 부탁의 다른 말로도 어느 쪽인지 정할 수 없을 때만. "asks"에 사용자가 바로 고를 수 있는 물음 하나를 쉬운 말로, 두 경우의 결과 예와 함께 적는다.
+- 드문 입력, 말투·이름·모양 차이, 한쪽이 더 자연스러운 해석, 부탁이 분명히 시킨 것은 asks가 아니다. summary 끝에 '참고:'로만 적는다.
+결과 JSON에 "asks":["…"]를 더한다(없으면 빈 배열).`;
+
+export const askText = (asks) => `부탁이 두 가지로 읽혀 확인이 필요합니다. 코드는 검수와 CI를 통과했습니다.\n${asks.map((a) => `- ${a}`).join("\n")}\n\n지금대로 좋으면 그냥 이어 가면 되고, 바꾸려면 이 Issue에 어느 쪽인지 댓글로 적은 뒤 이어 가면 그대로 고칩니다.`;
+/** 멈춘 뒤 소유자가 단 댓글(엔진 글·표시 글은 뺌). 없으면 "". */
+export const askAnswer = (comments, { owner, since, logMark }) => (comments ?? [])
+  .filter((c) => c.user?.login === owner && Date.parse(c.created_at) >= Date.parse(since) && !String(c.body).startsWith(logMark) && !/^\s*<!--/.test(String(c.body)))
+  .map((c) => String(c.body).trim()).filter(Boolean).join("\n\n");
