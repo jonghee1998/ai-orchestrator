@@ -86,7 +86,8 @@ const ACTS = {
     await wake(gh, c.n, s, phase, now);
   },
   async resume(gh, c, { now }) {
-    const s = c.state ?? newState(now);
+    if (!c.state) return ACTS.start(gh, c, { now });   // 카드인지부터 본다
+    const s = c.state;
     if (!s.until) s.tries += 1;   // 한도를 기다린 것은 실패로 세지 않는다
     note(s, s.until ? "사용량 한도가 풀려 이어서 함" : "끊긴 일을 이어서 함");
     await gh.label(c.n, [], [LABEL.go]);

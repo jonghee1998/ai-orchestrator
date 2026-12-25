@@ -140,3 +140,8 @@ test("직접 멈춘 일은 멈춤을 떼고 orch:go까지 붙여야 다시 한�
   issues[0].labels.push({ name: "orch:go" });
   await turn(); assert.equal(runs(), 1);
 });
+test("상태가 없는데 일하는 중으로 적힌 Issue는 카드인지부터 본다", async () => {
+  const gh = fake([{ number: 1, state: "open", title: "옛 계획", body: "카드가 아님", labels: [{ name: "orch:run" }] }]);
+  await desk(gh, { owner: "me", now: NOW, log() {} });
+  assert.deepEqual(gh.log.filter((l) => l.startsWith("run")), []);
+});

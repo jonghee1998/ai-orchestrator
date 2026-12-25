@@ -1,9 +1,9 @@
 // 사진 확인: 자동 검사가 찍은 화면 사진을 main의 사진과 견주고, 다른 것만 전후로 나란히 올려 보여 드린다.
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pixels } from "./pixels.mjs";
 
 export const BRANCH = "orch-photos";
 const KEEP = 10, SHOW = 6, MAX = 8 * 1024 * 1024;
@@ -25,13 +25,12 @@ async function shots(gh, runId) {
   }
   return out.size ? out : null;
 }
-const hash = (b) => createHash("sha256").update(b).digest("hex");
 /** 폰 사파리 → 폰 크롬 → 나머지 차례. */
 const rank = (n) => (/webkit/.test(n) ? 0 : 1) + (/-390\.png$/.test(n) ? 0 : /-3\d\d\.png$/.test(n) ? 2 : 4);
 
 export function diffShots(before, after) {
   const names = [...new Set([...(before?.keys() ?? []), ...after.keys()])];
-  return names.filter((n) => !before?.has(n) || !after.has(n) || hash(before.get(n)) !== hash(after.get(n))).sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : 1));
+  return names.filter((n) => !before?.has(n) || !after.has(n) || (pixels(before.get(n)) ?? n) !== pixels(after.get(n))).sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : 1));
 }
 
 /** 견줄 main 사진: 이 일이 시작한 바로 그 커밋의 것(찍는 중이면 기다림). 없으면 그 앞의 가장 새것. */
