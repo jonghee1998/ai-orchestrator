@@ -3632,23 +3632,31 @@ test("2.265.0 [경로] 계획이 어느 자리에 있든 멈춰 두면 순찰·�
     pass: async () => { const n = await started(), h = H("b2"); db.refs[C.stepBranch(n, 1)] = h; await publish(n, "implement", 1); ciPass(h); holdPlan(n); await codexSays(state(n).pr, h, "completed", false); await ciDone(state(n).pr); return { n, on: () => db.merges.length }; },
     // CI까지 통과한 최종 PR → 떼면 main에 합침
     final: async () => { const { n, final } = await finalizingRun("9"); holdPlan(n); ciPass(final.head.sha); await ciDone(final.number); return { n, on: () => db.merges.length }; },
+    // 최종 PR을 Claude가 다시 검수하는 중 → 떼면 검수를 부르고, 만든 것을 처음부터 다시 만들지 않음
+    recheck: async () => { const { n, final } = await finalizingRun("7"); setState(n, { status: "rechecking", recheck: [1, 2], pr: final.number, claudeReviewFor: null }); return { n, on: () => db.reviews.length }; },
+    // 반영을 기다리는 최종 PR → 자동 모드면 떼자마자 반영
+    merge: async () => { const { n, final } = await finalizingRun("6"); setState(n, { status: "awaiting_merge" }); ciPass(final.head.sha); return { n, on: () => db.merges.length }; },
+    // 동시에 도는 단계들 → 떼면 단계마다 다시 맡김
+    lanes: async () => { const i = db.newIssue(lanePlan(), OWNER, { title: "[plan] 레인" }), n = i.number; await go(i); db.workRuns = []; const st = state(n); for (const l of Object.values(st.lanes)) l.requestedAt = old(20); setState(n, { lanes: st.lanes }); return { n, on: () => db.dispatches.length }; },
     // 차례를 기다리던 계획, 처리 못 한 orch:go → 떼면 시작
     wait: async () => ({ n: db.newIssue(plan(1), OWNER, { title: "[plan] 차례", labels: [{ name: "orch:wait" }] }).number, on: () => db.dispatches.length }),
     cut: async () => { const n = db.newIssue(plan(1), OWNER, { title: "[plan] 끊김", labels: [{ name: "orch:starting" }] }).number; cutPlan(n, ["orch:go", "orch:starting"]); return { n, clears: true }; },
     missed: async () => { const n = db.newIssue(plan(1), OWNER, { title: "[plan] 놓침", labels: [{ name: "orch:go" }] }).number; cutPlan(n, ["orch:go"]); return { n, clears: true }; },
   };
-  for (const [k, make] of Object.entries(kinds)) await withSwitches({ ORCH_AUTO: "on" }, async () => {
+  for (const [k, make] of Object.entries(kinds)) for (const byGo of [false, true]) await withSwitches({ ORCH_AUTO: "on" }, async () => {
     closeAll(); db.labels.delete(C.CLAUDE_LIMIT_LABEL); db.labels.delete(C.CODEX_LIMIT_LABEL);
     const { n, on, clears } = await make();
     if (!labels(n).includes("orch:human")) holdPlan(n);
     const before = planTraces(n);
     await fire("schedule", {}); await fire("schedule", {});
     const after = planTraces(n);
+    if (clears && byGo) return;
     if (clears) { assert.deepEqual(labels(n), ["orch:human"], `${k}: 남은 시작 표시만 뗌`); assert.deepEqual({ ...after, labels: 0 }, { ...before, labels: 0 }, k); return; }
     assert.deepEqual(after, before, `${k}: 멈춰 둔 동안 그대로`);
-    dropLabelBy(n, "orch:human"); const was = on();
-    await fire("schedule", {});
-    assert.ok(on() > was, `${k}: 라벨을 떼면 이어 감`);
+    dropLabelBy(n, "orch:human"); const was = on(), done = Object.keys(state(n)?.passed ?? {});
+    await (byGo ? goBy(n) : fire("schedule", {}));
+    assert.ok(on() > was, `${k}: 라벨을 떼면${byGo ? " orch:go로 바로" : ""} 이어 감`);
+    for (const id of done) assert.ok(state(n).passed?.[id], `${k}: 통과한 단계 ${id}을 다시 만들지 않음`);
   });
   closeAll();
 });
@@ -3658,6 +3666,16 @@ test("2.265.0 [경로] 검수 중에 멈춘 계획을 라벨을 떼고 orch:go�
   holdPlan(n); db.refs[C.stepBranch(n, 1)] = H("b3"); await publish(n, "implement", 1);
   const was = db.reviews.length; dropLabelBy(n, "orch:human"); await goBy(n);
   assert.equal(db.reviews.length, was + 1); assert.equal(state(n).status, "reviewing"); closeAll();
+});
+
+test("2.265.0 [겹침] 멈춰 둔 사이 같은 곳을 바꾸는 다른 계획이 시작할 수 있고, 다시 시키면 차례를 기다리지 않고 함께 간다(정한 것 — ORCH_MANUAL 6장)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeAll(); const a = db.newIssue(plan(1), OWNER, { title: "[plan] A" }), b = db.newIssue(plan(1), OWNER, { title: "[plan] B" });
+    await go(a); holdPlan(a.number); db.workRuns = []; await go(b); assert.equal(state(b.number).status, "implementing");
+    rewind(a.number, 20); dropLabelBy(a.number, "orch:human"); const was = db.dispatches.length; await goBy(a.number);
+    assert.equal(db.dispatches.length, was + 1); assert.deepEqual([state(a.number).status, state(b.number).status], ["implementing", "implementing"]);
+  });
+  closeAll();
 });
 
 test("2.265.0 [겹침] 최종 PR을 판정하는 사이 멈춰 두면 main에 합치지 않는다. 멈춰 둔 계획의 최종 PR을 사람이 직접 합치면 완료로 적는다", async () => {

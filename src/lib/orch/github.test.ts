@@ -22,6 +22,8 @@ const issue = (extra: Partial<PlanIssue> = {}): PlanIssue => ({
 type Call = { method: string; path: string; body: unknown };
 /** Fake GitHub: serves the Issue + comments, records every request. */
 type FakeOpts = {
+  /** 멈춤 표시(orch:human) 떼기 응답(기본 200). */
+  unholdStatus?: number;
   labelStatus?: number; issueStatus?: number; saveFail?: Record<string, number>; wakeFail?: string[]; architecture?: Record<string, { status: number; body?: unknown }>;
   /** usage.yml runs?per_page=1 answers 200 { workflow_runs: [] } for any repo (unset → 404). */
   usageRuns?: boolean;
@@ -42,7 +44,7 @@ function fakeGitHub(i: PlanIssue, comments: PlanComment[] = [], opts: FakeOpts =
     if (method === "GET" && u.pathname === `/repos/${REPO}/issues/${i.number}`) return json(200, i);
     if (method === "GET" && u.pathname === `/repos/${REPO}/issues/${i.number}/comments`) return json(200, comments);
     if (method === "POST" && u.pathname === `/repos/${REPO}/issues/${i.number}/labels`) return json(opts.labelStatus ?? 200, [{ name: "orch:go" }]);
-    if (method === "DELETE" && u.pathname === `/repos/${REPO}/issues/${i.number}/labels/orch%3Ahuman`) return json(200, []);
+    if (method === "DELETE" && u.pathname === `/repos/${REPO}/issues/${i.number}/labels/orch%3Ahuman`) return json(opts.unholdStatus ?? 200, opts.unholdStatus ? { message: "no" } : []);
     if (method === "POST" && u.pathname === `/repos/${REPO}/issues`) return json(opts.issueStatus ?? 201, { number: 42, html_url: `https://github.com/${REPO}/issues/42` });
     // Switch writes for any repo: PATCH variable (saveFail[repo] = status) then orchestrator.yml dispatch (wakeFail).
     const sw = /^\/repos\/([^/]+\/[^/]+)\/actions\/(variables\/ORCH_[A-Z]+|workflows\/orchestrator\.yml\/dispatches)$/.exec(u.pathname);
@@ -76,6 +78,11 @@ test("approvePlan: 사람이 멈춰 둔 계획(orch:human)을 승인하면 멈�
   const g = fakeGitHub(issue({ labels: [{ name: "orch:human" }] }));
   assert.deepEqual(await approvePlan(REPO, 7, H, ENV, g.f), { ok: true, issue: 7 });
   assert.deepEqual(g.writes().map((c) => `${c.method} ${c.path}`), [`DELETE /repos/${REPO}/issues/7/labels/orch%3Ahuman`, `POST /repos/${REPO}/issues/7/labels`]);
+  const gone = fakeGitHub(issue({ labels: [{ name: "orch:human" }] }), [], { unholdStatus: 404 });
+  assert.deepEqual(await approvePlan(REPO, 7, H, ENV, gone.f), { ok: true, issue: 7 }, "그새 이미 떼어졌으면 그대로 시작");
+  assert.equal(gone.labelPosts().length, 1);
+  const down = fakeGitHub(issue({ labels: [{ name: "orch:human" }] }), [], { unholdStatus: 500 });
+  await assert.rejects(approvePlan(REPO, 7, H, ENV, down.f), GitHubError); assert.equal(down.labelPosts().length, 0, "못 뗐으면 시작한 것처럼 하지 않음");
 });
 
 test("approvePlan: an Issue already running (orch:run) is not_pending and gets no label", async () => {

@@ -635,7 +635,10 @@ export async function approvePlan(repo: string, issue: number, hash: string, env
   const plan = i && i.number === issue ? parsePendingPlan(repo, i, Array.isArray(comments) ? comments : []) : null;
   if (!plan) return { ok: false, error: "not_pending" };
   if (plan.hash !== hash) return { ok: false, error: "plan_changed" };
-  if (personHeld(i)) await call(f, token, "DELETE", `/repos/${repo}/issues/${issue}/labels/${encodeURIComponent(HOLD_LABEL)}`);
+  if (personHeld(i)) {
+    try { await call(f, token, "DELETE", `/repos/${repo}/issues/${issue}/labels/${encodeURIComponent(HOLD_LABEL)}`); }
+    catch (e) { if (!(e instanceof GitHubError && e.status === 404)) throw e; }   // 그새 이미 떼어짐
+  }
   await call(f, token, "POST", `/repos/${repo}/issues/${issue}/labels`, { labels: ["orch:go"] });
   return { ok: true, issue };
 }

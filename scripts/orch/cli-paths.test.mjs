@@ -29,6 +29,7 @@ globalThis.fetch = async (url, init = {}) => {
   fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ method, path: p, query: u.search, auth: init.headers?.Authorization, body: init.body ? JSON.parse(init.body) : null }) + "\\n");
   const r = routes.find((x) => x.method === method && new RegExp(x.path).test(p) && (!x.query || u.search.includes(x.query)));
   const status = r ? r.status ?? 200 : 404;
+  if (r?.seq) r.body = r.seq[Math.min((r.hits = (r.hits ?? 0) + 1), r.seq.length) - 1];   // 부를 때마다 다른 답
   let body = r ? r.body ?? {} : { message: "Not Found" };
   if (Array.isArray(body) && Number(u.searchParams.get("page") ?? 1) > 1) body = [];
   return new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -494,6 +495,18 @@ test("경로 점검(12-13) H12: pm-unblock publish — 결정 파일이 없거�
   assert.equal(c2.length, 1);
   assert.match(c2[0].body.body, /### 🤖 Claude\(Opus\) PM 점검 — 사람 판단 필요\n운영 DB 접속 정보가 필요함$/);
   assert.equal(sent(human.calls, "POST", /\/labels$/).length, 0);
+});
+
+test("2.265.0: pm-unblock publish — 재개 글을 쓰는 사이 사람이 멈추면 orch:go를 안 붙이고, 재개 표시도 남기지 않음(자동 재개 횟수·'이미 처리함'에 세지 않게)", () => {
+  const go = { files: { ".orch/PM_DECISION.json": JSON.stringify({ action: "resume", cause: "테스트 이름이 틀림", notes: [{ step: 1, text: "이름을 고칠 것" }] }) }, env: { ORCH_AUTO: "on", ISSUE: "12" } };
+  const ok = runCli("pm-unblock.mjs", ["publish"], [...unblockRoutes(12), { method: "PATCH", path: "^/issues/", body: {} }, { method: "POST", path: "/labels$", body: [] }], go);
+  assert.equal(ok.status, 0, ok.out); assert.equal(sent(ok.calls, "POST", /\/labels$/).length, 1, "멈춤이 없으면 전처럼 재개");
+  const free = blockedIssue(12), held = { ...free, labels: [...free.labels, { name: "orch:human" }] };
+  const r = runCli("pm-unblock.mjs", ["publish"], [{ method: "GET", path: "^/issues/12$", seq: [free, held] }, ...unblockRoutes(12), { method: "PATCH", path: "^/issues/", body: {} }], go);
+  assert.equal(r.status, 0, r.out); assert.equal(sent(r.calls, "POST", /\/labels$/).length, 0);
+  assert.match(sent(r.calls, "POST", /^\/issues\/12\/comments$/)[0].body.body, /pm-unblock:/);
+  const last = sent(r.calls, "PATCH", /^\/issues\/comments\/1$/).at(-1).body.body;
+  assert.match(last, /사람이 멈춰 둔 계획/); assert.doesNotMatch(last, /pm-unblock|orch:pm/);
 });
 
 // ---------------------------------------------------------------- pm-merge run (K8)

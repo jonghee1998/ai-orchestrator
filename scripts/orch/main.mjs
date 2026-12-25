@@ -473,7 +473,7 @@ async function holdWork(run, mode, reason) {
   const prev = run.state?.held;
   if (prev?.mode === mode && prev?.reason === reason) return;
   await save(run, { held: { mode, reason, since: now() } },
-    `⏸️ 대기 (Step ${run.state?.step ?? "-"}): ${reason}. ${reason === C.HELD_WHY ? "`orch:human` 라벨을 떼면" : C.isWeeklyLock(reason) ? "잠금이 풀리면" : "스위치가 다시 켜지면"} 자동으로 이어갑니다.`);
+    `⏸️ 대기 (Step ${run.state?.step ?? "-"}): ${reason}. ${C.holdEnds(reason)} 자동으로 이어갑니다.`);
 }
 
 /** 2.214.0: 지금 구현·수정을 누가 하나(core.pickImpl) — run 상태·저장소 메모·열쇠를 같은 모양으로 넣는 한 곳. */
@@ -804,7 +804,7 @@ async function block(run, reason, url, kind = "work", extra = {}) {
   // 멈춤 라벨이 없으면 PM이 재개(orch:go)해도 '이미 재개됨'으로 건너뛰므로 부르지 않는다(unblockAt이 비어 G12가 라벨을 맞춘 뒤 R15가 부른다).
   // 2.214.0: 켜진 PM 자리(Codex·Claude)가 모두 사용량 한도면 지금 부르지 않는다 — 같은 한도로 결정을 못 쓰고 '사람 판단 필요'로 끝나기 때문(퀀트 #714).
   // unblockAt이 비어 있으니 한도가 풀린 뒤 순찰 R15가 한 번 부른다(Claude 한도는 지킴이가 풀리는 시각에 순찰을 깨움).
-  const pmOpen = labelled && !C.HUMAN_BLOCK_KINDS.includes(kind) && !C.personHeld(run.issue) && unblockOpen(SW());   // 2.265.0: 사람이 멈춰 둔 계획은 진단하지 않는다(라벨을 떼면 R15가 부름)
+  const pmOpen = labelled && !C.HUMAN_BLOCK_KINDS.includes(kind) && !C.personHeld(run.issue) && unblockOpen(SW());   // 2.265.0: 사람이 멈춰 둔 계획은 진단하지 않는다(아직 안 불렀으니 라벨을 떼면 R15가 부름)
   const pmWait = pmOpen ? await pmDeferUntil(run) : null;
   if (pmWait) await save(run, { pmWaitUntil: pmWait }, `⏸️ PM 진단 대기: 진단할 AI가 모두 사용량 한도라 ${C.kst(pmWait)}에 한도가 풀리면 원인 진단(PM)을 부릅니다.`);
   else if (pmOpen) {
@@ -1003,13 +1003,13 @@ async function startRun(run, sender) {
       return;
     }
   }
-  if (st && ["implementing", "reviewing", "fixing", "finalizing"].includes(st.status)) {
+  if (st && ["implementing", "reviewing", "fixing", "finalizing", "rechecking"].includes(st.status)) {   // 2.265.0: rechecking도 — 빠져 있어 처음부터 다시 만들었다
     await tell(run.n, `ℹ️ 이미 진행 중입니다 (${st.status}, Step ${st.step}).`);
     return watchOne(run.n);   // 2.265.0: 사람이 멈춰 뒀다가 다시 시킨 계획이면 다음 순찰을 기다리지 않고 여기서 이어 간다
   }
   if (st?.status === "awaiting_merge") {
     await tell(run.n, `ℹ️ 모든 스텝이 끝나 최종 PR #${st.finalPr} 반영(Merge)을 기다리고 있습니다.`);
-    return;
+    return watchOne(run.n);   // 2.265.0: 자동 모드면 바로 반영 쪽으로(R9)
   }
 
   // 2.23.5: 자동 모드에서는 멈춘 run 재개도 저장소에 하나씩 — 다른 run이 진행 중이면 orch:wait로 기다렸다가 그 run이 끝나면

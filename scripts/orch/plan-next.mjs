@@ -134,7 +134,7 @@ export const todoMarks = (body) => [...new Set(openTodos(body).filter((t) => !BO
 export function parkedInfo(issue) {
   const st = C.readState(issue.body, issue.number) ?? {};
   const p = C.parsePlan(issue.body);
-  return { number: issue.number, title: String(issue.title ?? "").slice(0, 120), step: st.step ?? null, reason: String(st.reason ?? "").slice(0, 300), goal: p.ok ? String(p.plan.goal ?? "").slice(0, 300) : "" };
+  return { number: issue.number, title: String(issue.title ?? "").slice(0, 120), step: st.step ?? null, reason: C.personHeld(issue) ? C.HELD_WHY : String(st.reason ?? "").slice(0, 300), goal: p.ok ? String(p.plan.goal ?? "").slice(0, 300) : "" };
 }
 
 export function parkedSection(parked) {

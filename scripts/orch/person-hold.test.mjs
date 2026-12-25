@@ -9,6 +9,7 @@ import { decideRevise } from "./plan-revise.mjs";
 import { decideUnblock } from "./pm-unblock.mjs";
 import { giveGo, startPlan } from "./work-source.mjs";
 import { baseLost } from "./prewrite.mjs";
+import { gate } from "./plan-next.mjs";
 
 const HELD = [{ name: R.HUMAN_LABEL }], OWN = { login: "o", id: 1, type: "User" };
 const body = (st = null) => "```json\n" + JSON.stringify({ goal: "g", steps: [{ id: 1, title: "a", task: "b", done_when: ["c"] }] }) + "\n```" + (st ? `\n${C.stateMarker({ v: 1, ...st })}` : "");
@@ -17,6 +18,9 @@ const issue = (labels = [], st = null, extra = {}) => ({ number: 7, title: "[pla
 test("personHeld: 계획 Issue의 orch:human만 — PR·다른 라벨·없음은 아님", () => {
   assert.equal(C.personHeld(issue(HELD)), true);
   assert.equal(C.personHeld(issue(["orch:human"])), true);
+  for (const x of [{ title: "이름 바뀐 계획", body: body(), labels: HELD }, { title: "[plan] 깨진 계획", body: "", labels: HELD }]) assert.equal(C.personHeld(x), true);
+  const todo = { number: 3, title: "사람 할 일 (자동 모드)", state: "open", body: "- [ ] 열쇠 넣기", labels: HELD };
+  assert.equal(C.personHeld(todo), false); assert.equal(C.runState(todo), "idle");
   for (const x of [issue(), issue([{ name: "orch:blocked" }]), issue(HELD, null, { pull_request: {} }), null, {}]) assert.equal(C.personHeld(x), false);
 });
 
@@ -28,6 +32,18 @@ test("runState: 멈춰 둔 계획은 어떤 상태든 held이고 다른 계획�
   assert.equal(C.runState(issue(HELD, { status: "cancelled" })), "cancelled");
   assert.equal(C.runState(issue(HELD, null, { state: "closed" })), "closed");
   assert.match(baseLost(issue(HELD, { status: "blocked" })), /멈춤/);
+});
+
+test("다음 계획 쓰기(gate): '사람 할 일' 목록은 피할 계획에 넣지 않고, 멈춰 둔 계획은 이유와 함께 넣음", () => {
+  const todo = { number: 3, title: "사람 할 일 (자동 모드)", state: "open", body: "- [ ] 열쇠 넣기", labels: HELD };
+  const g = gate({ auto: true, issues: [todo, issue(HELD, { status: "implementing", step: 1 })], human: todo, mainSha: "m", phases: [{ id: "1" }] });
+  assert.equal(g.skip, false, g.reason); assert.deepEqual(g.parked.map((p) => [p.number, p.reason]), [[7, C.HELD_WHY]]);
+});
+
+test("대기 글: 댓글과 진행 칸이 같은 글 — 멈춰 둔 계획에 스위치를 찾게 하지 않음", () => {
+  const board = (reason) => C.renderBoard(C.parsePlan(body()).plan, { status: "implementing", step: 1, held: { reason } });
+  assert.match(board(C.HELD_WHY), /`orch:human` 라벨을 떼면 자동으로 이어감/);
+  for (const [r, t] of [["Claude 사용량 한도", "한도가 풀리면"], [C.gateReason({ paused: true }), "일시정지가 풀리면"], ["Sonnet·Opus가 모두 OFF", "스위치가 켜지면"], [`${C.WEEKLY_LOCK_PREFIX}(60%)`, "잠금이 풀리면"]]) assert.ok(board(r).includes(`(${t} 자동으로 이어감)`), r);
 });
 
 test("순찰 판단: 멈춰 둔 계획은 맡기기·검수·진단·합치기·중단이 하나도 안 나오고, 사람이 합치거나 닫은 최종 PR만 적음", () => {

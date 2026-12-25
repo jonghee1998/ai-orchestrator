@@ -215,8 +215,11 @@ async function publish() {
   if (r.ok && r.action === "resume") {
     const body = replacePlan(issue.body, r.plan);
     if (body) await gh.patch(`/issues/${n}`, { body });
-    await gh.post(`/issues/${n}/comments`, { body: `${RESUME_MARK}\n${tag}\n### 🤖 ${who} PM 자동 재개\n${r.cause}\n\n계획에 [PM 지시] ${r.applied}건을 붙이고 재개합니다.` });
-    if (!(await giveGo(gh, n))) return;
+    const note = await gh.post(`/issues/${n}/comments`, { body: `${RESUME_MARK}\n${tag}\n### 🤖 ${who} PM 자동 재개\n${r.cause}\n\n계획에 [PM 지시] ${r.applied}건을 붙이고 재개합니다.` });
+    if (!(await giveGo(gh, n))) {   // 2.265.0: 글을 쓰는 사이 사람이 멈춤 — 재개로 남기지 않는다(재개 표시는 자동 재개 횟수와 '이미 처리함'에 센다)
+      await gh.patch(`/issues/comments/${note.id}`, { body: `${C.LOG_MARK}\n✋ ${C.HELD_WHY}이라 자동으로 재개하지 않았습니다. ${C.HELD_HOW}.` });
+      return;
+    }
     return console.log(`[pm-unblock] #${n} resumed with ${r.applied} note(s)`);
   }
   const why = r.ok ? r.cause : `자동으로 풀지 못함: ${r.error}`;

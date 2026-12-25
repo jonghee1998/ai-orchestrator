@@ -337,16 +337,18 @@ export function labelRepair(issue, owner, nowMs = Date.now()) {
 }
 
 /**
- * 2.265.0: 사람이 멈춰 둔 계획인가 — 계획 Issue에 붙은 orch:human('사람 확인'). 계획을 다시 움직이는 모든 길(시작·재개·순찰·PM 진단·감사·맡기기·합치기)이 이 판단 하나를 본다.
+ * 2.265.0: 사람이 멈춰 둔 계획인가 — 계획 Issue에 붙은 orch:human('사람 확인'). 같은 라벨을 쓰는 '사람 할 일' 목록 Issue는 계획이 아니라 아니다. 계획을 다시 움직이는 모든 길(시작·재개·순찰·PM 진단·감사·맡기기·합치기)이 이 판단 하나를 본다.
  * 엔진이 스스로 멈춘 것은 orch:blocked와 저장된 상태(held·blocked)이고, 엔진은 계획에 이 라벨을 붙이지도 떼지도 않는다(person-hold.test가 지킴) — 그래서 이 라벨만으로 사람이 멈춘 것을 안다.
  * 붙인 계정으로는 가를 수 없다: 엔진·PM AI도 소유자 토큰으로 라벨을 쓴다. 사람이 다시 시켰다 = 이 라벨을 뗐다.
  * 계기: 12-25 00:03 퀀트 #748 — 사람이 세워 둔 계획을 한도가 풀리자 순찰(R15)이 PM 진단에 넘겼고, PM이 orch:go를 붙여 main까지 갔다.
  */
 export const HUMAN_LABEL = "orch:human";
-export const personHeld = (issue) => !!issue && !issue.pull_request && labelNames(issue).includes(HUMAN_LABEL);
+export const personHeld = (issue) => !!issue && !issue.pull_request && labelNames(issue).includes(HUMAN_LABEL) && isPlanLike(issue);
+/** 제목이 [plan]이거나, 제목과 상관없이 본문에 엔진 상태나 계획 블록이 있음(엔진은 그런 Issue도 orch:go로 시작한다). */
+const isPlanLike = (issue) => isPlanIssue(issue) || !!planState(issue.body, issue.number) || /```json[^\n]*\n[\s\S]*?"steps"\s*:/.test(issue.body ?? "");
 export const HELD_WHY = "사람이 멈춰 둔 계획(`orch:human`)", HELD_HOW = "다시 시키려면 `orch:human` 라벨을 뗀 뒤 `orch:go`를 붙여 주세요";
 /** 같은 라벨을 쓰는 '사람 할 일' 목록 Issue — 멈춰 둔 계획을 목록으로 잘못 골라 본문에 덧쓰지 않게 계획은 뺀다. */
-export const humanTodoIssue = (issues) => (issues ?? []).find((i) => !i.pull_request && !isPlanIssue(i)) ?? null;
+export const humanTodoIssue = (issues) => (issues ?? []).find((i) => !i.pull_request && !personHeld(i)) ?? null;
 /** 멈춰 둔 계획에도 하는 순찰 행동: 사람이 최종 PR을 직접 합쳤거나 닫은 것을 적기만 한다. */
 const HELD_ACTS = ["finish", "cancelFinal"];
 

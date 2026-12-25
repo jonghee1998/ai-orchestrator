@@ -255,7 +255,7 @@ function unreadablePlanRun(repo: string, issue: IssueLike, plan: Json | null): O
   };
 }
 
-/** 사람이 멈춰 둔 계획 표시. scripts/orch/reconcile.mjs HUMAN_LABEL·personHeld와 같게(model.test.ts가 대조). */
+/** 사람이 멈춰 둔 계획 표시. scripts/orch/reconcile.mjs HUMAN_LABEL·personHeld와 같게(model.test.ts가 대조). 계획으로 읽은 Issue에만 쓴다. */
 export const HOLD_LABEL = "orch:human";
 export const personHeld = (issue: { labels?: (string | { name?: string })[] | null }): boolean =>
   (issue.labels ?? []).some((l) => (typeof l === "string" ? l : l?.name) === HOLD_LABEL);

@@ -603,6 +603,8 @@ export function requiredChecksPending(e) {
 
 export const WEEKLY_LOCK_PREFIX = "Claude 주간 사용량 잠금";
 export const isWeeklyLock = (reason) => String(reason ?? "").startsWith(WEEKLY_LOCK_PREFIX);
+/** 2.265.0: 대기가 언제 풀리나 — 대기 댓글과 계획 본문의 진행 칸이 같이 쓴다(전에는 진행 칸이 늘 '스위치가 켜지면'이라 적었다). */
+export const holdEnds = (reason) => reason === HELD_WHY ? "`orch:human` 라벨을 떼면" : isWeeklyLock(reason) ? "잠금이 풀리면" : /사용량 한도/.test(String(reason ?? "")) ? "한도가 풀리면" : /일시정지/.test(String(reason ?? "")) ? "일시정지가 풀리면" : "스위치가 켜지면";
 
 /** 잠금 이유 또는 null. 기록이 없으면 잠그지 않는다(진짜 한도에 닿으면 기존 한도 처리가 맡음). */
 export function weeklyLockReason(reading, cap, nowMs = Date.now()) {
@@ -1109,7 +1111,7 @@ export function renderBoard(plan, state, now = new Date()) {
     return `- [ ] Step ${s.id}. ${s.title}`;
   });
   const reason = st.status === "blocked" && st.reason ? `\n> 중단 사유: ${oneLine(st.reason, 300)}`
-    : st.held ? `\n> ⏸️ 대기 중: ${oneLine(st.held.reason, 200)} (스위치가 켜지면 자동으로 이어감)` : "";
+    : st.held ? `\n> ⏸️ 대기 중: ${oneLine(st.held.reason, 200)} (${holdEnds(st.held.reason)} 자동으로 이어감)` : "";
   return [
     "---",
     "### 진행 상황 (orchestrator)",
