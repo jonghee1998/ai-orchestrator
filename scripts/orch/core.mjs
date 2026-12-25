@@ -2654,7 +2654,7 @@ export function secondReviewPrompt(plan, stepId, baseRef) {
  * ERROR 글에는 어느 쪽이 왜 못 냈는지 적는다. 끝나기 전에 멈춘 것이면 검수가 하나일 때와 같은 말로 시작해, 되풀이되면 고치기 회차로 이어진다(unfinishedError).
  */
 export function mergeReviews(first, second, why = "") {
-  const both = [["부탁과 맞춰 봄", first, why], ["옛 코드와 견줌", second, ""]];
+  const both = [["부탁과 맞춰 봄", first, why], ["겹치는 조건과 다른 길", second, ""]];
   const got = both.map(([, r]) => r).filter((r) => r && !unfinishedReview(r)), fail = got.some((r) => r.verdict === "FAIL"), all = (k) => got.flatMap((r) => r[k] ?? []);
   const said = both.map(([name, r, w]) => `**${name}:** ${!r ? `판정 파일이 없거나 형식이 잘못됨${w ? ` (${w})` : ""}` : unfinishedReview(r) ? "끝나기 전에 멈춤(턴·시간 초과)" : r.summary}`).join("\n\n");
   if (got.length < 2 && !fail) return { verdict: "ERROR", summary: `${[first, second].some(unfinishedReview) ? REVIEW_UNFINISHED_ERROR : "검수 둘 가운데 판정을 내지 못한 것이 있어 통과시키지 않습니다. 같은 커밋을 한 번 더 검수합니다."}\n\n${said}`, findings: [] };

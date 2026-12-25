@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import * as C from "./core.mjs";
-import { shortOn, askAnswer } from "./short-path.mjs";
+import { shortOn, askAnswer, COMPARE } from "./short-path.mjs";
 import { PLAN_MARK } from "./prewrite.mjs";
 import { SHORT_SUMMARY, decide, previousReviews, reviewComment } from "./plan-review.mjs";
 
@@ -73,6 +73,13 @@ test("2.263.0 [이름] 답은 멈춘 뒤 주인이 직접 쓴 댓글만 본다(�
 
 test("2.263.0 [설정] 워크플로: 시작과 감사가 스위치를 받는다", () => {
   for (const f of ["engine-orchestrator.yml", "engine-plan-review.yml"]) assert.match(fs.readFileSync(new URL(`../../.github/workflows/${f}`, import.meta.url), "utf8"), /ORCH_SHORT: \$\{\{ \(env\.ORCH_GATE_SHORT \|\| vars\.ORCH_SHORT\) \}\}/, f);
+});
+
+test("2.267.0 [경로·겹침·순서] 둘째 검수의 지시: 겹치는 조건을 표로 돌리고, 같은 판단을 하는 다른 길을 찾고, 옛 코드에도 넣어 본다. 부탁은 맨 마지막에만 읽고 첫 검수의 파일을 쓰지 않는다", () => {
+  const t = COMPARE("origin/x");
+  for (const re of [/\*\*조합 표:\*\*[\s\S]*읽기 실패[\s\S]*할 수 있는 것이 하나도 없는데 진행함/, /git show origin\/x:파일/, /\*\*다른 길:\*\*[\s\S]*저장소 전체에서 찾는다/, /git diff origin\/x\.\.\.HEAD/, /작은 일로 넘기지 않기/]) assert.match(t, re);
+  assert.ok(t.indexOf("request.md") > t.indexOf("다른 길:**"), "부탁은 찾은 것을 다 적은 뒤에 읽는다");
+  assert.doesNotMatch(t, /check\.mjs|REVIEW\.json|undefined|BASE|REQUEST/);
 });
 
 test("2.266.0 [없음·잘림] 위험한 일은 하나도 조용히 버리지 않는다: 글 하나도 받고, 많으면 남은 수를 적고, 칸이 없거나 읽을 수 없는 통과는 판정 없음이다", () => {

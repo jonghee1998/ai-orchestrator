@@ -10133,11 +10133,11 @@ test("2.266.0 [순서·없음] 짧은 길의 첫 검수는 둘이 동시에 보�
   try {
     for (const [a, b, verdict, bodies] of [[P, P, "PASS", []], [P, NO, "PASS", []], [NO, P, "ERROR", []], [P, F("둘째"), "FAIL", ["둘째"]], [F("첫째"), F("둘째"), "FAIL", ["첫째", "둘째"]], [F("첫째"), null, "FAIL", ["첫째"]], [P, null, "ERROR", []], [null, P, "ERROR", []], [CUT, CUT, "ERROR", []], [P, CUT, "ERROR", []], [CUT, F("둘째"), "FAIL", ["둘째"]]]) await onShort(async ({ n, write, headOf }) => {
       await write(1); const r = await prep(n), pr = state(n).pr; assert.equal(r.two, true); assert.match(r.first, /^short(?:=|<<\S+\n)true/m);
-      assert.match(r.first, /## 부탁 대조/); assert.doesNotMatch(r.second, /## 부탁 대조|스텝1/, "둘째는 부탁을 모른 채 본다"); assert.match(r.second, /옛 코드와 새 코드만[\s\S]*origin\/main\.\.\.HEAD[\s\S]*REVIEW-2\.json/); assert.doesNotMatch(r.second, /REVIEW\.json|check\.mjs/, "둘이 같은 파일을 쓰지 않는다"); assert.match(fs.readFileSync(".orch/request.md", "utf8"), /맥락/);
+      assert.match(r.first, /## 부탁 대조/); assert.doesNotMatch(r.second, /## 부탁 대조|스텝1/, "둘째는 부탁을 모른 채 본다"); assert.match(r.second, /조건이 겹칠 때[\s\S]*origin\/main\.\.\.HEAD[\s\S]*REVIEW-2\.json/); assert.doesNotMatch(r.second, /REVIEW\.json|check\.mjs/, "둘이 같은 파일을 쓰지 않는다"); assert.match(fs.readFileSync(".orch/request.md", "utf8"), /맥락/);
       if (a) fs.writeFileSync(".orch/REVIEW.json", JSON.stringify(a)); if (b) fs.writeFileSync(".orch/REVIEW-2.json", JSON.stringify(b));
       Object.assign(process.env, { SECOND: "true", SHORT: "true", CLAUDE_OUTCOME: "success" }); await commands["review-publish"]();
       const v = C.parseClaudeReview(db.comments[pr].at(-1).body); assert.deepEqual([v.verdict, v.findings.map((f) => f.body)], [verdict, bodies]);
-      if (verdict === "ERROR") { assert.match(v.summary, /부탁과 맞춰 봄:[\s\S]*옛 코드와 견줌:/, "어느 쪽이 왜 못 냈는지 적는다"); assert.equal(v.summary.startsWith(C.REVIEW_UNFINISHED_ERROR), [a, b].includes(CUT), "끝나기 전에 멈춘 것이면 검수가 하나일 때와 같은 말로 시작한다"); if (a === P) assert.match(v.summary, /맞음/); }
+      if (verdict === "ERROR") { assert.match(v.summary, /부탁과 맞춰 봄:[\s\S]*겹치는 조건과 다른 길:/, "어느 쪽이 왜 못 냈는지 적는다"); assert.equal(v.summary.startsWith(C.REVIEW_UNFINISHED_ERROR), [a, b].includes(CUT), "끝나기 전에 멈춘 것이면 검수가 하나일 때와 같은 말로 시작한다"); if (a === P) assert.match(v.summary, /맞음/); }
       if (a === P && b === P) { db.issues[n].body = db.issues[n].body.replace('"askSaid":null', '"askSaid":"물음: ML, MK\\n답: MK로 해 줘"'); const again = await prep(n); assert.equal(again.two, true); assert.match(fs.readFileSync(".orch/request.md", "utf8"), /사용자의 답[\s\S]*MK로 해 줘/, "둘째도 사용자의 답을 본다"); }
       if (verdict !== "FAIL") return;
       db.comments[pr].at(-1).user = ACTIONS; db.issues[pr].head.sha = H("c9d2"); assert.equal((await prep(n)).two, false, "고친 뒤에는 하나만");
