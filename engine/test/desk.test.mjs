@@ -20,13 +20,14 @@ test("다음에 할 일 표", () => {
     ["lost", { labels: run, state: st({ tries: 3 }) }],
     ["halt", { labels: [...run, "orch:human"], active, state: st() }],
     // 직접 멈추신 일은 어떤 때에도 다시 시작하지 않는다
-    ["none", { labels: [...run, "orch:human"], state: st() }],
+    ["halt", { labels: [...run, "orch:human"], state: st() }],
     ["none", { labels: [...go, "orch:human"], state: st() }],
-    ["none", { labels: [...run, "orch:human"], state: st({ until: NOW - 1 }) }],
+    ["halt", { labels: [...run, "orch:human"], state: st({ until: NOW - 1 }) }],
     // 엔진이 여쭌 것은 답이 와야 이어 간다
     ["none", { labels: ["orch:human"], state: st({ phase: "ask" }) }],
     ["answer", { labels: ["orch:human", "orch:go"], state: st({ phase: "ask" }) }],
-    ["answer", { labels: ["orch:screen-review", "orch:screen-ok"], state: st({ phase: "ask" }) }],
+    ["answer", { labels: ["orch:screen-review", "orch:screen-ok"], state: st({ phase: "ask", ask: { kind: "photo" } }) }],
+    ["none", { labels: ["orch:human", "orch:screen-ok"], state: st({ phase: "ask", ask: { kind: "merge" } }) }],
     ["cancel", { labels: [...run, "orch:cancel"], active }],
     ["cancel", { labels: run, open: false }],
     ["none", { labels: ["orch:done"], open: false }],
@@ -40,6 +41,7 @@ test("상태는 적은 그대로 읽히고, 남이 쓴 것은 안 믿는다", ()
 
 /** 가짜 GitHub: 한 저장소의 Issue와 댓글, 깨운 실행만 흉내 낸다. */
 function fake(issues) {
+  for (const i of issues) i.user ??= { login: "me" };
   const log = [], comments = new Map(issues.map((i) => [i.number, i.comments ?? []]));
   let id = 1;
   const find = (n) => issues.find((i) => i.number === Number(n));
@@ -117,4 +119,15 @@ test("AI가 새로 손댔으면 다시 검수한다", () => {
   assert.deepEqual(reviewersOf({ answers, round: 1, untouched: false }), [1, 2]);
   assert.deepEqual(reviewersOf({ answers, round: 2, untouched: false }), [1]);
   assert.deepEqual(reviewersOf({ answers, round: 1, untouched: true }), []);
+});
+test("남이 쓴 카드는 라벨이 붙어도 하지 않는다", async () => {
+  const gh = fake([{ number: 1, state: "open", title: "t", body: CARD, user: { login: "other" }, labels: [{ name: "orch:go" }] }]);
+  await desk(gh, { owner: "me", now: NOW, log() {} });
+  assert.deepEqual(gh.log, []);
+});
+test("한도에 둘이 걸려도 풀리면 하나씩 이어 간다", async () => {
+  const card = (number) => ({ number, state: "open", title: "t", body: CARD, labels: [{ name: "orch:run" }], comments: [{ id: 90 + number, user: { login: "me" }, body: render(st({ until: NOW - 1 }), NOW), created_at: new Date(NOW - 1e5).toISOString() }] });
+  const gh = fake([card(1), card(2)]);
+  await desk(gh, { owner: "me", now: NOW, log() {} });
+  assert.deepEqual(gh.log.filter((l) => l.startsWith("run")), ["run 1 make"]);
 });

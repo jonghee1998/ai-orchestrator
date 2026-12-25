@@ -5,22 +5,30 @@ import path from "node:path";
 const LOOK = new Set(["className", "style", "alt", "title", "placeholder", "aria-label", "width", "height", "size", "color", "weight"]);
 
 function bones(ts, src) {
-  const file = ts.createSourceFile("a.tsx", src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX), count = {};
-  const plain = (n) => ts.isStringLiteralLike(n) || ts.isNumericLiteral(n) || ts.isJsxText(n)
-    || (ts.isObjectLiteralExpression(n) && n.properties.every((p) => ts.isPropertyAssignment(p) && plain(p.initializer)));
-  const add = (t) => { const k = t.replace(/\s+/g, " "); count[k] = (count[k] ?? 0) + 1; };
-  const jsx = (n) => ts.isJsxElement(n) || ts.isJsxOpeningElement(n) || ts.isJsxClosingElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxAttributes(n) || ts.isJsxFragment(n);
-  (function visit(n) {
-    if (ts.isImportDeclaration(n) || ts.isJsxText(n)) return;
-    if (ts.isJsxAttribute(n)) {
-      const v = n.initializer;
-      if (LOOK.has(n.name.getText()) && (!v || ts.isStringLiteral(v) || (ts.isJsxExpression(v) && v.expression && plain(v.expression)))) return;
-      add(n.getText());
-    } else if (ts.isJsxExpression(n)) { if (!n.expression || plain(n.expression)) return; }
-    else if (!jsx(n) && n.getChildCount() === 0) add(n.getText());
-    ts.forEachChild(n, visit);
-  })(file);
-  return JSON.stringify(Object.entries(count).sort());
+  const file = ts.createSourceFile("a.tsx", src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX), units = [];
+  const plain = (n) => ts.isStringLiteralLike(n) || ts.isNumericLiteral(n) || (ts.isObjectLiteralExpression(n) && n.properties.every((p) => ts.isPropertyAssignment(p) && plain(p.initializer)));
+  // 계산·조건은 적힌 차례까지 한 덩이로 본다. 그 안에 든 화면 조각은 이름만 남기고 따로 본다.
+  const words = (n) => {
+    if (ts.isJsxElement(n) || ts.isJsxSelfClosingElement(n) || ts.isJsxFragment(n)) { screen(n); return [`<${(n.openingElement ?? n).tagName?.getText() ?? ""}>`]; }
+    const kids = n.getChildren(file).filter((k) => !ts.isJSDoc(k));
+    return kids.length ? kids.flatMap(words) : [n.getText(file)];
+  };
+  const unit = (n, head = "") => units.push([head, ...words(n)].join(" "));
+  // 화면 조각끼리는 자리를 옮겨도 겉만 바뀐 것이다.
+  function screen(n) {
+    const open = n.openingElement ?? n;
+    if (open.tagName) units.push(`<${open.tagName.getText()}>`);
+    for (const a of open.attributes?.properties ?? []) {
+      const v = a.initializer;
+      if (!(ts.isJsxAttribute(a) && LOOK.has(a.name.getText()) && (!v || ts.isStringLiteral(v) || (ts.isJsxExpression(v) && v.expression && plain(v.expression))))) unit(a);
+    }
+    for (const k of n.children ?? []) {
+      if (ts.isJsxText(k)) continue;
+      if (!ts.isJsxExpression(k)) screen(k); else if (k.expression && !plain(k.expression)) unit(k.expression);
+    }
+  }
+  unit(file);
+  return JSON.stringify(units.sort());
 }
 
 /** changes: [{ file, before, after }] → 겉만 바뀌었으면 null, 아니면 까닭. */
@@ -28,7 +36,7 @@ export function notOnlyLook(changes, cwd = process.cwd()) {
   let ts = null;
   try { ts = createRequire(path.join(cwd, "package.json"))("typescript"); } catch { /* 이 저장소에는 없음 */ }
   for (const { file, before, after } of changes) {
-    if (/\.(css|svg|png|webp|ico)$/.test(file)) continue;
+    if (/\.(css|svg|png|webp|ico|md)$/.test(file)) continue;
     if (!/\.[jt]sx$/.test(file) || !ts) return `${file}은 겉만 바뀌었는지 가릴 수 없음`;
     if (before == null || after == null) return `${file}이 새로 생기거나 지워짐`;
     if (bones(ts, before) !== bones(ts, after)) return `${file}에서 글·모양 말고 다른 것도 바뀜`;

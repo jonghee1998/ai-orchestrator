@@ -3,7 +3,7 @@
 set -u
 [ -f package-lock.json ] && npm ci --no-audit --no-fund >/dev/null 2>&1
 if [ "${PYTHON:-}" = true ] && [ -f requirements.txt ]; then
-  [ -x ~/.orch-venv/bin/python ] || { python3 -m venv ~/.orch-venv && ~/.orch-venv/bin/pip install -q -r requirements.txt; }
+  [ -x ~/.orch-venv/bin/python ] || { python3 -m venv ~/.orch-venv && ~/.orch-venv/bin/pip install -q -r requirements.txt || rm -rf ~/.orch-venv; }
   echo "$HOME/.orch-venv/bin" >> "$GITHUB_PATH"; echo "VIRTUAL_ENV=$HOME/.orch-venv" >> "$GITHUB_ENV"
 fi
 if [ "${BROWSER:-}" = true ]; then

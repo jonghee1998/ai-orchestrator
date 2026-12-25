@@ -35,7 +35,7 @@ export const note = (s, text) => { s.log.push(text); if (s.log.length > 30) s.lo
 
 /** 사용자에게 여쭙고 멈춘다. */
 export async function ask(gh, n, s, kind, text, label = LABEL.human) {
-  await gh.label(n, [], [LABEL.go]);   // 먼저 뗀다: 앞서 붙은 시작 라벨이 이 물음의 답으로 읽히면 안 된다
+  await gh.label(n, [], [LABEL.go, LABEL.photoOk]);   // 먼저 뗀다: 앞서 붙은 라벨이 이 물음의 답으로 읽히면 안 된다
   s.phase = "ask"; s.ask = { kind, at: Date.now() };
   note(s, `여쭤봄: ${text.split("\n")[0]}`);
   await gh.say(n, text);

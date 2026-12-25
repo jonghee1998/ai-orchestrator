@@ -87,7 +87,7 @@ export function gate({ card, answers: before, done, base, cwd = process.cwd(), t
   if (!answers.store && inside.some((f) => STORE_FILE.test(f))) answers.store = true;
   const newer = ["store", "risk"].filter((k) => answers[k] && !before[k]);
   if (newer.length) out.stop = `만들어 보니 ${newer.map((k) => (k === "store" ? "저장된 것의 모양" : "되돌리기 어려운 것")).join("과 ")}도 바뀌어요. 이대로 이어 갈까요?`;
-  if (tests && answers.see && !answers.do && !answers.store && !answers.risk) {
+  if (tests && !answers.do && !answers.store && !answers.risk) {
     out.look = notOnlyLook(inside.map((file) => ({ file, before: show(base, file, cwd), after: show(":0", file, cwd) })), cwd);
     if (out.look) answers = { ...answers, do: true };
   }
