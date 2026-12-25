@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { heldNextText, parsePatchNotes, doneByLabel, FLAG_KEYS, nowStepsLabel, STATUS_LABEL, approveMessage, deployLabel, configuredRepos, registryRepos, parseRun, planReviewBadge, sortRuns, switchChange, switchesFromVars } from "./model";
+import { HOLD_LABEL, personHeld, heldNextText, parsePatchNotes, doneByLabel, FLAG_KEYS, nowStepsLabel, STATUS_LABEL, approveMessage, deployLabel, configuredRepos, registryRepos, parseRun, planReviewBadge, sortRuns, switchChange, switchesFromVars } from "./model";
 import { readRepo, writeSwitch } from "./github";
 import { formatKstShort } from "../time/kst";
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -520,6 +520,14 @@ test("heldNextText: until이 아주 크거나 작아도 던지지 않고 괄호�
     assert.ok(t === "Claude 한도가 풀리면 자동으로 이어감" || (t.startsWith("Claude 한도가 풀리면(") && !t.includes("unknown")), `${until}: ${t}`);
   }
   assert.equal(heldNextText({ reason: r, until: "1970-01-01T00:00:00Z" }), "Claude 한도가 풀리면(1/1(목) 09:00 KST) 자동으로 이어감");
+});
+
+test("사람이 멈춰 둔 계획(orch:human): 다음 할 일에 다시 시키는 방법, 끝난 계획은 그대로, 엔진과 같은 판단(2.265.0)", async () => {
+  const eng = (await engineCore()) as unknown as { personHeld: (i: unknown) => boolean };
+  for (const labels of [[{ name: HOLD_LABEL }], [{ name: "orch:run" }], []]) assert.equal(personHeld({ labels }), eng.personHeld({ title: "[plan] x", labels }));
+  const next = (status: string | null, labels = [{ name: HOLD_LABEL }]) => parseRun("o/r", { ...issue(81, status ? { status, step: 1 } : null), state: "open", labels })!.next;
+  for (const s of [null, "blocked", "implementing", "reviewing", "finalizing"]) { assert.match(next(s), /멈춰 둠.*orch:human을 떼고 orch:go/); assert.doesNotMatch(next(s, []), /멈춰 둠/); }
+  for (const s of ["done", "cancelled"]) assert.equal(next(s), "없음");
 });
 
 test("heldNextText: 다섯 갈래", async () => {

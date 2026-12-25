@@ -11,7 +11,7 @@ export { changedPaths };
 import { WORDING_IMPL, WORDING_REVIEW } from "./wording.mjs";   // 2.142.0 문구 규칙
 import { shortRules, SHORT_CHECK, shortWhyNot, saidBlock } from "./short-path.mjs";   // 2.263.0 짧은 길
 import { MOCKUP_KIND, MOCKUP_PLAN_RULE, mockupProblems, mockupRules } from "./mockup.mjs";   // 2.143.0 화면 시안
-import { TIMERS, parkedSince, minutesSince, cancelledState, isPlanIssue, PLAN_STOP_LABELS, labelNames, planStopLabel } from "./reconcile.mjs";
+import { TIMERS, parkedSince, minutesSince, cancelledState, isPlanIssue, PLAN_STOP_LABELS, labelNames, planStopLabel, personHeld, HELD_WHY, HELD_HOW } from "./reconcile.mjs";
 import { withTestSwitches, mapModelArgs } from "./test-switches.mjs";
 import { LOG_MARK, FAIL, reviewFailReason, ciFailReason } from "./log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
 import { isTestPath, inTestDir } from "./test-files.mjs";   // 2.157.0 테스트 파일 판정 한 규칙
@@ -36,7 +36,7 @@ export const LABELS = Object.freeze({
 
 export { LOG_MARK };
 // 2.160.0: '이미 시작된 계획' 라벨 목록·라벨 이름 꺼내기는 reconcile.mjs 한 곳(core가 reconcile을 가져오므로 거기에 둔다).
-export { PLAN_STOP_LABELS, labelNames, planStopLabel };
+export { PLAN_STOP_LABELS, labelNames, planStopLabel, personHeld, HELD_WHY, HELD_HOW };
 export const PROTECTED_PATHS = [/^\.github\//, /^scripts\/orch\//];
 export const MAX_STEPS = 10;
 export const DEFAULT_MAX_RETRIES = 3;
@@ -603,6 +603,8 @@ export function requiredChecksPending(e) {
 
 export const WEEKLY_LOCK_PREFIX = "Claude 주간 사용량 잠금";
 export const isWeeklyLock = (reason) => String(reason ?? "").startsWith(WEEKLY_LOCK_PREFIX);
+/** 2.265.0: 대기가 언제 풀리나 — 대기 댓글과 계획 본문의 진행 칸이 같이 쓴다(전에는 진행 칸이 늘 '스위치가 켜지면'이라 적었다). */
+export const holdEnds = (reason) => reason === HELD_WHY ? "`orch:human` 라벨을 떼면" : isWeeklyLock(reason) ? "잠금이 풀리면" : /사용량 한도/.test(String(reason ?? "")) ? "한도가 풀리면" : /일시정지/.test(String(reason ?? "")) ? "일시정지가 풀리면" : "스위치가 켜지면";
 
 /** 잠금 이유 또는 null. 기록이 없으면 잠그지 않는다(진짜 한도에 닿으면 기존 한도 처리가 맡음). */
 export function weeklyLockReason(reading, cap, nowMs = Date.now()) {
@@ -1018,12 +1020,14 @@ export const isCalledOff = (issue) => hasLabel(issue, LABELS.cancel) || QUIT_STA
  * 2.95.5: run/계획 Issue의 상태 — 엔진의 '막나/안 막나' 판정은 모두 이것에서 나온다(다른 파일에서 라벨·상태를 따로 읽지 않음).
  * 2026-12-12: 같은 '취소된 계획' 판정이 plan-next·순찰 G2·진행 중 run 세기 세 곳에 따로 있어 2.95.3·2.95.4로 한 곳씩 고쳤다.
  * 순서가 뜻이다: 닫힘 → 취소(다시 시작 라벨 없음) → 사람 판단 대기(멈춘 지 오래) → 차례 기다림 → 막 멈춤 → 진행 중 → 시작 전.
- * @returns "none"|"closed"|"cancelled"|"parked"|"waiting"|"blocked"|"running"|"idle"
+ * 2.265.0: held(사람이 멈춰 둠)는 다른 계획을 막지 않는다 — 사람이 언제 다시 시킬지 모른다.
+ * @returns "none"|"closed"|"cancelled"|"held"|"parked"|"waiting"|"blocked"|"running"|"idle"
  */
 export function runState(issue, nowMs = Date.now()) {
   if (!issue || issue.pull_request) return "none";
   if (issue.state && issue.state !== "open") return "closed";
   if (isCancelled(issue)) return "cancelled";
+  if (personHeld(issue)) return "held";
   if (isParked(issue, nowMs)) return "parked";
   if (isWaitingRun(issue)) return "waiting";
   if (hasLabel(issue, LABELS.blocked)) return "blocked";
@@ -1107,7 +1111,7 @@ export function renderBoard(plan, state, now = new Date()) {
     return `- [ ] Step ${s.id}. ${s.title}`;
   });
   const reason = st.status === "blocked" && st.reason ? `\n> 중단 사유: ${oneLine(st.reason, 300)}`
-    : st.held ? `\n> ⏸️ 대기 중: ${oneLine(st.held.reason, 200)} (스위치가 켜지면 자동으로 이어감)` : "";
+    : st.held ? `\n> ⏸️ 대기 중: ${oneLine(st.held.reason, 200)} (${holdEnds(st.held.reason)} 자동으로 이어감)` : "";
   return [
     "---",
     "### 진행 상황 (orchestrator)",

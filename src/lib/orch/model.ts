@@ -255,6 +255,11 @@ function unreadablePlanRun(repo: string, issue: IssueLike, plan: Json | null): O
   };
 }
 
+/** 사람이 멈춰 둔 계획 표시. scripts/orch/reconcile.mjs HUMAN_LABEL·personHeld와 같게(model.test.ts가 대조). 계획으로 읽은 Issue에만 쓴다. */
+export const HOLD_LABEL = "orch:human";
+export const personHeld = (issue: { labels?: (string | { name?: string })[] | null }): boolean =>
+  (issue.labels ?? []).some((l) => (typeof l === "string" ? l : l?.name) === HOLD_LABEL);
+
 /** Parse one run Issue. Returns null when the Issue is not an orchestrator plan. */
 export function parseRun(repo: string, issue: IssueLike, nowMs: number = Date.now()): OrchRun | null {
   const body = issue.body ?? "";
@@ -339,7 +344,8 @@ export function parseRun(repo: string, issue: IssueLike, nowMs: number = Date.no
     : undefined;
   const needsUser = (status === "blocked" && !blockedWait) || status === "awaiting_merge" || screenWait !== null;
   const next =
-    status === "waiting" && notStarted ? "앞 계획이나 알림이 정리되면 자동으로 시작 (이유는 계획 Issue 댓글)"
+    status !== "done" && status !== "cancelled" && personHeld(issue) ? "사람이 멈춰 둠 · 다시 하려면 orch:human을 떼고 orch:go 붙이기"
+    : status === "waiting" && notStarted ? "앞 계획이나 알림이 정리되면 자동으로 시작 (이유는 계획 Issue 댓글)"
     : status === "waiting" ? "계획 확인 후 orch:go 라벨을 붙이면 시작"
     : blockedWait === "resume" ? "앞 계획이 끝나면 자동으로 재개 (이유는 계획 Issue 댓글)"
     : blockedWait === "pm" ? (pmUntil > nowMs ? `AI 사용량 한도가 풀리면(${formatKstShort(st!.pmWaitUntil as string)}) PM이 원인을 자동으로 진단` : "한도가 풀려 곧 PM이 원인을 자동으로 진단")

@@ -450,7 +450,7 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
     // 2.193.0: 사람 몫이 이미 분명한 중단(PM이 '사람 판단 필요'로 결론, 최종 PR·지워진 통합 브랜치·시작이 하루 세 번 끊김·계획 형식 문제·합치기 전에 사용자에게 물음)은 3시간을 기다리지 않는다.
     const owner = String(repo).split("/")[0];
     out.blocked = [];
-    for (const i of open.filter((x) => ["blocked", "parked"].includes(runState(x, nowMs)))) {
+    for (const i of open.filter((x) => ["blocked", "parked"].includes(runState(x, nowMs)) || (runState(x, nowMs) === "held" && runStateOf(x.body, x.number)?.status === "blocked"))) {
       const mins = blockedMinutes(i, nowMs);
       if (pmWaiting(runStateOf(i.body, i.number), nowMs)) continue;   // 2.214.0: 진단할 AI의 한도가 풀리면 순찰이 PM을 부르는 중 — 사람 몫이 아님
       // 사람이 이미 재개한 계획(orch:wait 차례 대기 — deferStart가 멈춤 표시를 남김, 또는 orch:go를 붙였는데 아직 시작 전)은 바로 알리지 않는다. 3시간 규칙은 그대로.

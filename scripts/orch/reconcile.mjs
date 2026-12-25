@@ -123,10 +123,12 @@ export function needs(st, nowMs = Date.now()) {
  * 순찰이 이 run에 할 일. 차례로 실행하고, 앞 행동이 처리했다고(true) 하면 거기서 멈춘다.
  * facts.review: null(판정 불가) | { held, fallback, codexResult, head, url } — R1 판정 뒤 다시 읽은 상태(st)와 함께.
  * facts.workBusy·workEnded·workMissing: boolean. facts.finalPr: null | { open, merged }.
+ * personHeld: 사람이 멈춰 둔 계획(2.265.0) — 사람이 최종 PR을 합치거나 닫은 것만 적는다.
  * @returns {{rule: string, act: string, [k: string]: any}[]}
  */
-export function reconcile(st, facts = {}, { auto = false, unblockOpen = false, nowMs = Date.now() } = {}) {
+export function reconcile(st, facts = {}, { auto = false, unblockOpen = false, nowMs = Date.now(), personHeld: held = false } = {}) {
   if (!st) return [];
+  if (held) return reconcile(st, facts, { nowMs }).filter((a) => HELD_ACTS.includes(a.act));   // 2.265.0
   const acts = [];
 
   // R15: 2.21.0부터 중단 시각(blockedAt)이 있는 run만 — 예전에 중단된 run을 업그레이드 뒤 한꺼번에 깨우지 않는다.
@@ -269,6 +271,7 @@ export function cutStart({ issue, state = null, events, comments, owner, nowMs =
   if (!Date.parse(issue.updated_at) || minutesSince(issue.updated_at, nowMs) < TIMERS.missedGoMin) return null;   // 지금 시작하는 중일 수 있음(읽을 수 없는 시각도)
   const at = (events ?? []).findLastIndex((e) => e?.event === "labeled" && e.label?.name === "orch:starting"), ev = events?.[at];
   if (issue.user?.login !== owner || (ev && ev.actor?.login !== owner)) return "clear";   // 엔진이 붙인 것이 아님
+  if (personHeld(issue)) return "clear";   // 2.265.0: 사람이 멈춰 둠 — 잇지 않는다
   // 시작은 됐고 표시만 못 뗌. 멈춘 계획은 멈춘 시각으로 — 순찰이 멈춘 채 저장하는 값(unblockAt 등)도 updatedAt을 바꾼다
   const saved = state?.status === "blocked" ? state.blockedAt : state?.updatedAt;
   if (RUNNING.includes(state?.status) || state?.status === "awaiting_merge" || Date.parse(saved) >= Date.parse(ev?.created_at)) return "clear";
@@ -333,6 +336,22 @@ export function labelRepair(issue, owner, nowMs = Date.now()) {
   return null;
 }
 
+/**
+ * 2.265.0: 사람이 멈춰 둔 계획인가 — 계획 Issue에 붙은 orch:human('사람 확인'). 같은 라벨을 쓰는 '사람 할 일' 목록 Issue는 계획이 아니라 아니다. 계획을 다시 움직이는 모든 길(시작·재개·순찰·PM 진단·감사·맡기기·합치기)이 이 판단 하나를 본다.
+ * 엔진이 스스로 멈춘 것은 orch:blocked와 저장된 상태(held·blocked)이고, 엔진은 계획에 이 라벨을 붙이지도 떼지도 않는다(person-hold.test가 지킴) — 그래서 이 라벨만으로 사람이 멈춘 것을 안다.
+ * 붙인 계정으로는 가를 수 없다: 엔진·PM AI도 소유자 토큰으로 라벨을 쓴다. 사람이 다시 시켰다 = 이 라벨을 뗐다.
+ * 계기: 12-25 00:03 퀀트 #748 — 사람이 세워 둔 계획을 한도가 풀리자 순찰(R15)이 PM 진단에 넘겼고, PM이 orch:go를 붙여 main까지 갔다.
+ */
+export const HUMAN_LABEL = "orch:human";
+export const personHeld = (issue) => !!issue && !issue.pull_request && labelNames(issue).includes(HUMAN_LABEL) && isPlanLike(issue);
+/** 제목이 [plan]이거나, 제목과 상관없이 본문에 엔진 상태나 계획 블록이 있음(엔진은 그런 Issue도 orch:go로 시작한다). */
+const isPlanLike = (issue) => isPlanIssue(issue) || !!planState(issue.body, issue.number) || /```json[^\n]*\n[\s\S]*?"steps"\s*:/.test(issue.body ?? "");
+export const HELD_WHY = "사람이 멈춰 둔 계획(`orch:human`)", HELD_HOW = "다시 시키려면 `orch:human` 라벨을 뗀 뒤 `orch:go`를 붙여 주세요";
+/** 같은 라벨을 쓰는 '사람 할 일' 목록 Issue — 멈춰 둔 계획을 목록으로 잘못 골라 본문에 덧쓰지 않게 계획은 뺀다. */
+export const humanTodoIssue = (issues) => (issues ?? []).find((i) => !i.pull_request && !personHeld(i)) ?? null;
+/** 멈춰 둔 계획에도 하는 순찰 행동: 사람이 최종 PR을 직접 합쳤거나 닫은 것을 적기만 한다. */
+const HELD_ACTS = ["finish", "cancelFinal"];
+
 /** 2.95.5: [plan] Issue인가(PR 아님) — 계획 판정은 이것만 쓴다. */
 export const isPlanIssue = (i) => !!i && !i.pull_request && String(i.title ?? "").startsWith("[plan]");
 
@@ -380,8 +399,9 @@ export function labelNames(issue) {
   return (issue?.labels ?? []).map((l) => (typeof l === "string" ? l : l?.name)).filter((n) => typeof n === "string" && n !== "");
 }
 
-/** 2.160.0: 시작된 계획이면 그 라벨 이름, 아니면 null. */
+/** 2.160.0: 시작된 계획이면 그 라벨 이름, 아니면 null. 2.265.0: 사람이 멈춰 둔 계획도 — 감사하거나 고쳐서 시작하지 않는다. */
 export function planStopLabel(issue) {
+  if (personHeld(issue)) return HUMAN_LABEL;
   return labelNames(issue).find((l) => PLAN_STOP_LABELS.includes(l)) ?? null;
 }
 /** G7 표시 댓글 수 — 순찰 자신(소유자 토큰)이 단 것만 센다. 남이 표시를 흉내 내 다시 부르기를 다 쓴 것처럼 만들지 못하게. */
@@ -399,8 +419,7 @@ function planIdle({ auto, issue, owner, autoMark, nowMs }) {
   if (!auto || !issue || issue.pull_request || issue.state !== "open") return null;
   if (!owner || issue.user?.login !== owner) return null;   // 공개 저장소: 소유자가 아닌 사람이 표시를 흉내 낸 Issue는 다시 잇지 않는다
   if (!isPlanIssue(issue)) return null;
-  const labels = labelNames(issue);
-  if (labels.some((l) => PLAN_STOP_LABELS.includes(l))) return null;   // 이미 시작됨 — run 규칙(R·P)이 맡음
+  if (planStopLabel(issue)) return null;   // 이미 시작됨 — run 규칙(R·P)이 맡음
   if (cancelledState(issue.body, issue.number)) return null;   // 2.95.3: 소유자가 취소한 계획은 되살리지 않는다(감사·시작 다시 부르기 금지)
   if (!issue.updated_at) return null;   // 언제 바뀌었는지 모르면 멈췄다고 보지 않는다
   const idle = minutesSince(issue.updated_at, nowMs);

@@ -26,7 +26,7 @@ import { checkSetup, ENGINE_LABELS, HUB } from "./setup-check.mjs";
 import { noteBlock, nextBlocks, reasonKey, openAlert, ALERT_LABEL, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
 import { PLAN_MARK as AUTO_PLAN_MARK } from "./plan-next.mjs";
 import { ASK_LABEL, askRefusal, nextAsk, askOn, refuseAsk } from "./ask.mjs";
-import { startPlan, selfWritten, readAuto, closeHeld, asPicked, readFound, nextUpText } from "./work-source.mjs";   // 2.245.0 저절로 시작해도 되는 일인지 한 곳
+import { startPlan, giveGo, selfWritten, readAuto, closeHeld, asPicked, readFound, nextUpText } from "./work-source.mjs";   // 2.245.0 저절로 시작해도 되는 일인지 한 곳
 import { nearlyDone, prewritten, baseLost } from "./prewrite.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
 import { draftBranch, draftOn, takeDraft, startDraft, firstStep, isDraftTitle, DRAFT_STEP, DRAFT_RULE } from "./draft.mjs";   // 2.253.0 감사받는 동안 쓴 초안
@@ -473,7 +473,7 @@ async function holdWork(run, mode, reason) {
   const prev = run.state?.held;
   if (prev?.mode === mode && prev?.reason === reason) return;
   await save(run, { held: { mode, reason, since: now() } },
-    `⏸️ 대기 (Step ${run.state?.step ?? "-"}): ${reason}. ${C.isWeeklyLock(reason) ? "잠금이 풀리면" : "스위치가 다시 켜지면"} 자동으로 이어갑니다.`);
+    `⏸️ 대기 (Step ${run.state?.step ?? "-"}): ${reason}. ${C.holdEnds(reason)} 자동으로 이어갑니다.`);
 }
 
 /** 2.214.0: 지금 구현·수정을 누가 하나(core.pickImpl) — run 상태·저장소 메모·열쇠를 같은 모양으로 넣는 한 곳. */
@@ -572,7 +572,7 @@ async function workDecision(run, mode) {
   const { until } = C.limitPair(run.state);
   const limitWait = !!(impl === "claude" && until && Date.parse(until) > Date.now());
   const pick = C.pickModel(run.plan, run.state.step, mode === "implement" ? 0 : run.state.retries ?? 0);
-  const hold = C.gateReason(sw) ?? (impl === "codex" ? null : C.resolveModel(pick, sw).hold ?? null);
+  const hold = (C.personHeld(run.issue) ? C.HELD_WHY : C.gateReason(sw)) ?? (impl === "codex" ? null : C.resolveModel(pick, sw).hold ?? null);
   return { impl, limitWait, hold };
 }
 
@@ -804,9 +804,10 @@ async function block(run, reason, url, kind = "work", extra = {}) {
   // 멈춤 라벨이 없으면 PM이 재개(orch:go)해도 '이미 재개됨'으로 건너뛰므로 부르지 않는다(unblockAt이 비어 G12가 라벨을 맞춘 뒤 R15가 부른다).
   // 2.214.0: 켜진 PM 자리(Codex·Claude)가 모두 사용량 한도면 지금 부르지 않는다 — 같은 한도로 결정을 못 쓰고 '사람 판단 필요'로 끝나기 때문(퀀트 #714).
   // unblockAt이 비어 있으니 한도가 풀린 뒤 순찰 R15가 한 번 부른다(Claude 한도는 지킴이가 풀리는 시각에 순찰을 깨움).
-  const pmWait = labelled && !C.HUMAN_BLOCK_KINDS.includes(kind) && unblockOpen(SW()) ? await pmDeferUntil(run) : null;
+  const pmOpen = labelled && !C.HUMAN_BLOCK_KINDS.includes(kind) && !C.personHeld(run.issue) && unblockOpen(SW());   // 2.265.0: 사람이 멈춰 둔 계획은 진단하지 않는다(아직 안 불렀으니 라벨을 떼면 R15가 부름)
+  const pmWait = pmOpen ? await pmDeferUntil(run) : null;
   if (pmWait) await save(run, { pmWaitUntil: pmWait }, `⏸️ PM 진단 대기: 진단할 AI가 모두 사용량 한도라 ${C.kst(pmWait)}에 한도가 풀리면 원인 진단(PM)을 부릅니다.`);
-  else if (labelled && !C.HUMAN_BLOCK_KINDS.includes(kind) && unblockOpen(SW())) {
+  else if (pmOpen) {
     try {
       await ro().post("/actions/workflows/pm-unblock.yml/dispatches", { ref: "main", inputs: { issue: String(run.n) } });
       await save(run, { unblockAt: now() });
@@ -956,6 +957,11 @@ async function startRun(run, sender) {
     log(`ignored: issue author ${run.issue.user.login}, sender ${sender}, owner ${OWNER}`);
     return;
   }
+  // 2.265.0: 사람이 멈춰 둔 계획은 누가 붙인 orch:go로도 시작하지 않는다 — 엔진의 AI도 소유자 계정으로 붙이므로, 사람이 다시 시킨 것은 orch:human을 뗀 것으로만 안다.
+  if (C.personHeld(run.issue)) {
+    await setLabels(run.n, [], [C.LABELS.go]);
+    return tell(run.n, `✋ ${C.HELD_WHY}이라 시작하지 않았어요. ${C.HELD_HOW}.`);
+  }
   await ensureLabels();
   // 2.226.0: orch:go를 떼고 상태를 저장하기 전에 끊기면 계획이 라벨도 상태도 없이 남아 아무도 잇지 않았다 → '시작 중' 표시를 먼저 붙인다(순찰 G13이 이어 줌).
   if (C.hasLabel(run.issue, C.LABELS.starting)) await setLabels(run.n, [], [C.LABELS.starting]);   // 앞 시작이 남긴 것 — 붙은 시각을 새로
@@ -997,13 +1003,13 @@ async function startRun(run, sender) {
       return;
     }
   }
-  if (st && ["implementing", "reviewing", "fixing", "finalizing"].includes(st.status)) {
+  if (st && ["implementing", "reviewing", "fixing", "finalizing", "rechecking"].includes(st.status)) {   // 2.265.0: rechecking도 — 빠져 있어 처음부터 다시 만들었다
     await tell(run.n, `ℹ️ 이미 진행 중입니다 (${st.status}, Step ${st.step}).`);
-    return;
+    return watchOne(run.n);   // 2.265.0: 사람이 멈춰 뒀다가 다시 시킨 계획이면 다음 순찰을 기다리지 않고 여기서 이어 간다
   }
   if (st?.status === "awaiting_merge") {
     await tell(run.n, `ℹ️ 모든 스텝이 끝나 최종 PR #${st.finalPr} 반영(Merge)을 기다리고 있습니다.`);
-    return;
+    return watchOne(run.n);   // 2.265.0: 자동 모드면 바로 반영 쪽으로(R9)
   }
 
   // 2.23.5: 자동 모드에서는 멈춘 run 재개도 저장소에 하나씩 — 다른 run이 진행 중이면 orch:wait로 기다렸다가 그 run이 끝나면
@@ -1347,6 +1353,13 @@ async function closeCancelledAutoPlan(run) {
 
 // ---------------------------------------------------------------- review evaluation
 
+/** 2.265.0: 사람이 멈춰 둔 계획이면 판정·합치기를 하지 않는다. 라벨을 떼면 순찰(R1·R10)이 이어 본다. */
+function heldByPerson(run) {
+  if (!C.personHeld(run?.issue)) return false;
+  log(`#${run.n}: held by a person (${R.HUMAN_LABEL}) -> not moving it`);
+  return true;
+}
+
 async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = null } = {}) {
   const pr = await gh().get(`/pulls/${prNumber}`, { allow404: true });
   if (!pr || pr.user.login !== OWNER) return;
@@ -1357,6 +1370,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
     return finalOf ? evaluateFinal(pr, finalOf, { reviewRunFailed, reviewRunAt }) : undefined;
   }
   const run = stepView(await loadRun(link.issue), link.step);
+  if (heldByPerson(run)) return;
   let st = run?.state;
   if (await haltBrokenPlan(run)) return;   // 2.100.9
   if (!run?.plan || !st || st.status !== "reviewing" || st.pr !== pr.number || st.step !== link.step) {
@@ -1614,6 +1628,7 @@ async function recoverClosedStepPR(pr) {
   const link = C.parsePrMarker(pr.body);
   if (!link) return;
   const run = stepView(await loadRun(link.issue), link.step);
+  if (heldByPerson(run)) return;   // 라벨을 떼면 순찰(R14)이 마무리한다
   const st = run?.state;
   if (!run?.plan || !st || st.status !== "reviewing" || st.pr !== pr.number || st.step !== link.step) return;
   if (pr.merged_at) {
@@ -1696,6 +1711,7 @@ async function landOnMain(run, pr, judged, { appLimit = false, sure = false } = 
   if (wasMerged) return finish();
   const live = await loadRun(run.n);
   if (live?.state?.status !== "reviewing" || live.state.pr !== pr.number) return void log(`PR #${pr.number}: run #${run.n} moved on (${live?.state?.status}) -> not merging`);
+  if (heldByPerson(live)) return;   // 2.265.0: 판정하는 사이 멈춰 둠
   const why = rep.why ?? notToMain({
     on: onePrOn(env), whole: coversPlan(live.wholePlan?.steps, live.state), provisional: landed.provisional, autoMerge: rep.autoMerge, screenGate: rep.screenGate || (await screenGateNow(pr)), behind: rep.cmp.behind_by && (await testedWithMain(head)) ? 0 : rep.cmp.behind_by,
     leftBehind: await runBranchAhead(run.n, head), foreign: run.plan.steps.length > 1 ? (await foreignOnFinal(run, head)).length : 0, cancelling: C.hasLabel(live.issue, C.LABELS.cancel),
@@ -2063,6 +2079,7 @@ async function afterFinal(run, final, { autoMerge, risk, auto = SW().auto, scree
  * usage-limited; FAIL goes through the normal fix loop on the run branch (max_retries), PASS continues to merge.
  */
 async function evaluateRecheck(run, pr, { reviewRunFailed = false, reviewRunAt = null } = {}) {
+  if (heldByPerson(run)) return;
   await clearLiftedLimit(run);   // 2.175.0
   const sw = SW();
   const head = pr.head.sha;
@@ -2179,6 +2196,7 @@ async function recheckLeft(run, pr) {
 
 async function evaluateFinal(pr, n, opts = {}) {
   const run = await loadRun(n);
+  if (heldByPerson(run)) return;
   if (await haltBrokenPlan(run)) return;   // 2.100.9
   const st = run?.state;
   if (st?.status === "rechecking" && st.finalPr === pr.number) return evaluateRecheck(run, pr, opts);
@@ -2276,6 +2294,7 @@ async function evaluateFinal(pr, n, opts = {}) {
     if (same === "wait") return;
     if (!same) return askScreen(run, pr, photosSha, photosPr);
   }
+  if (heldByPerson(await loadRun(n))) return;   // 2.265.0: 판정하는 사이 멈춰 둠 — main에 합치는 것은 되돌리기 어려워 직전에 다시 본다
   try {
     await gh().put(`/pulls/${pr.number}/merge`, {
       merge_method: "merge",
@@ -2748,6 +2767,7 @@ async function startWaitingInner(doneN) {
     if (is.pull_request) continue;
     const w = await loadRun(is.number);
     if (!w || !C.isWaitingRun(w.issue)) continue;   // 2.238.0: 목록을 읽은 뒤 취소됨(라벨을 뗌) — 취소 상태로 읽힌 계획을 '다시 orch:go'로 보고 시작하지 않게. orch:cancel 라벨은 보지 않음(옛 라벨일 수 있고, 방금 붙었으면 취소 실행이 진행 중인 것도 취소함)
+    if (C.personHeld(w.issue)) continue;   // 2.265.0
     const ls = begunState(w.state);
     // 2.15.1: 취소된 뒤 다시 orch:go로 기다리던 계획도 시작한다. 2.23.5: 재개를 기다리던 멈춘 run도 같은 차례로 재개한다.
     if (!w?.plan || w.issue.state !== "open" || (ls && ls.status !== "blocked")) continue;
@@ -2810,6 +2830,7 @@ async function ensureKeeper() {
 async function stalePlans() {
   const plans = (await gh().all("/issues?state=open")).filter(C.isPlanIssue);
   for (const issue of plans) {
+    if (C.personHeld(issue)) continue;   // 2.265.0: 사람이 멈춰 둔 계획은 다시 부르지도 닫지도 않는다
     // 2.221.0: 앞 계획이 사람 판단 대기로 멈추면 끝남 이벤트가 없어 미리 쓴 계획이 계속 기다리며 다음 계획을 막는다
     const pre = C.parsePlan(issue.body);
     // 2.246.0: 방금 orch:go가 붙었으면(시작 중 포함) 시작 실행과 G10·G13에 맡긴다 — 먼저 닫으면 고르신 계획이 사라진다
@@ -3126,7 +3147,7 @@ async function startMissedGo(list) {
     log(`patrol G10: #${issue.number} orch:go left unhandled — starting`);
     const run = await loadRun(issue.number);
     if (!run || C.hasLabel(run.issue, C.LABELS.cancel) !== C.hasLabel(issue, C.LABELS.cancel) || !R.missedGo({ issue: run.issue, owner: OWNER, goActor, events })) continue;   // 2.238.0: 목록은 순찰 맨 앞에서 읽은 것 — 그새 취소됐거나 처리됐으면 놔둠
-    await tell(issue.number, `▶️ 붙인 \`orch:go\`를 처리하지 못한 채 ${R.TIMERS.missedGoMin}분이 지나(시작 실행 실패) 순찰이 대신 시작합니다.`);
+    if (!C.personHeld(run.issue)) await tell(issue.number, `▶️ 붙인 \`orch:go\`를 처리하지 못한 채 ${R.TIMERS.missedGoMin}분이 지나(시작 실행 실패) 순찰이 대신 시작합니다.`);
     await start(run, OWNER);
   }
 }
@@ -3141,9 +3162,10 @@ async function settleCutStarts(list) {
       const act = R.cutStart({ issue: run.issue, state: run.state, events, comments, owner: OWNER });
       if (!act) continue;
       log(`patrol G13: #${n} ${C.LABELS.starting} left -> ${act}`);
-      if (act !== "clear" && !C.hasLabel(run.issue, C.LABELS.cancel) && (await calledOff(n))) continue;   // 읽은 뒤 취소를 붙임(처음부터 있던 것은 cutStart가 봤다)
+      const live = act === "clear" ? null : await gh().get(`/issues/${n}`);
+      if (live && !C.hasLabel(run.issue, C.LABELS.cancel) && C.isCalledOff(live)) continue;   // 읽은 뒤 취소를 붙임(처음부터 있던 것은 cutStart가 봤다)
       if (act === "again") {
-        await setLabels(n, [C.LABELS.go, ...(run.state?.status === "blocked" ? [C.LABELS.blocked] : [])], []);
+        if (!(await giveGo(gh(), n, run.state?.status === "blocked" ? [C.LABELS.blocked] : [], live))) continue;
         await tell(n, `${R.CUT_START_MARK}\n▶️ 시작하다 끊긴 계획이라 순찰이 다시 시작합니다.`);   // 붙인 뒤에 적는다 — 못 붙인 것은 세지 않게
       }
       const tired = `하루 동안 ${R.CUT_START_MAX}번 다시 시작했지만 매번 끊겼습니다(Actions의 실패 기록 확인).`;
@@ -3220,6 +3242,11 @@ async function patrolFacts(run, need) {
 
 async function watchOne(n) {
   const base = await loadRun(n);
+  if (heldByPerson(base)) {   // 2.265.0: 사람이 직접 합치거나 닫은 최종 PR만 적고 나머지는 그대로 둔다
+    const facts = R.MERGING.includes(base.state?.status) && base.state.finalPr ? await patrolFacts(base, ["finalPr"]) : {};
+    for (const a of R.reconcile(base.state, facts, { personHeld: true })) await patrolAct(base, a, facts);
+    return;
+  }
   if (await haltBrokenPlan(base)) return;   // 2.100.9
   if (!base?.state || !base.plan) return;
   const next = R.passedNext(base.state, base.plan);
@@ -3476,6 +3503,11 @@ async function prepare() {
     setOutput("skip", "true");
     return;
   }
+  if (C.personHeld(run.issue)) {   // 2.265.0: 맡긴 뒤 실행이 뜨기 전에 멈춰 둠 — AI를 쓰지 않고, 라벨을 떼면 순찰(R5)이 다시 맡긴다
+    await holdWork(run, mode, C.HELD_WHY);
+    setOutput("skip", "true");
+    return;
+  }
 
   let branch, prompt, ownPr = null;   // ownPr: 2.154.0 handoff 시험 — 고치는 회차의 이 스텝 PR
   if (mode === "implement") {
@@ -3654,6 +3686,7 @@ async function prepareDraft(n) {
   if (!f) return skip("계획을 못 읽음");
   // 이 실행이 줄 서 있는 사이 취소됐거나, 감사가 끝나 진짜 구현이 시작했으면(그 뒤 멈췄거나 끝났어도) 쓰지 않는다. 감사 중인 계획에는 상태가 없다.
   if (C.isCalledOff(issue)) return skip("취소된 계획");
+  if (C.personHeld(issue)) return skip(C.HELD_WHY);
   if (C.readState(issue.body, n)?.status) return skip("구현이 이미 시작됨");
   const gate = C.gateReason(SW());
   if (gate) return skip(gate);

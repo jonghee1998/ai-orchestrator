@@ -62,7 +62,7 @@ export function baseLost(issue, nowMs = Date.now()) {
   if (!issue) return null;
   if (C.doneByLabel(issue) || C.readState(issue.body, issue.number)?.status === "done") return null;
   const st = C.runState(issue, nowMs);
-  if (st === "parked") return "사람 판단을 기다리며 멈춤";
+  if (st === "parked" || st === "held") return "사람 판단을 기다리며 멈춤";
   return C.QUIT_STATES.includes(st) ? "취소됐거나 끝나지 않고 닫힘" : null;
 }
 

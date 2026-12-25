@@ -2,6 +2,7 @@
 // 새 열쇠를 넣으라는 줄을 한 번 넣는다. 열쇠는 1년짜리지만 만료·취소되면 전에는 '작업 실행 실패'만 남고 할 일이 없었다.
 // 다음 Claude 실행이 성공하면 그 줄을 지운다(clearClaudeAuthTodo).
 import { HUMAN_LABEL, humanBody, readNextState } from "./plan-next.mjs";
+import { humanTodoIssue } from "./reconcile.mjs";
 
 export const CLAUDE_AUTH_KEY = "Claude 로그인 열쇠 다시 넣기";
 export const claudeAuthLine = (repo) =>
@@ -24,7 +25,7 @@ export function claudeAuthBody(prev, { need, repo }) {
 /** gh: github client for the repo. 실패해도 던지지 않는다(알림용). */
 export async function noteClaudeAuth(gh, repo, need, log = console.log) {
   try {
-    const human = (await gh.all(`/issues?labels=${encodeURIComponent(HUMAN_LABEL)}&state=open`)).find((i) => !i.pull_request) ?? null;
+    const human = humanTodoIssue(await gh.all(`/issues?labels=${encodeURIComponent(HUMAN_LABEL)}&state=open`));
     if (!human) {
       if (!need) return;
       try { await gh.post("/labels", { name: HUMAN_LABEL, color: "fbca04", description: "자동 모드가 건너뛴 사람 할 일" }); } catch (e) { if (e.status !== 422) throw e; }

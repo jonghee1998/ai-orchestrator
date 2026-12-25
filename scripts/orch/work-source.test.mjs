@@ -226,12 +226,13 @@ test("감사: 자동 계획만 in_roadmap을 묻고(Codex 답 양식 포함), �
   assert.equal(autoNext({ review: { verdict: "OK", inRoadmap: false }, round: 1, auto: false }).next, "none");
 });
 
-test("[겹침] 엔진이 시작 라벨을 붙이는 길은 startPlan 하나 — 새 길이 생기면 여기서 실패한다", () => {
+test("[겹침] 엔진이 시작 라벨을 붙이는 곳은 giveGo 하나(2.265.0), 새로 시작하는 길은 startPlan 하나 — 새 길이 생기면 여기서 실패한다", () => {
   const dir = new URL("./", import.meta.url), wf = new URL("../../.github/workflows/", import.meta.url), hits = [];
   // 이미 시작한 계획을 이어 가는 곳(시킨 일인지 새로 정하지 않음): pm-unblock = 멈춘 계획 재개, main.mjs G13 = 시작하다 끊긴 계획
   const resume = { "pm-unblock.mjs": 1, "main.mjs": 1 };
   for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".mjs") && !x.endsWith(".test.mjs") && x !== "work-source.mjs")) {
-    const n = fs.readFileSync(new URL(f, dir), "utf8").split("\n").filter((l) => /post\(`\/issues\/\$\{[^}]+\}\/labels`.*(LABELS\.go|orch:go)|setLabels\([^,]+, \[C\.LABELS\.go/.test(l)).length;
+    const lines = fs.readFileSync(new URL(f, dir), "utf8").split("\n"), n = lines.filter((l) => /\bgiveGo\(/.test(l)).length;
+    if (lines.some((l) => /post\(`\/issues\/\$\{[^}]+\}\/labels`.*(LABELS\.go|orch:go)|setLabels\([^,]+, \[[^\]]*LABELS\.go/.test(l))) hits.push(`${f}: 직접 붙임`);
     if (n !== (resume[f] ?? 0)) hits.push(`${f}: ${n}`);
   }
   for (const f of fs.readdirSync(wf)) if (/labels\[\]=orch:go|--add-label[^\n]*orch:go/.test(fs.readFileSync(new URL(f, wf), "utf8"))) hits.push(f);

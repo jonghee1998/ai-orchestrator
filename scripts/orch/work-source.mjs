@@ -128,9 +128,20 @@ export async function startPlan(gh, issue, review = null) {
       return "closed";
     }
   }
-  if (C.isCalledOff(await gh.get(`/issues/${n}`))) return "held";   // 2.238.0: 그새 취소됐거나 닫힘(취소 라벨만 붙은 때도)
-  await gh.post(`/issues/${n}/labels`, { labels: [C.LABELS.go] });
-  return "started";
+  const now = await gh.get(`/issues/${n}`);
+  if (C.isCalledOff(now)) return "held";   // 2.238.0: 그새 취소됐거나 닫힘(취소 라벨만 붙은 때도)
+  return (await giveGo(gh, n, [], now)) ? "started" : "held";
+}
+
+/**
+ * 2.265.0: 엔진(순찰·감사·PM 진단 AI의 결정)이 계획에 시작 라벨 orch:go를 붙이는 한 곳. 붙이기 직전에 다시 읽어, 그새 사람이 멈춰 둔 계획이면 붙이지 않는다.
+ * @param now 부른 쪽이 바로 앞에서 읽은 Issue(취소도 같은 읽기로 봄 — 읽기를 하나 더 끼우면 그 사이 취소를 놓친다)
+ * @returns {Promise<boolean>} 붙였나
+ */
+export async function giveGo(gh, n, also = [], now = null) {
+  if (C.personHeld(now ?? (await gh.get(`/issues/${n}`)))) { console.log(`[orch] #${n}: ${C.HELD_WHY} — ${C.LABELS.go}를 붙이지 않음`); return false; }
+  await gh.post(`/issues/${n}/labels`, { labels: [C.LABELS.go, ...also] }, { retry: true });
+  return true;
 }
 
 // ---------------------------------------------------------------- 찾은 일(아이디어함)

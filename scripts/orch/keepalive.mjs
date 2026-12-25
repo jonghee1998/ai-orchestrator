@@ -6,6 +6,7 @@
 import { pathToFileURL } from "node:url";
 import { client } from "./github.mjs";
 import { HUMAN_LABEL, humanBody, readNextState } from "./plan-next.mjs";
+import { humanTodoIssue } from "./reconcile.mjs";
 
 export const TODO_KEY = "Codex 로그인 필요";
 export const todoLine = (repo) => `${TODO_KEY}: 저장된 로그인이 없거나 풀리지 않아요. https://github.com/${repo}/actions/workflows/codex-login.yml 에서 Run workflow로 다시 로그인하세요.`;
@@ -31,7 +32,7 @@ async function main() {
   const repo = env.GITHUB_REPOSITORY;
   const gh = client(env.BOT_PAT || env.GITHUB_TOKEN, repo);
   const need = status !== "ok";
-  const human = (await gh.all(`/issues?labels=${encodeURIComponent(HUMAN_LABEL)}&state=open`)).find((i) => !i.pull_request) ?? null;
+  const human = humanTodoIssue(await gh.all(`/issues?labels=${encodeURIComponent(HUMAN_LABEL)}&state=open`));
   if (!human) {
     if (!need) return console.log("[keepalive] Codex 로그인 살아 있음");
     try { await gh.post("/labels", { name: HUMAN_LABEL, color: "fbca04", description: "자동 모드가 건너뛴 사람 할 일" }); } catch (e) { if (e.status !== 422) throw e; }
