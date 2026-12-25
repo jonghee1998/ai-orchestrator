@@ -9,6 +9,7 @@
 import { changedPaths } from "./changed-paths.mjs";
 export { changedPaths };
 import { WORDING_IMPL, WORDING_REVIEW } from "./wording.mjs";   // 2.142.0 문구 규칙
+import { shortRules, SHORT_CHECK, shortWhyNot, saidBlock } from "./short-path.mjs";   // 2.263.0 짧은 길
 import { MOCKUP_KIND, MOCKUP_PLAN_RULE, mockupProblems, mockupRules } from "./mockup.mjs";   // 2.143.0 화면 시안
 import { TIMERS, parkedSince, minutesSince, cancelledState, isPlanIssue, PLAN_STOP_LABELS, labelNames, planStopLabel } from "./reconcile.mjs";
 import { withTestSwitches, mapModelArgs } from "./test-switches.mjs";
@@ -433,6 +434,9 @@ export function riskOf(step) {
   const m = String(step?.title ?? "").match(HEAVY_TITLE_RE);
   return m ? `제목 '${m[0]}'` : null;
 }
+
+/** 2.263.0 짧은 길로 가면 안 되는 이유(null이면 감). 감사(plan-review)와 시작(main)이 같이 본다. */
+export const shortBlocked = (plan) => shortWhyNot(plan, { riskOf, isGlob: isGlobPath, unwritable: (p) => IMPL_UNWRITABLE.some((re) => re.test(String(p).replace(/^\.\//, ""))) });
 
 /**
  * Model for a step's implement/fix run.
@@ -922,7 +926,7 @@ export function reviewSeat({ sw, hasKey = true, st, memo = null, head, nowMs = D
   if (st?.codexReviewFor === head && !why && !both && sw?.codex && !(st.impl === "codex" && claudeCan)) return { route: "codex", appOnly: false, waitUntil: null, cu };
   const fell = !!why && !(why === "limit" && cu.ok && !claudeCan);
   const codexDown = hasKey === false || cu.why === "login" || why === "login";
-  const appOnly = !!sw?.codex && codexDown && !claudeCan && st?.impl !== "codex";
+  const appOnly = !!sw?.codex && codexDown && !claudeCan && st?.impl !== "codex" && !st?.short;   // 2.263.0 짧은 길은 부탁 대조를 받은 검수(직접 Codex나 Claude)만 쓴다. 앱은 우리 지시를 안 본다
   // Codex wrote this step: Claude reviews it when Claude is available (independent reviewer); while Claude is usage-limited
   // the Codex review (a separate session) reviews it so the night does not stop.
   const route = appOnly ? "codex" : st?.impl === "codex" && claudeCan ? "claude" : reviewRoute(sw ?? {}, fell || !cu.ok);
@@ -1884,6 +1888,8 @@ const RULES = (step) => [
   "  `.orch/BLOCKED.md`에 이유와 사람이 판단할 내용을 적는다. 추측으로 진행하지 않는다.",
 ];
 
+const shortMake = (step) => shortRules(step, { shell: IMPL_SHELL_ONE, tools: IMPL_TOOL_RULE, wording: WORDING_IMPL });
+
 /** 2.225.0: 뒤 스텝이 고치기로 한 문서(이 스텝의 경로에 없는 것) — 구현 AI가 미리 고쳐 겹치지 않게, 검수가 빠졌다고 지적하지 않게 알린다. */
 export const LATER_DOCS_MAX = 20;
 export function laterDocs(plan, step) {
@@ -1930,6 +1936,7 @@ export function implementPrompt(plan, stepId, lanes = null, { prior = [] } = {})
   if (plan.kind === MOCKUP_KIND) {
     return ["너는 이 저장소의 개발자다. 아래 화면 시안 하나를 만든다.", ...stepBlock(plan, step), ...mockupRules(step, { wording: WORDING_IMPL, shellOne: IMPL_SHELL_ONE })].filter(Boolean).join("\n\n");
   }
+  if (plan.short) return ["너는 이 저장소의 개발자다. 아래 부탁을 이 대화 하나에서 끝까지 만든다. 끝나면 다른 AI가 완료 기준으로 독립 검수한다.", ...stepBlock(plan, step), priorFindingsBlock(prior, { redo: true }), ...shortMake(step)].filter(Boolean).join("\n\n");
   const isDone = lanes ? (s) => (lanes.passed ?? []).includes(s.id) : (s) => s.id < stepId;
   const done = plan.steps.filter(isDone).map((s) => `- Step ${s.id}. ${s.title} (완료, 이미 코드에 반영됨)`);
   const others = lanes ? plan.steps.filter((s) => (lanes.concurrent ?? []).includes(s.id)) : [];
@@ -2032,13 +2039,14 @@ export const FIX_SPEC = "- 지적이 위 스텝 지시(작업 설명·완료 기
 /** 2.107.0: 검수 지적 하나하나를 경우 표의 경우로 — 같은 종류가 다음 회차에 또 나오지 않게, 지적마다 테스트를 먼저. */
 export const FIX_CASES = "- **지적을 경우로(2.107.0)**: 고치기 전에 `.orch/CASES.md`에 지적마다 경우 한 줄과 그 경우를 지키는 테스트 이름을 적고, 그 테스트를 먼저 써서 지금 코드에서 실패하는지 확인한 뒤 고친다. 같은 묶음(겹침·순서 두 방향·빈 값·읽기 실패)의 다른 경우도 같이 따져 표에 더한다.";
 
-export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBodies, ciFailed, ciLog = null, prior = [] }) {
+export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBodies, ciFailed, ciLog = null, prior = [], answer = false }) {   // answer(2.263.0): 실패가 아니라 사용자의 답으로 고침
   const step = plan.steps.find((s) => s.id === stepId);
   const f = (findings ?? []).map((x, i) => `${i + 1}. \`${x.path}${x.line ? `:${x.line}` : ""}\` — ${x.body.trim()}`);
   const r = (reviewBodies ?? []).map((b) => b.trim()).filter(Boolean);
   const ci = (ciFailed ?? []).map((x) => `- ${x.name}: ${x.url}`);
   return [
-    `너는 이 저장소의 개발자다. Step ${step.id} PR이 독립 검증에서 실패했다. 지적 사항을 모두 고친다. (수정 ${round}/${maxRetries}회차)`,
+    answer ? `너는 이 저장소의 개발자다. Step ${step.id} PR은 검수를 통과했고, 합치기 전에 사용자에게 물었다. 사용자의 답대로 맞춘다.`
+      : `너는 이 저장소의 개발자다. Step ${step.id} PR이 독립 검증에서 실패했다. 지적 사항을 모두 고친다. (수정 ${round}/${maxRetries}회차)`,
     ...stepBlock(plan, step),
     f.length ? `## Codex 지적 (현재 커밋 기준)\n${f.join("\n")}` : "",
     r.length ? `## Codex 리뷰 본문\n${r.join("\n\n")}` : "",
@@ -2048,8 +2056,8 @@ export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBod
     priorFindingsBlock(prior),   // 2.190.0
     f.length || r.length ? FIX_CLASS : "",
     f.length || r.length ? FIX_SPEC : "",
-    f.length || r.length ? (plan.kind === MOCKUP_KIND ? "" : FIX_CASES) : "",
-    ...(plan.kind === MOCKUP_KIND ? mockupRules(step, { wording: WORDING_IMPL, shellOne: IMPL_SHELL_ONE }) : RULES(step)),   // 2.143.0 화면 시안
+    f.length || r.length ? (plan.kind === MOCKUP_KIND || plan.short ? "" : FIX_CASES) : "",
+    ...(plan.kind === MOCKUP_KIND ? mockupRules(step, { wording: WORDING_IMPL, shellOne: IMPL_SHELL_ONE }) : plan.short ? shortMake(step) : RULES(step)),   // 2.143.0 화면 시안
   ].filter(Boolean).join("\n\n");
 }
 
@@ -2364,7 +2372,7 @@ export function parseClaudeReview(body) {
   if (!VERDICTS.has(j.verdict)) return null;
   const reviewer = j.reviewer === "codex" ? "codex" : "claude";
   const limitUntil = typeof j.limit_until === "string" ? j.limit_until : null;   // 2.196.0: Claude 검수도(한도로 판정을 못 냈을 때)
-  return { sha: j.commit_sha, verdict: j.verdict, findings: Array.isArray(j.findings) ? j.findings : [], summary: String(j.summary ?? ""), reviewer, ...(limitUntil ? { limitUntil } : {}) };
+  return { sha: j.commit_sha, verdict: j.verdict, findings: Array.isArray(j.findings) ? j.findings : [], summary: String(j.summary ?? ""), reviewer, ...askFields(j), ...(limitUntil ? { limitUntil } : {}) };
 }
 
 /** @returns {{result: "none"|"pass"|"fail"|"error", findings?: object[], summary?: string, url?: string, source: "claude"}} */
@@ -2392,7 +2400,7 @@ export function claudeReviewVerdict(comments, headSha, { since = null, reviewer 
   const result = best.verdict === "PASS" ? "pass" : best.verdict === "FAIL" ? "fail" : "error";
   return {
     result, findings: best.findings, summary: best.summary, url: best.url, status: `${best.reviewer}:${best.verdict}`,
-    source: src(best.reviewer), reviewer: best.reviewer, ...(best.reviewer === "codex" ? { direct: true } : {}), at: best.at,
+    source: src(best.reviewer), reviewer: best.reviewer, ...(best.reviewer === "codex" ? { direct: true } : {}), at: best.at, ...askFields(best),
     ...(best.limitUntil ? { limitUntil: best.limitUntil } : {}),
   };
 }
@@ -2487,6 +2495,9 @@ export function diffStatNote(stat, base) {
 }
 
 /** Validate the reviewer's .orch/REVIEW.json. Returns null if malformed (treated as ERROR). */
+const cleanAsks = (a) => (Array.isArray(a) ? a : []).map((x) => String(x ?? "").trim().slice(0, 600)).filter(Boolean).slice(0, 3);   // 2.263.0
+/** 짧은 길 검수가 사용자에게 넘기는 것: asks(두 가지로 읽힘), danger(위험한 일이라 허락이 필요함). 없으면 칸도 없다. */
+const askFields = (j) => Object.fromEntries(["asks", "danger"].map((k) => [k, cleanAsks(j?.[k])]).filter(([, v]) => v.length));
 export function parseReviewFile(text) {
   const j = parseAiJson(text);   // 2.147.1: 코드 블록으로 감싸도 읽음(전에는 ERROR → 같은 커밋 재검수)
   if (!j || !["PASS", "FAIL"].includes(j.verdict)) return null;
@@ -2498,7 +2509,7 @@ export function parseReviewFile(text) {
     body: String(f?.body ?? "").slice(0, 2000),
   })).filter((f) => f.body);
   if (j.verdict === "FAIL" && clean.length === 0) return null;
-  return { verdict: j.verdict, summary: String(j.summary ?? "").slice(0, 3000), findings: clean };
+  return { verdict: j.verdict, summary: String(j.summary ?? "").slice(0, 3000), findings: clean, ...askFields(j) };
 }
 
 /**
@@ -2553,6 +2564,8 @@ const CODEX_REVIEW_RESULT = [
   "- 확인을 끝내지 못한 항목이 있으면 summary에 적는다.",
 ];
 
+/** 2.263.0 짧은 길: 검수 답에 사용자에게 물을 것(asks)도 받는다. */
+export const reviewSchema = (plan) => (plan?.short ? { ...REVIEW_SCHEMA, required: [...REVIEW_SCHEMA.required, "asks", "danger"], properties: { ...REVIEW_SCHEMA.properties, asks: { type: "array", items: { type: "string" } }, danger: { type: "array", items: { type: "string" } } } } : REVIEW_SCHEMA);
 /** JSON schema for the direct Codex review's final answer (codex exec --output-schema; strict: every key required). */
 export const REVIEW_SCHEMA = Object.freeze({
   type: "object",
@@ -2590,7 +2603,7 @@ export const REVIEW_MEMORY = "- **지난 지적 먼저(2.92.0)**: 위 '지난 �
  */
 export const REVIEW_CONVERGE = "- **수정 회차는 좁게(2.99.0)**: 이 PR은 이미 FAIL을 받고 고친 커밋이다. 이번 FAIL 사유는 넷뿐이다 — ① 지난 지적이 안 고쳐짐 ② 완료 기준을 아직 못 채움 ③ 이번 수정이 새로 만든 결함 ④ 보안 구멍·데이터 손상·비밀값 노출 같은 심각한 버그. 그 밖의 새 반례(완료 기준에 없는 입력 모양, 이 스텝 전부터 있던 동작)는 FAIL하지 않고 summary 끝에 '참고:'로 한 줄씩만 적는다.";
 
-export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previous = [], pre = false } = {}) {
+export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previous = [], pre = false, said = null } = {}) {
   const step = plan.steps.find((s) => s.id === stepId);
   const prev = (previous ?? []).map((f, i) => `${i + 1}. (커밋 ${f.sha}) \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${f.body}`);
   return [
@@ -2608,12 +2621,14 @@ export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previ
     REVIEW_ALL,
     REVIEW_SCOPE,
     REVIEW_NOTE_ONLY,
-    REVIEW_CASES,
+    plan.short ? "" : REVIEW_CASES,
     "- `.orch/SUMMARY.md`는 커밋되지 않는다. 오케스트레이터가 그 내용을 커밋 메시지와 PR 본문으로 옮기므로 `git log -1 --format=%B`로 확인한다. 파일이 없다는 이유로 FAIL하지 않는다. 브라우저 화면 검사처럼 이 환경에서 못 돌리는 검사는 'CI 결과로 확인'이라고 적혀 있으면 PR의 CI 체크 결과를 기준으로 본다.",
     TOOL_RULE_REVIEW,
     WORDING_REVIEW,
     reviewer === "codex" ? "" : bashRule(pre ? PREREVIEW_BASH : STEP_REVIEW_BASH),   // Codex는 권한 방식이 달라 받지 않는다
     ...reviewResult(reviewer),
+    plan.short ? SHORT_CHECK : "",
+    said ? saidBlock(said) : "",   // 2.263.0
   ].filter(Boolean).join("\n\n");
 }
 
@@ -2657,12 +2672,12 @@ export function recheckPrompt(plan, stepIds, baseRef, { finalReview = null, reas
   ].join("\n\n");
 }
 
-export function claudeReviewComment({ sha, verdict, summary, findings, runUrl, tools = "", reviewer = "claude", limitUntil = null, next = "" }) {
+export function claudeReviewComment({ sha, verdict, summary, findings, asks = [], danger = [], runUrl, tools = "", reviewer = "claude", limitUntil = null, next = "" }) {
   const head = verdict === "PASS" ? "✅ PASS" : verdict === "FAIL" ? "❌ FAIL" : "⚠️ ERROR";
   const list = (findings ?? []).map((f, i) => `${i + 1}. \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${f.body}`);
   const codex = reviewer === "codex";
   return [
-    claudeReviewMarker({ commit_sha: sha, verdict, summary, findings, ...(codex ? { reviewer: "codex" } : {}), ...(limitUntil ? { limit_until: limitUntil } : {}) }),
+    claudeReviewMarker({ commit_sha: sha, verdict, summary, findings, ...askFields({ asks, danger }), ...(codex ? { reviewer: "codex" } : {}), ...(limitUntil ? { limit_until: limitUntil } : {}) }),
     codex ? `### Codex 검수 (Actions에서 직접 실행): ${head}` : `### Claude 대체 검수 (Opus, 독립 세션): ${head}`,
     codex ? `커밋 \`${sha.slice(0, 7)}\` · 오케스트레이터가 Codex를 직접 불러 검수했습니다.` : `커밋 \`${sha.slice(0, 7)}\` · Codex 리뷰를 사용할 수 없어 대신 수행했습니다.`,
     "",
@@ -2670,6 +2685,8 @@ export function claudeReviewComment({ sha, verdict, summary, findings, runUrl, t
     codex && limitUntil ? `\nCodex 사용량 한도: ${kst(limitUntil)}에 풀립니다. 그때까지 이 저장소의 검수는 Claude(Opus)가 합니다.` : "",
     !codex && limitUntil ? `\nClaude 사용량 한도: ${kst(limitUntil)}에 풀립니다. 풀리면 자동으로 다시 검수합니다.` : "",
     list.length ? `\n**지적 사항**\n${list.join("\n")}` : "",
+    ...(danger.length ? [`\n**위험한 일 (사용자 확인 필요)**\n${danger.map((a) => `- ${a}`).join("\n")}`] : []),
+    ...(asks.length ? [`\n**사용자에게 물을 것**\n${asks.map((a) => `- ${a}`).join("\n")}`] : []),
     ...(next ? ["", next] : []),
     "",
     ...(tools ? ["### 도구 사용 (자동 기록)", tools, ""] : []),

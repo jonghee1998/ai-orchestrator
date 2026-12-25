@@ -18,7 +18,9 @@ import { readImpactMap } from "./tool-guide.mjs";
 import { reviseNote } from "./reconcile.mjs";
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { planBase, baseNote } from "./prewrite.mjs";
+import { joinBody } from "./join-steps.mjs";
 import { auditFixOn, auditFixReady, auditFixText, rememberPlain } from "./plan-revise.mjs";
+import { shortOn } from "./short-path.mjs";   // 2.263.0
 import { selfWritten, readPhases, roadmapCheck, startPlan } from "./work-source.mjs";
 import { askedBy } from "./ask.mjs";
 import { draftOn, draftWhyNot } from "./draft.mjs";
@@ -41,10 +43,14 @@ export const capAfter = (plan, last) => ((last?.parts?.steps?.length ?? 0) > SMA
 
 export const planHash = (plan) => crypto.createHash("sha256").update(JSON.stringify(plan)).digest("hex").slice(0, 16);
 
-/** Earlier rounds, oldest first. Only comments by the Actions bot count (a person cannot forge a round). */
-export function previousReviews(comments) {
+/**
+ * Earlier rounds, oldest first. Only comments by the Actions bot count (a person cannot forge a round).
+ * hash(2.263.0): 지금 계획의 지문. 주면 옛 본문이 받은 짧은 길 라운드(AI 감사가 아님)는 없던 것으로 친다 — 그 뒤 위험한 일로 고친 계획이 AI 감사를 1라운드부터 제 횟수만큼 받게.
+ */
+export function previousReviews(comments, hash = null) {
   return commentMarkers(comments, "plan-review", { trust: C.isActionsBot, accept: (j) => Number.isInteger(j.round) && typeof j.hash === "string" })
-    .map(({ data: j }) => ({ round: j.round, hash: j.hash, verdict: j.verdict, reviewer: j.reviewer, findings: Array.isArray(j.findings) ? j.findings : [], ...(typeof j.inRoadmap === "boolean" ? { inRoadmap: j.inRoadmap } : {}), ...(j.parts ? { parts: j.parts } : {}) }))
+    .map(({ data: j }) => ({ round: j.round, hash: j.hash, verdict: j.verdict, reviewer: j.reviewer, findings: Array.isArray(j.findings) ? j.findings : [], ...(typeof j.inRoadmap === "boolean" ? { inRoadmap: j.inRoadmap } : {}), ...(j.parts ? { parts: j.parts } : {}), ...(j.short === true ? { short: true } : {}) }))
+    .filter((r) => !(hash && r.short && r.hash !== hash))
     .sort((a, b) => a.round - b.round);
 }
 
@@ -65,7 +71,7 @@ export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = 
   const parsed = C.parsePlan(issue.body);
   if (!parsed.ok) return { skip: true, reason: `계획 형식 오류: ${parsed.error}` };
   const hash = planHash(parsed.plan);
-  const prev = previousReviews(comments);
+  const prev = previousReviews(comments, hash);
   if (prev.at(-1)?.hash === hash) return { skip: true, reason: "이 계획은 이미 감사함 (본문 변경 없음)" };
   if (prev.length >= MAX_ROUNDS) return { skip: true, reason: `감사 ${MAX_ROUNDS}라운드를 모두 사용함` };
   if (prev.length && prev.length >= capAfter(parsed.plan, prev.at(-1))) return { skip: true, reason: "작은 계획(스텝 2개 이하, 큰 지적 없음)이라 감사는 1회만" };
@@ -73,7 +79,8 @@ export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = 
   if (sw.paused) return { skip: true, reason: "전체 일시정지 중" };
   if (sw.lock) return { skip: true, reason: sw.lock };   // 2.103.0 주간 사용량 잠금
   // 2.143.0 화면 시안: AI 감사 없이 자동 검사(lintPlan: 한 단계·화면 파일만)로만 판정한다 — 사진까지 빨리 가게.
-  if (parsed.plan.kind === "mockup") return { skip: false, round: prev.length + 1, reviewer: "mechanical", hash, plan: parsed.plan, previous: prev.at(-1) ?? null };
+  // 2.263.0 짧은 길: 감사 없이 바로(시킨 일만 — 스스로 찾은 일은 로드맵 일인지 감사가 봐야 한다).
+  if (parsed.plan.kind === "mockup" || goesShort(issue, env)) return { skip: false, round: prev.length + 1, reviewer: "mechanical", hash, plan: parsed.plan, previous: prev.at(-1) ?? null };
   // 2.36.0: 저장소 Codex 한도 메모가 아직 유효하면 Codex를 시도하지 않고 바로 Claude가 감사한다.
   // 2.150.0: "지금 Codex를 쓸 수 있나"는 core.codexUsable 한 곳 판단.
   const codexOk = C.codexUsable({ sw, hasKey: !!hasCodexKey, memoUntil: codexLimitedUntil, nowMs }).ok;
@@ -83,6 +90,12 @@ export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = 
   const last = prev.at(-1);
   const notes = last ? reviseNote(comments, String(env.GITHUB_REPOSITORY ?? "").split("/")[0], last.round) : null;
   return { skip: false, round: prev.length + 1, reviewer, hash, plan: parsed.plan, previous: last ? { ...last, ...(notes ? { notes } : {}), ...(prev.length >= 2 && prev.slice(-2).every(auditedBefore) ? { twice: true } : {}) } : null };
+}
+
+/** 2.263.0 짧은 길로 갈 계획이면 하나로 합친 것, 아니면 null. 감사를 건너뛸지와 시작할 때 합칠지를 이 한 곳이 정한다 — 못 합치면 처음부터 AI 감사를 거치는 지금 길. */
+export function goesShort(issue, e) {
+  const p = shortOn(e) && !selfWritten(issue) ? C.parsePlan(issue?.body) : null;
+  return p?.ok && !C.shortBlocked(p.plan) ? joinBody(issue.body, { short: true }) : null;
 }
 
 export const REVIEW_SCHEMA = {
@@ -182,15 +195,16 @@ export function parseReview(text) {
 }
 
 /** 2.143.0: 시안 계획은 AI 감사 없이 자동 검사만. */
+export const SHORT_SUMMARY = "짧은 길(`ORCH_SHORT`)로 만들 계획이라 AI 감사는 하지 않습니다. 부탁과 결과가 맞는지는 만든 뒤 독립 검수가 하나씩 맞춰 봅니다.";
 export const MECHANICAL_SUMMARY = "화면 시안 계획이라 AI 감사 없이 자동 검사(한 단계·화면 파일만·실행 가능한 명령)만 했습니다.";
 /** 감사하는 저장소의 docs/impact-map.json(작업 폴더 = main, 미리 쓴 계획이면 앞 계획의 갈래) — 2.160.0: 읽기는 tool-guide 한 곳. */
 export { readImpactMap };
 
 export function reviewComment({ round, hash, reviewer, review, runUrl, note = "", auto = false, cap = MAX_ROUNDS, parts = null, cancelled = false }) {
-  const who = reviewer === "codex" ? "Codex" : reviewer === "mechanical" ? "자동 검사 (화면 시안)" : "Claude Opus (Codex 대신)";
-  const v = review?.verdict;
+  const who = reviewer === "codex" ? "Codex" : reviewer === "mechanical" ? `자동 검사 (${review?.summary === SHORT_SUMMARY ? "짧은 길" : "화면 시안"})` : "Claude Opus (Codex 대신)";
+  const v = review?.verdict, short = review?.summary === SHORT_SUMMARY;
   const head = v === "OK" ? "✅ OK — 승인(`orch:go`) 가능" : v === "REVISE" ? "✏️ 수정 필요" : "⚠️ 감사 실패";
-  const marker = writeMarker("plan-review", { round, hash, verdict: v ?? "ERROR", reviewer, findings: review?.findings ?? [], ...(typeof review?.inRoadmap === "boolean" ? { inRoadmap: review.inRoadmap } : {}), ...(parts ? { parts } : {}) });
+  const marker = writeMarker("plan-review", { round, hash, verdict: v ?? "ERROR", reviewer, findings: review?.findings ?? [], ...(typeof review?.inRoadmap === "boolean" ? { inRoadmap: review.inRoadmap } : {}), ...(parts ? { parts } : {}), ...(short ? { short } : {}) });
   const outside = auto && review?.inRoadmap === false;
   const list = (review?.findings ?? []).map((f, i) => `${i + 1}. **${f.severity}**${f.step ? ` · Step ${f.step}` : ""} — ${f.body}`);
   return [
@@ -297,7 +311,10 @@ async function publish() {
     plan = parsed.ok ? parsed.plan : null;
     const lint = plan ? C.lintPlan(plan, readImpactMap()) : [];
     linted = lint.length > 0;
-    if (lint.length) { review.findings = [...review.findings, ...lint]; review.verdict = "REVISE"; }
+    // 2.263.0 짧은 길: 지적을 적어만 두고 바로 시작한다. AI 없이 감사한 것이 시안인지 짧은 길인지는 감사할 때의 그 본문으로만 가른다 — 감사하는 사이 본문이 바뀌거나 깨졌으면 예전처럼(시안 글, 지적이 있으면 수정 필요).
+    const short = mechanical && !!plan && !plan.kind && planHash(plan) === env.HASH;
+    if (short) review.summary = SHORT_SUMMARY;
+    if (lint.length) { review.findings = [...review.findings, ...lint]; if (!short) review.verdict = "REVISE"; }
   }
   const parts = plan && planHash(plan) === env.HASH ? planParts(plan) : null;   // 2.200.0: 감사하는 사이 본문이 바뀌었으면 남기지 않음(모름)
   const cap = review && plan ? roundCap(plan, review.findings, review.verdict) : MAX_ROUNDS;

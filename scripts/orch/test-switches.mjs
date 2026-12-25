@@ -20,7 +20,7 @@ export const TEST_FILE = ".github/orch-test-switches.json";
 export const MAX_HOURS = 6;
 export const SWITCH_ENV = {
   sonnet: "ORCH_SONNET", opus: "ORCH_OPUS", fable: "ORCH_FABLE", codex: "ORCH_CODEX", codexDev: "ORCH_CODEX_DEV",
-  paused: "ORCH_PAUSED", auto: "ORCH_AUTO", parallel: "ORCH_PARALLEL", join: "ORCH_JOIN_STEPS", ask: "ORCH_ASK", onePr: "ORCH_ONE_PR", gather: "ORCH_GATHER", split: "ORCH_SPLIT_WRITE", lowEffort: "ORCH_LOW_EFFORT", draft: "ORCH_DRAFT", auditFix: "ORCH_AUDIT_FIX",   // 2.104.0: 작업 시간대(window) 없앰
+  paused: "ORCH_PAUSED", auto: "ORCH_AUTO", parallel: "ORCH_PARALLEL", join: "ORCH_JOIN_STEPS", ask: "ORCH_ASK", onePr: "ORCH_ONE_PR", gather: "ORCH_GATHER", split: "ORCH_SPLIT_WRITE", short: "ORCH_SHORT", lowEffort: "ORCH_LOW_EFFORT", draft: "ORCH_DRAFT", auditFix: "ORCH_AUDIT_FIX",   // 2.104.0: 작업 시간대(window) 없앰
 };
 const VALUE_RE = /^[\w:.\- ]{0,20}$/;
 // 2.147.0: 모델 바꿔 시험 — 엔진이 쓰는 이름(core.mjs MODEL_LIGHT/HEAVY/FABLE)에서 계열로.
@@ -95,7 +95,7 @@ export function fakeLimitTranscript(untilIso) {
 // 워크플로 단계 조건(if:)은 JS가 아니라 vars.ORCH_CODEX / vars.ORCH_CODEX_DEV 를 직접 본다(2.100.0 검수 지적).
 // 그래서 시험장 단계가 시험 스위치를 덮은 실제 값을 ORCH_GATE_CODEX / ORCH_GATE_CODEX_DEV 로 $GITHUB_ENV 에 쓰고,
 // 단계 조건은 (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) 를 본다. 다른 저장소에선 이 단계가 안 돌아 vars 그대로.
-// 2.100.0: 모든 스위치. 워크플로가 vars.ORCH_X 대신 (env.ORCH_GATE_X || vars.ORCH_X)로 읽는다.
+// 2.100.0: 모든 스위치. 워크플로가 vars.ORCH_X 대신 (env.ORCH_GATE_X || vars.ORCH_X)로 읽는다. 예외(2.263.0): ORCH_SHORT는 아직 시험장에서만 켜지게 env.ORCH_GATE_SHORT만 읽는다.
 export const GATE_ENV = Object.fromEntries(Object.values(SWITCH_ENV).map((k) => [k, k.replace(/^ORCH_/, "ORCH_GATE_")]));
 /** 단계 조건에 쓸 값 줄(KEY=값). 시험 스위치가 그 스위치를 덮을 때만. */
 export function gateLines(env = {}, nowMs = Date.now()) {

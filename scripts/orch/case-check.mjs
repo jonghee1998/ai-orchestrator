@@ -748,7 +748,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     for (const w of res.warnings) console.log(`경고: ${w}`);
     // 2.143.0 화면 시안: 경우 표를 요구하지 않는다(새 테스트도 안 만듦). 아래 검증 명령·도구 규칙·금지 문구는 그대로 본다.
     const mockup = fs.existsSync(path.join(process.env.RUNNER_TEMP ?? ".", MOCKUP_MARK));
-    if (mockup) console.log("화면 시안 — 경우 표 검사 건너뜀");
+    if (mockup) console.log(`${fs.readFileSync(path.join(process.env.RUNNER_TEMP ?? ".", MOCKUP_MARK), "utf8") || "화면 시안"} — 경우 표 검사 건너뜀`);
     let retry = !mockup && res.needed && !res.ok;
     // 2.113.0 시험장 전용: forceCaseRetry 스위치면 표가 맞아도 한 번 채우기 단계를 돌려 '이어서 채우기' 경로를 실제로 시험한다.
     if (!retry && !mockup && res.needed && mode !== "fix" && readTestSwitches(process.env)?.forceCaseRetry) {

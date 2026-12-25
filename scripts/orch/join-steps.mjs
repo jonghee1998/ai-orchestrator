@@ -51,7 +51,8 @@ function joinModel(a, b) {
  * (그래서 함께 돌 수 있던 스텝이 줄을 서게 되지 않는다).
  * @returns {{plan: object, groups: number[][]}|null} groups: 새 스텝마다 원래 스텝 번호
  */
-export function joinSteps(plan) {
+/** all(2.263.0 짧은 길): 상한·모델과 상관없이 모두 하나로. */
+export function joinSteps(plan, { all = false } = {}) {
   if (!plan || plan.kind || (plan.steps?.length ?? 0) < 2) return null;
   let nodes = plan.steps.map((s) => ({ key: s.id, ids: [s.id], needs: new Set(C.stepNeeds(s)), chars: size(s), done: s.done_when.length, model: s.model ?? null, pick: C.pickModel(plan, s.id).model, paths: s.paths ?? null }));
   const tryOnce = () => {
@@ -75,8 +76,9 @@ export function joinSteps(plan) {
     }
     return false;
   };
-  let any = false;
-  while (tryOnce()) any = true;
+  let any = all;
+  if (all) nodes = [{ key: 1, ids: nodes.map((n) => n.key), needs: new Set(), pick: C.MODEL_HEAVY, model: C.MODEL_HEAVY, paths: nodes.every((n) => n.paths) ? uniq(nodes.flatMap((n) => n.paths)) : null }];
+  else while (tryOnce()) any = true;
   if (!any) return null;
 
   const groups = nodes.map((n) => n.ids);
@@ -109,12 +111,12 @@ export function joinSteps(plan) {
 /**
  * 계획 Issue 본문의 계획 블록을 합친 것으로 바꾼다. 바꾼 블록에는 "join": false를 적어, 취소했다 다시 시작해도 또 합쳐 상한(3스텝)을 넘지 않는다. 합칠 것이 없거나(계획에 "join": false 포함) 바꾼 본문을 다시 읽지 못하면 null — 그때는 원래대로 한 스텝씩.
  */
-export function joinBody(body) {
+export function joinBody(body, { short = false } = {}) {
   const p = C.parsePlan(body);
   if (!p.ok) return null;
   const raw = JSON.parse(C.planBlockRe().exec(body)[1]);
-  if (raw.join === false) return null;
-  const j = joinSteps(p.plan);
+  if (raw.join === false && !short) return null;
+  const j = joinSteps(p.plan, { all: short }) ?? (short ? { plan: { ...p.plan, steps: [{ ...p.plan.steps[0], model: C.MODEL_HEAVY }] }, groups: [[1]] } : null);
   if (!j) return null;
   // 빈 칸(model null, stop_if [])은 적지 않는다 — 계획 형식 검사가 model: null을 받지 않는다. needs는 []도 뜻이 있어 남긴다.
   const steps = j.plan.steps.map(({ model, stop_if, ...s }) => ({ ...s, ...(stop_if?.length ? { stop_if } : {}), ...(model ? { model } : {}) }));

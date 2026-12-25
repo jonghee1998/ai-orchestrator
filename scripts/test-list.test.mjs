@@ -24,12 +24,13 @@ test("all scripts/**/*.test.mjs are run by npm test (find) or a ci.yml step, and
 });
 
 // 2.92.2: node 22의 --test-timeout은 테스트 하나뿐 아니라 파일 하나 전체에도 걸린다. 30초면 느린 파일(admission 등 ~20초)이
-// 바쁜 CI에서 통째로 취소돼 필수 test 검사가 가끔 실패했다. 120초 아래로 내리면 실패.
-test("npm test --test-timeout is at least 120000 ms (a whole slow test file must fit)", () => {
+// 바쁜 CI에서 통째로 취소돼 필수 test 검사가 가끔 실패했다.
+// 2.263.0: 가장 큰 flow.test가 95~120초까지 자라 같은 일이 다시 났다(PR #1021에서 두 번) → 240초. 그 아래로 내리면 실패.
+test("npm test --test-timeout is at least 240000 ms (a whole slow test file must fit)", () => {
   const npmTest = JSON.parse(fs.readFileSync("package.json", "utf8")).scripts.test;
   const m = npmTest.match(/--test-timeout[= ](\d+)/);
   assert.ok(m, "npm test에 --test-timeout이 있어야 함");
-  assert.ok(Number(m[1]) >= 120000, `--test-timeout=${m[1]}`);
+  assert.ok(Number(m[1]) >= 240000, `--test-timeout=${m[1]}`);
 });
 
 // 2.186.0 [구조] Claude 대체 검수(#876)가 'flow.test 전체 실행이 검수 환경의 엔진 고정 값이 섞여 실패'해 새 시험만 따로 돌렸다.
