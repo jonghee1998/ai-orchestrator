@@ -1,0 +1,17 @@
+{
+  "version": "2.270.0",
+  "date": "2026-12-25",
+  "engine": true,
+  "title": "화면이 바뀐 일에서 같은 검사를 한 번 더 기다리지 않고 바로 사진을 여쭤봐요",
+  "items": [
+    "계기: ai-teaching의 테두리 색 일에서 화면 검사를 이미 통과했는데, 마지막 PR에서 같은 코드의 검사를 5.5분 또 기다린 뒤에야 사진을 여쭤봤어요.",
+    "이제 먼저 연 PR의 사진이 다 올라왔고 고치기 전과 다르면, 마지막 PR의 검사가 도는 동안 바로 그 사진으로 여쭤봐요.",
+    "사진이 고치기 전과 같거나, 아직이거나 빠진 것이 있으면 지금처럼 마지막 검사가 끝난 뒤 정해요. 합치기는 언제나 마지막 PR의 필수 검사를 통과해야 해요.",
+    "계산값으로 화면이 바뀐 한 단계 일에서 5분쯤 줄어요.",
+    "재발 방지: 같은 검사를 또 기다린 뒤 묻거나, 사진이 없을 때 먼저 묻거나, 넘어간다고 적은 뒤 다시 물으면 테스트가 실패해요."
+  ],
+  "dev": "main.backToRunBranch가 mainCi {pr, sha}를 적고 stepCiReuse가 그 PR의 화면 검사와 사진을 씀(screenGate면 사진 묶음이 다 올라온 때만), evaluateFinal의 early면 samePhotosPass가 같음을 여기서 정하지 않고 기다림, screens-wake가 main으로 연 스텝 PR도 깨우고 evaluatePR이 최종 PR의 판정으로 이음. 시험: flow.test 2.270.0, screens-publish.test 2.217.0.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}
