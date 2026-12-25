@@ -57,9 +57,11 @@ function runTests(files, cwd) {
   };
   const tests = linkedTests(files, cwd), out = [];
   if (pkg.scripts?.typecheck && files.some((f) => /\.[mc]?tsx?$/.test(f))) { const e = run("npm", ["run", "-s", "typecheck"]); if (e) out.push(`타입 오류:\n${e}`); }
-  const js = tests.filter((t) => !t.endsWith(".py")), py = tests.filter((t) => t.endsWith(".py"));
-  const flags = /\bnode\s+((?:--\S+\s+)*)--test/.exec(pkg.scripts?.test ?? "");
-  if (js.length && flags) { const e = run("node", [...flags[1].trim().split(/\s+/).filter(Boolean), "--test", ...js]); if (e) out.push(`이어진 테스트가 실패해요:\n${e}`); }
+  // 이 저장소가 `npm test`로 돌리는 것만 고른다(DB가 있어야 도는 시험 따위는 자동 검사의 몫).
+  const cmd = (pkg.scripts?.test ?? "").replace(/npm run (?:-s )?([\w:-]+)/g, (_, name) => pkg.scripts[name] ?? "");
+  const [, flags, rest] = /\bnode\s+((?:--\S+\s+)*)--test\s*([^&;]*)/.exec(cmd) ?? [], globs = (rest ?? "").replace(/["']/g, "").split(/\s+/).filter((g) => g.includes("*"));
+  const js = tests.filter((t) => !t.endsWith(".py") && (!globs.length || globs.some((g) => path.matchesGlob(t, g)))), py = tests.filter((t) => t.endsWith(".py"));
+  if (js.length && flags != null) { const e = run("node", [...flags.trim().split(/\s+/).filter(Boolean), "--test", ...js]); if (e) out.push(`이어진 테스트가 실패해요:\n${e}`); }
   if (py.length && spawnSync("python3", ["-m", "pytest", "--version"], { cwd }).status === 0) { const e = run("python3", ["-m", "pytest", "-q", ...py]); if (e) out.push(`이어진 파이썬 테스트가 실패해요:\n${e}`); }
   return out;
 }

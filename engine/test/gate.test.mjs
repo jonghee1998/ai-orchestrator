@@ -85,3 +85,11 @@ test("비밀값과 개인정보를 찾고, 값은 돌려주지 않는다", () =>
   for (const l of ["전화 010-1234-5678 // pii-allow", "const a = 1", "9,000원", "0000000000000090", "postgres://postgres:postgres@localhost/x"]) assert.deepEqual(scan(d(l)), [], l);
 });
 test("긴 기록에서 실패한 곳만 뽑는다", () => assert.match(tail(["ok 1", ...Array(50).fill("줄"), "not ok 2 - 더하기", "  expected: 3"].join("\n")), /^줄\nnot ok 2[\s\S]*expected: 3$/));
+test("npm test가 돌리는 테스트만 돌린다", () => {
+  const r = repo(); r.put("test/db/add.test.mjs", 'import "../../src/add.mjs"; throw new Error("DB 없음");\n');
+  r.put("package.json", '{"type":"module","scripts":{"test":"npm run test:node && pytest","test:node":"node --test test/*.test.mjs"}}');
+  git(["add", "-A"], { cwd: r.cwd }); git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "2"], { cwd: r.cwd }); r.base = git(["rev-parse", "HEAD"], { cwd: r.cwd }).trim();
+  r.put("src/add.mjs", "export const add = (a, b) => b + a;\n"); const c = card(["src/add.mjs"], { do: true });
+  assert.deepEqual(go(r, c).problems, []);
+  r.put("src/add.mjs", "export const add = (a, b) => a - b;\n"); assert.match(go(r, c).problems.join(), /이어진 테스트가 실패/);
+});
