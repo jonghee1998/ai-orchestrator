@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { MODES, args, readRun } from "../claude.mjs";
-import { diffShots } from "../photos.mjs";
 import { notOnlyLook } from "../look.mjs";
 
 const NOW = 1_800_000_000_000, sec = NOW / 1000;
@@ -27,11 +26,6 @@ test("명령 막기: 지우기·옮기기·올리기는 어디에도 없고, 검
     assert.ok(!m.allow.some((a) => /Bash\((git push|gh|curl|wget|sudo|bash|sh)\b/.test(a) || a === "Bash"));
   }
   const a = args("review"); assert.equal(a[a.indexOf("--permission-mode") + 1], "dontAsk"); assert.ok(MODES.review.deny.includes("Edit"));
-});
-test("달라진 사진만, 폰 사파리부터", () => {
-  const m = (o) => new Map(Object.entries(o).map(([k, v]) => [k, Buffer.from(v)]));
-  assert.deepEqual(diffShots(m({ "a-390.png": "1", "a-webkit-390.png": "1", "b-1280.png": "1" }), m({ "a-390.png": "2", "a-webkit-390.png": "2", "b-1280.png": "1" })), ["a-webkit-390.png", "a-390.png"]);
-  assert.deepEqual(diffShots(null, m({ "a-390.png": "2" })), ["a-390.png"]);
 });
 test("겉만: 스타일 파일만이면 예, 가릴 수 없으면 아니오", () => {
   assert.equal(notOnlyLook([{ file: "a.css", before: "a", after: "b" }]), null);

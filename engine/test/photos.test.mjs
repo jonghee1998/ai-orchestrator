@@ -16,3 +16,8 @@ test("파일이 달라도 그림이 같으면 같은 사진이다. 한 점이라
   assert.notDeepEqual(before.get("a-390.png"), after.get("a-390.png"));
   assert.deepEqual(diffShots(before, after), ["b-390.png", "c-390.png"]);
 });
+test("달라진 사진만, 폰 사파리부터", () => {
+  const m = (o) => new Map(Object.entries(o).map(([k, v]) => [k, png(v, 0)]));
+  assert.deepEqual(diffShots(m({ "a-390.png": A, "a-webkit-390.png": A, "b-1280.png": A }), m({ "a-390.png": B, "a-webkit-390.png": B, "b-1280.png": A })), ["a-webkit-390.png", "a-390.png"]);
+  assert.deepEqual(diffShots(null, m({ "a-390.png": A })), ["a-390.png"]);
+});
