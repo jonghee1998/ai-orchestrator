@@ -20,4 +20,6 @@ Issue에 카드 + orch:go
 
 문제가 생기면 규칙을 더하지 않고 샌 자리를 고쳐 쓴다. 기준 글 1,500자와 엔진 5,500줄이 상한이고 `test/size.test.mjs`가 막는다.
 
+프로젝트들은 `engine-live`를, 시험장은 `engine-next`를 쓴다. 시험장에서 확인한 뒤 `engine/release.sh`로 내보낸다.
+
 시험: `node --test engine/test/*.test.mjs`. 프로젝트에 넣을 때는 `caller/orch.yml`을 `.github/workflows/`에 둔다.
