@@ -16,7 +16,7 @@ test("2.263.0 [설정·빈 값] on일 때만 켬, 비었거나 모르는 값이�
 });
 
 test("2.263.0 [경로·없음] 엔진·배포·DB 파일, 모르거나 저장소를 통째로 가리키는 경로, 시안, 깨진 계획은 AI에 묻지 않고 지금 길로 간다", () => {
-  for (const p of ["scripts/orch/a.mjs", ".github/workflows/ci.yml", "supabase/migrations/1.sql", ".", "./", "src/", "src/**", "**", "src/**/*.ts", "**/*.ts", "src//", "backend/"]) assert.ok(C.shortBlocked(mk({}, { paths: [p] })), p);
+  for (const p of ["scripts/orch", "./scripts/orch", "scripts/orch/", ".github", ".claude", "scripts/orch/a.mjs", ".github/workflows/ci.yml", "supabase/migrations/1.sql", ".", "./", "src/", "src/**", "**", "src/**/*.ts", "**/*.ts", "src//", "backend/"]) assert.ok(C.shortBlocked(mk({}, { paths: [p] })), p);
   for (const p of [mk({}, { paths: undefined }), mk({}, { paths: [] }), mk({ kind: "mockup" }), mk({ steps: [] }), null]) assert.ok(C.shortBlocked(p), JSON.stringify(p));
   assert.match(C.implementPrompt(mk({ short: true }, { paths: undefined }), 1, {}), /작업 설명에 적힌 곳/, "경로가 없어도 지시를 만들다 죽지 않는다");
 });

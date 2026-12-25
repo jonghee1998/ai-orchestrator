@@ -436,7 +436,7 @@ export function riskOf(step) {
 }
 
 /** 2.263.0 짧은 길로 가면 안 되는 이유 가운데 코드로 아는 것(null이면 AI 판단으로, 2.269.0). 감사(plan-review)와 시작(main)이 같이 본다. */
-export const shortBlocked = (plan) => shortWhyNot(plan, { isGlob: isGlobPath, riskyPath: (p) => !isDocLikePath(p) && RISKY_PATH_RE.test(p), unwritable: (p) => IMPL_UNWRITABLE.some((re) => re.test(String(p).replace(/^\.\//, ""))) });
+export const shortBlocked = (plan) => shortWhyNot(plan, { isGlob: isGlobPath, riskyPath: (p) => !isDocLikePath(p) && RISKY_PATH_RE.test(p), unwritable: (p) => { const s = String(p).trim().replace(/^(?:\.\/)+/, ""); return IMPL_UNWRITABLE.some((re) => re.test(s) || re.test(`${s}/`)); } });   // 끝에 /가 없는 폴더(scripts/orch)도
 
 /**
  * Model for a step's implement/fix run.

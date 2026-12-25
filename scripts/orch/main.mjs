@@ -2299,7 +2299,7 @@ async function evaluateFinal(pr, n, opts = {}) {
   if (gateNow && !(await screenOkFor(run.n, pr, st))) {
     const same = await samePhotosPass(run, pr, photosSha, photosPr, early);
     if (same === "wait") return;
-    if (!same) return askScreen(run, pr, photosSha, photosPr);
+    if (!same) return askScreen(run, pr, photosSha, photosPr, early);
   }
   if (heldByPerson(await loadRun(n))) return;   // 2.265.0: 판정하는 사이 멈춰 둠 — main에 합치는 것은 되돌리기 어려워 직전에 다시 본다
   try {
@@ -2579,7 +2579,7 @@ const SCREEN_ASK_RESET = Object.freeze({ screenAskFp: null, screenAskAt: null, s
 
 const PLAN_SCREEN_AGAIN = "화면 파일이 바뀐 커밋이 더 생기면 다시 확인이 필요합니다(main만 들여온 커밋은 앞 확인을 그대로 씁니다).";
 
-async function askScreen(run, pr, photosSha = null, photosPr = null) {
+async function askScreen(run, pr, photosSha = null, photosPr = null, early = false) {
   log(`final PR #${pr.number}: screen files changed -> waiting for the owner's ${SCREEN_OK} on #${run.n}`);
   const comments = await gh().all(`/issues/${run.n}/comments`).catch(() => []);
   // 2.183.1: 사진 묶음은 확인 부탁과 같은 때(또는 늦게) 올라온다 — 다시 평가할 때마다 읽어 pending 줄을 실제 결과로 고친다(검수 #872).
@@ -2600,7 +2600,7 @@ async function askScreen(run, pr, photosSha = null, photosPr = null) {
   const ui = screenFilesIn(prFiles, { impact: await readMainImpactMap(), hasScreens: true, fileCount: pr.changed_files });
   for (const n of [run.n, pr.number]) await gh().post(`/issues/${n}/labels`, { labels: [SCREEN_REVIEW] }).catch((e) => log(`label ${SCREEN_REVIEW} on #${n} failed: ${e.message}`));
   await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : ["(지금 목록에는 화면 파일이 없음)"], where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha, pr: pr.number, photosPr, photos, again: fp.startsWith("head-") ? "커밋이 더 생기면 다시 확인이 필요합니다." : PLAN_SCREEN_AGAIN }));
-  await save(run, { screenAskFp: fp, screenAskAt: now(), screenAskShot: { pr: photosSha ? photosPr : pr.number, sha: photosSha ?? pr.head.sha, ask: pr.head.sha } });
+  await save(run, { screenAskFp: fp, screenAskAt: now(), screenAskShot: { pr: photosSha ? photosPr : pr.number, sha: photosSha ?? pr.head.sha, ask: pr.head.sha, ...(early ? { early } : {}) } });
   // 2.198.0 [시간]: 이제 이 run은 사진 확인만 기다려 동시 실행 자리를 비우므로(C.waitingScreenOnly) 기다리던 계획을 바로 깨운다 — 다음 순찰(최대 20분)을 기다리지 않게(검수).
   // startWaiting 안에서(재개한 run이 바로 사진을 묻는 경우) 다시 부르면 그 바깥의 startedNow를 못 봐 상한을 넘을 수 있어 건너뛴다(바깥이 이어서 셈, 검수).
   if (SW().auto && !STARTING_WAITING) await startWaiting(null).catch((e) => log(`startWaiting after screen ask failed: ${e.message}`));
@@ -2614,9 +2614,9 @@ async function askScreen(run, pr, photosSha = null, photosPr = null) {
  * orch:screen-ok는 붙이지 않는다(사용자만). 하나라도 못 읽거나 다르면 false — 지금처럼 묻는다. 실패는 기록만 하고 false.
  */
 async function samePhotosPass(run, pr, photosSha = null, photosPr = null, early = false) {
-  // 2.270.0: 이 커밋을 먼저 연 PR의 (main과 다른) 사진으로 이미 물었으면, 최종 PR의 사진이 같게 나와도 말을 뒤집지 않고 확인을 기다린다
+  // 2.270.0: 이 커밋을 먼저 연 PR의 사진으로 앞당겨(early) 물었으면, 최종 PR의 사진이 같게 나와도 말을 뒤집지 않고 확인을 기다린다. 사진 없이 먼저 묻는 화면 시안은 전처럼 늦게 온 사진이 같으면 넘어간다
   const shot = run.state?.screenAskShot;
-  if (shot?.ask === pr.head.sha && shot.pr !== pr.number) return false;
+  if (shot?.early && shot.ask === pr.head.sha) return false;
   try {
     const impact = await readMainImpactMap();
     const list = (await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null)) ?? [];
@@ -2626,10 +2626,11 @@ async function samePhotosPass(run, pr, photosSha = null, photosPr = null, early 
     const files = C.changedPaths(list);
     const cmp = await gh().get(`/compare/main...${pr.head.sha}`).catch(() => null);
     const baseSha = cmp?.merge_base_commit?.sha;
-    if (!baseSha) return false;
+    if (!baseSha) return early && "wait";
     const get = (p, o) => ro().get(p, o);
     const head = await readShotIndex(get, photosSha ? photosPr : pr.number, photosSha ?? pr.head.sha);
     const base = await readShotIndex(get, 0, baseSha);
+    if (early && !base) return "wait";   // 견줄 main 사진이 없으면 다른지 모른다 → 앞당겨 묻지 않고 최종 PR의 검사가 끝난 뒤 전처럼
     // 사진 묶음은 이 판정과 같은 CI 완료로 올라오기 시작해 몇십 초 늦다. 비교할 main 묶음이 있으면 부탁부터 보내지 않고 잠깐 기다린다 —
     // screens-publish가 올린 뒤 이 PR을 다시 깨우고, 못 깨우면 순찰이 본다. samePhotosWaitMin이 지나도 없으면 지금처럼 묻는다.
     if (!head && base && !photosSha) {
