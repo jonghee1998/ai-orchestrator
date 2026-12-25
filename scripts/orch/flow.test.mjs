@@ -9909,6 +9909,22 @@ test("2.263.0 [경우] 뜻이 갈리면 합치지 않고 멈춰 묻는다: PM AI
   });
 });
 
+test("2.263.0 [순서] 짧은 길 + 사진 확인: 화면이 바뀌면 소유자가 사진을 확인한 뒤에만 main에 들어간다", async () => {
+  await onShort(async ({ n, write, say, headOf }) => {
+    const issue = db.issues[n], shot = (login, at) => { (db.events ??= {})[n] = [{ event: "labeled", label: { name: "orch:screen-ok" }, actor: { login }, created_at: at }]; return fire("issues", { action: "labeled", label: { name: "orch:screen-ok" }, sender: { login }, issue }); };
+    db.screensRun = true; db.impactMap = { uiPaths: ["src/**"] };
+    try {
+      await write(1); await say(headOf(1));
+      const final = db.issues[state(n).finalPr ?? state(n).pr], ask = () => db.comments[n].filter((c) => /화면 시안 확인 필요/.test(c.body)).length;
+      db.commitInfo = { ...(db.commitInfo ?? {}), [final.head.sha]: { commit: { committer: { date: "2026-12-19T10:00:00Z" } } } };
+      ciPass(final.head.sha); await ciDone(final.number);
+      assert.ok(!final.merged_at, "검수·CI를 통과해도 사진 확인 전에는 합치지 않는다"); assert.equal(ask(), 1);
+      await shot("x", "2026-12-19T10:05:00Z"); assert.ok(!final.merged_at, "소유자가 아닌 확인");
+      await shot(OWNER.login, "2026-12-19T10:06:00Z"); assert.ok(final.merged_at, "소유자가 확인하면 합친다"); assert.equal(state(n).status, "done");
+    } finally { db.screensRun = false; db.impactMap = null; db.shotIndex = null; }
+  });
+});
+
 test("2.263.0 [경로] 구현 준비: 짧은 길이면 지시가 짧고, 경우 표·미리 검수를 건너뛰는 표시가 남고, 미리 검수 지시는 없다. 끄면 지시에 짧은 길 말이 없다", async () => {
   const on = await prepareModel(shortPlan(), { ORCH_SHORT: "on", ORCH_CODEX: "off" }), off = await prepareModel(shortPlan(), { ORCH_CODEX: "off" });
   assert.match(on.prompt, /이 대화 하나에서 끝까지[\s\S]*### 3부[\s\S]*## 부탁 대조/); assert.doesNotMatch(on.prompt, /CASES\.md/);
