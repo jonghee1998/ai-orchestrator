@@ -70,6 +70,7 @@ test("2.263.0 [이름] 답은 멈춘 뒤 주인이 직접 쓴 댓글만 본다(�
   assert.equal(askAnswer([c("o", "2026-12-25T00:59:00Z", "전"), c("x", "2026-12-25T01:01:00Z", "남"), c("o", "2026-12-25T01:01:00Z", "<!-- L --> 엔진"), c("o", "2026-12-25T01:02:00Z", " MK ")], o), "MK"); assert.equal(askAnswer(null, o), "");
 });
 
-test("2.263.0 [설정] 워크플로: 시작과 감사가 스위치를 받는다", () => {
-  for (const f of ["engine-orchestrator.yml", "engine-plan-review.yml"]) assert.match(fs.readFileSync(new URL(`../../.github/workflows/${f}`, import.meta.url), "utf8"), /ORCH_SHORT: \$\{\{ \(env\.ORCH_GATE_SHORT \|\| vars\.ORCH_SHORT\) \}\}/, f);
+test("2.263.0 [설정] 아직 실제 프로젝트에서는 켤 수 없다: 워크플로는 시험장의 시험 스위치만 읽고 저장소 변수는 읽지 않는다", () => {
+  const dir = new URL("../../.github/workflows/", import.meta.url), all = fs.readdirSync(dir).map((f) => fs.readFileSync(new URL(f, dir), "utf8")).join("\n");
+  assert.equal(all.match(/ORCH_SHORT: \$\{\{ env\.ORCH_GATE_SHORT \}\}/g).length, 3); assert.doesNotMatch(all, /vars\.ORCH_SHORT/);
 });
