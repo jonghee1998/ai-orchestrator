@@ -5,7 +5,7 @@ import test from "node:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isoTime, deniedTexts, judgeRepo, overall, countRuns, failGroups, fixedFailIds, endedFailIds, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, nextState, redKeys, newKeys, unknownRepos, isQuiet, kstDay, callerDrift, unusedEnvAt, parseClones, HEALTH_LABEL, HUMAN_KIND_WHY } from "./health.mjs";
+import { isoTime, deniedTexts, judgeRepo, overall, countRuns, failGroups, fixedFailIds, endedFailIds, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, nextState, redKeys, newKeys, unknownRepos, isQuiet, kstDay, callerDrift, unusedEnvAt, parseClones, HEALTH_LABEL, HUMAN_KIND_WHY , isPatrol } from "./health.mjs";
 import { HUMAN_BLOCK_KINDS } from "./orch/core.mjs";
 
 const NOW = Date.parse("2026-12-12T00:30:00Z");   // 09:30 KST
@@ -2062,4 +2062,9 @@ test("끝난 갈래 실행 실패를 못 읽으면 /pulls를 묻지 않음", asy
   const g = fakeGh({ [PATROL_KEY]: patrol72(hAt(1)), "/repos/o/q/actions/runs?status=": e502(), [pullsUrl("pm/c")]: [pr("pm/c", hAt(1))] });
   await checkRepo(g, "o/q", NOW);
   assert.equal(g.calls.filter(isPulls).length, 0);
+});
+
+test("새 엔진(orch.yml)의 순찰도 센다", () => {
+  assert.equal(isPatrol({ path: ".github/workflows/orch.yml", event: "repository_dispatch" }), true);
+  assert.equal(isPatrol({ path: ".github/workflows/orch.yml", event: "issues" }), false);
 });

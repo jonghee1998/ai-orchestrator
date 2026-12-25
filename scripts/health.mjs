@@ -48,7 +48,7 @@ export const FIX_CHECK_MAX = 40;   // 2.54.0: 실패 묶음마다 '그 뒤 다�
 const DAY = 24 * 3600 * 1000;
 /** 순찰(orchestrator.yml)을 부르는 이벤트. */
 export const PATROL_EVENTS = ["schedule", "repository_dispatch"];
-export const isPatrol = (r) => /(^|\/)orchestrator\.yml$/.test(r?.path ?? "") && PATROL_EVENTS.includes(r?.event);
+export const isPatrol = (r) => /(^|\/)orch(estrator)?\.yml$/.test(r?.path ?? "") && PATROL_EVENTS.includes(r?.event);
 export const FAILS = ["failure", "startup_failure", "timed_out"];
 // 2.88.0: info는 상태를 올리지 않는 참고 줄(아이콘만 다름).
 const RANK = { info: 0, green: 0, yellow: 1, red: 2 };
@@ -436,7 +436,7 @@ export function parseClones(s) {
   return Object.fromEntries(String(s ?? "").split(/\s+/).filter((x) => x.includes("=")).map((x) => [x.slice(0, x.indexOf("=")), x.slice(x.indexOf("=") + 1)]));
 }
 
-export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, spans = [], callers = null, envDir = null } = {}) {
+export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, spans = [], callers = null, envDir = null, patrolFile = "orchestrator.yml" } = {}) {
   const since = new Date(nowMs - DAY).toISOString();
   const out = { repo, paused };
   const fail = (e) => { out.error ??= safeReason(e); };   // 2.88.2: 처음 난 오류만 남김. Issue 본문에도 허용 목록 설명만
@@ -484,7 +484,7 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
     const runs = [];
     let patrolOk = true;
     for (const ev of PATROL_EVENTS) {
-      try { runs.push(...await gh.all(`/repos/${repo}/actions/workflows/orchestrator.yml/runs?event=${ev}&created=${created}`)); }
+      try { runs.push(...await gh.all(`/repos/${repo}/actions/workflows/${patrolFile}/runs?event=${ev}&created=${created}`)); }
       catch (e) { if (e?.status !== 404) { fail(e); patrolOk = false; } }   // 404는 빈 목록
     }
     let bad = 0, last = null;   // 상태 조회가 일부만 실패해도 나머지는 센다. 전부 실패면 읽기 실패, 422(상태 필터 거절)만 조용히, 그 밖은 읽기 실패 🟡(상황판 2.94.3)
@@ -679,7 +679,8 @@ async function main() {
   const hubRepo = env.GITHUB_REPOSITORY;
   const gh = client(env.GITHUB_TOKEN, hubRepo);
   const reg = JSON.parse(fs.readFileSync("docs/projects.json", "utf8"));
-  const repos = [...new Set((reg.projects ?? []).filter((p) => p.engine !== "next").map((p) => p.repo).filter((r) => r && r !== reg.engine?.canaryRepo))];
+  const repos = [...new Set((reg.projects ?? []).map((p) => p.repo).filter((r) => r && r !== reg.engine?.canaryRepo))];
+  const next = new Set((reg.projects ?? []).filter((p) => p.engine === "next").map((p) => p.repo));   // 새 엔진: 호출 파일이 orch.yml 하나
   const now = Date.now();
   const paused = ["on", "true"].includes(String(env.ORCH_PAUSED ?? "").toLowerCase());
   const eng = reg.engine ?? {};
@@ -688,7 +689,7 @@ async function main() {
   const clones = parseClones(env.HEALTH_CLONES);   // health.yml이 얕게 받아 둔 저장소(안 쓰는 환경변수 판정용)
   const spans = await readPauses(gh, hubRepo, new Date(now - 2 * DAY).toISOString());
   const results = [];
-  for (const r of repos) results.push(await checkRepo(gh, r, now, { hub: r === hubRepo, paused, spans, callers: ownDrift ? callers : null, envDir: clones[r] ?? null }));
+  for (const r of repos) results.push(await checkRepo(gh, r, now, { hub: r === hubRepo, paused, spans, callers: ownDrift ? callers : null, envDir: clones[r] ?? null, ...(next.has(r) ? { callers: null, patrolFile: "orch.yml" } : {}) }));
   if (readSwitches(env).codex) addCodexLogin(results, await readCodexLogin(gh, hubRepo), hubRepo);   // 일부러 끈 동안에는 Codex를 부르지 않으니 알리지 않는다
   for (const r of results) for (const i of r.items) console.log(`${i.level === "red" ? "::error::" : i.level === "yellow" ? "::warning::" : ""}${r.repo}: ${i.text}`);
   await publish(gh, hubRepo, results, now);
