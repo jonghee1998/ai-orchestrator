@@ -19,7 +19,7 @@ import { checkWorktree as checkLineJoins, describe as describeJoin } from "./dif
 import { runCheck as checkCasesNow, summaryNote as casesNote, fitSummary } from "./case-check.mjs";
 import { noteClaudeAuth } from "./claude-auth.mjs";
 import { codexOpen } from "./codex-memo.mjs";
-import { readInstalledTools, readImpactMap, toolGuide, hasPlaywright, screenStep } from "./tool-guide.mjs";
+import { readInstalledTools, readImpactMap, toolGuide, hasPlaywright, hasScreensScript, screenStep } from "./tool-guide.mjs";
 import * as R from "./reconcile.mjs";
 import { checkOwnToken } from "./token-check.mjs";
 import { checkSetup, ENGINE_LABELS, HUB } from "./setup-check.mjs";
@@ -3744,7 +3744,7 @@ function withToolGuide(prompt, plan, stepId, mode, ciFailed) {
     const playwright = hasPlaywright(".");
     // 2.87.0: 화면 스텝(또는 경로 모름)이고 Playwright가 있으면 워크플로가 브라우저를 설치한다(engine-claude-work 'Playwright 브라우저').
     setOutput("screen", playwright && screenStep({ impact, step }) !== null ? "true" : "false");
-    const g = toolGuide({ tools: readInstalledTools("."), impact, step, mode, ciFailed, playwright });
+    const g = toolGuide({ tools: readInstalledTools("."), impact, step, mode, ciFailed, playwright, screens: hasScreensScript(".") });
     if (g) log(`tool guide: ${g.split("\n").filter((l) => l.startsWith("- **")).length} required line(s)`);
     return g ? `${prompt}\n\n${g}` : prompt;
   } catch (e) {
