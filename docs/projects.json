@@ -7,6 +7,7 @@
     "stableRef": "engine-stable",
     "canaryRef": "engine-canary",
     "canaryRepo": "jonghee1998/orch-sandbox",
+    "canaryEngine": "next",
     "action": ".github/actions/orch-engine",
     "note": "2.16.0: 프로젝트에는 scripts/orch를 두지 않는다. workflows는 얇은 호출 파일이고 본문은 허브의 engine-<이름>.yml(허브에만 있음). 호출 파일은 scripts/engine-callers.mjs가 허브 것을 바꿔 쓴다.",
     "workflows": [
@@ -94,6 +95,7 @@
     {
       "repo": "jonghee1998/ai-teaching",
       "role": "project",
+      "engine": "next",
       "public": true,
       "ui": true,
       "requiredChecks": [

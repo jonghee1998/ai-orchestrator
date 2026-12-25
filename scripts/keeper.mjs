@@ -243,8 +243,8 @@ export async function callerDrift({ registry, hubAt, projectAt }) {
   let unsure = false;
   // 2.145.0: 시험장도 본다 — 허브 engine-canary 판을 @engine-canary·정기 실행 없이 바꾼 글자(sync-engine --canary와 같음).
   // 2026-12-20: 시험장 orchestrator.yml에 지킴이 깨우기(repository_dispatch)가 2.26.0부터 빠져 있었는데 아무도 몰랐다.
-  const targets = [{ ref: eng.stableRef, noSchedule: false, repos: patrolRepos(registry).filter((r) => r !== registry.hub) }];
-  if (eng.canaryRepo && eng.canaryRef) targets.push({ ref: eng.canaryRef, noSchedule: true, repos: [eng.canaryRepo] });
+  const targets = [{ ref: eng.stableRef, noSchedule: false, repos: patrolRepos({ ...registry, projects: (registry.projects ?? []).filter((p) => p.engine !== "next") }).filter((r) => r !== registry.hub) }];
+  if (eng.canaryRepo && eng.canaryRef && eng.canaryEngine !== "next") targets.push({ ref: eng.canaryRef, noSchedule: true, repos: [eng.canaryRepo] });
   for (const { ref, noSchedule, repos } of targets) {
     const want = {};
     for (const f of eng.workflows ?? []) {

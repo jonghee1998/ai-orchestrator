@@ -679,7 +679,7 @@ async function main() {
   const hubRepo = env.GITHUB_REPOSITORY;
   const gh = client(env.GITHUB_TOKEN, hubRepo);
   const reg = JSON.parse(fs.readFileSync("docs/projects.json", "utf8"));
-  const repos = [...new Set((reg.projects ?? []).map((p) => p.repo).filter((r) => r && r !== reg.engine?.canaryRepo))];
+  const repos = [...new Set((reg.projects ?? []).filter((p) => p.engine !== "next").map((p) => p.repo).filter((r) => r && r !== reg.engine?.canaryRepo))];
   const now = Date.now();
   const paused = ["on", "true"].includes(String(env.ORCH_PAUSED ?? "").toLowerCase());
   const eng = reg.engine ?? {};
