@@ -8,7 +8,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import * as C from "./core.mjs";
 import { SPLIT_RULE, SPLIT_CHARS } from "./split-write.mjs";
-import { planHash } from "./plan-review.mjs";
+import { planHash, reviewComment, SHORT_SUMMARY } from "./plan-review.mjs";
 import { PLAN_MARK as AUTO_PLAN } from "./plan-next.mjs";
 import { PYTEST_SPLIT_RULE } from "./ci-shape.mjs";
 import * as R from "./reconcile.mjs";
@@ -5452,12 +5452,15 @@ test("2.258.0 [없음] 통합 갈래가 없거나 못 지워도 완료는 그대
 
 // ---------------------------------------------------------------- 2.259.0 단계는 나눠 쓰고 검수·CI는 모아서 한 번
 /** 여러 단계 계획. lines: 스텝마다 더한 줄 수. write(k)는 스텝 k를 만들어 올린 것까지(모으는 스텝이면 다음 스텝이 시작돼 있음). */
-async function onGather(fn, { steps = 2, lines = [], vars = {}, body = null, extra = {} } = {}) {
+/** 2.269.0: 감사가 '위험한 일 없음'이라는 AI의 답을 받아 남긴 짧은 길 글(지금 본문의 지문). */
+const judgedOk = (issue) => db.addComment(issue.number, reviewComment({ round: 1, hash: planHash(C.parsePlan(issue.body).plan), reviewer: "mechanical", review: { verdict: "OK", summary: SHORT_SUMMARY, findings: [] }, runUrl: "u" }), ACTIONS);
+async function onGather(fn, { steps = 2, lines = [], vars = {}, body = null, extra = {}, judged = !!vars.ORCH_SHORT } = {}) {
   closeOthers();
   const seq = (onGather.seq = (onGather.seq ?? 0xb000) + 16), headOf = (k) => H((seq + k).toString(16)), files = db.compareFiles;
   await withSwitches({ ORCH_GATHER: "on", ORCH_ONE_PR: "on", ORCH_READ_WAIT_MS: "5", ...vars }, async () => {
     const issue = db.newIssue(body ?? plan(steps, extra)), n = issue.number;
     try {
+      if (judged) judgedOk(issue);
       await go(issue);
       db.compareFiles = ["src/lib/a.mjs"]; db.compareCommits = { [C.runBranch(n)]: [] }; db.added = {};
       const write = async (k, o = {}) => {
@@ -6061,6 +6064,7 @@ async function prepareModel(planBody, switches, { before = null, mode = "impleme
     closeOthers();
     const issue = db.newIssue(planBody);
     const n = issue.number;
+    if (switches.ORCH_SHORT) judgedOk(issue);
     await go(issue);
     assert.equal(state(n).status, "implementing");
     g(work, "push", "-q", "origin", `HEAD:refs/heads/${C.runBranch(n)}`);
@@ -10045,10 +10049,20 @@ test("2.263.0 [순서] 짧은 길: 단계 셋을 상한과 상관없이 하나�
 });
 
 test("2.263.0 [설정·경로] 끄거나, 돈·자료 지우기·권한 일이거나, 바꿀 경로를 모르면 지금 길 그대로다", async () => {
-  for (const [body, vars] of [[shortPlan(), { ORCH_SHORT: "" }], [shortPlan(), { ORCH_SHORT: "maybe" }], [shortPlan({ goal: "주문 수량 고치기" }), {}], [shortPlan({ goal: "오래된 시세 자료를 지운다" }), {}], [plan(3), {}], [`${AUTO_PLAN}\n${shortPlan()}`, {}],
-    [shortPlan({ short: true }), { ORCH_SHORT: "" }], [shortPlan({ short: true, goal: "주문 취소" }), {}]]) { db.roadmap = body.startsWith(AUTO_PLAN) ? [{ id: "1", title: "t", status: "doing" }] : null; await onShort(async ({ n }) => {
+  for (const [body, vars, judged] of [[shortPlan(), { ORCH_SHORT: "" }], [shortPlan(), { ORCH_SHORT: "maybe" }], [shortPlan({ goal: "주문 수량 고치기" }), {}, false], [shortPlan({ goal: "오래된 시세 자료를 지운다" }), {}, false], [plan(3), {}], [`${AUTO_PLAN}\n${shortPlan()}`, {}],
+    [shortPlan({ short: true }), { ORCH_SHORT: "" }], [shortPlan({ short: true, goal: "주문 취소" }), {}, false]]) { db.roadmap = body.startsWith(AUTO_PLAN) ? [{ id: "1", title: "t", status: "doing" }] : null; await onShort(async ({ n }) => {
     assert.ok(!state(n).short, `${JSON.stringify(vars)} ${body.slice(0, 200)}`); assert.equal(C.parsePlan(db.issues[n].body).plan.steps.length, 3);
-  }, { body, vars }); db.roadmap = null; }
+  }, { body, vars, judged }); db.roadmap = null; }
+});
+
+test("2.269.0 [순서·없음·이름] 위험한 일이 아니라는 답은 지금 본문으로 받은 것만 쓴다: 답이 없거나, 옛 본문의 답이거나, 다른 사람이 쓴 답이면 보통 길로 간다", async () => {
+  const other = { goal: "그사이 고친 목표" };
+  for (const [name, put, short] of [["답 없음", () => {}, false], ["지금 본문의 답", judgedOk, true],
+    ["옛 본문의 답", (i) => { const b = i.body; i.body = shortPlan(other); judgedOk(i); i.body = b; }, false],
+    ["다른 사람이 쓴 답", (i) => { judgedOk(i); db.comments[i.number].at(-1).user = { login: "x" }; }, false]]) await withSwitches({ ORCH_SHORT: "on", ORCH_CODEX: "off" }, async () => {
+    closeOthers(); const issue = db.newIssue(shortPlan()), n = issue.number; put(issue); await go(issue);
+    assert.equal(!!state(n).short, short, name); issue.state = "closed";
+  });
 });
 
 test("2.263.0 [되풀이] 짧은 길로 시작했다 취소하고, 스위치를 끄거나 위험한 일·경로 모르는 일로 고쳐 다시 시작하면 지금 길로 간다", async () => {

@@ -1,0 +1,17 @@
+{
+  "version": "2.269.0",
+  "date": "2026-12-25",
+  "engine": true,
+  "title": "짧은 길로 보내도 되는 일인지를 낱말이 아니라 뜻으로 가려요",
+  "items": [
+    "계기: 돈·자료 삭제·로그인 같은 위험한 일을 낱말로 걸렀더니, 화면 글을 줄이는 일('truncate')이나 한도가 풀리는 시각('초기화')까지 막혀 오래 걸리는 길로 갔어요. 거꾸로 그 낱말을 안 쓴 위험한 일은 거의 못 막았어요.",
+    "이제 AI가 계획 글을 읽고 정말 위험한 것을 바꾸는지 봐요. 2~3초 걸리고 한 번에 약 $0.04예요.",
+    "재 보니 일부러 심은 위험 14개를 모두 막았고(전에는 1개), 짧은 길로 가는 실제 계획은 34개 중 19개에서 28개로 늘었어요.",
+    "답을 못 읽거나 그사이 계획이 바뀌면 짧은 길로 보내지 않고 지금처럼 감사해요. 짧은 길로 가도 검수가 위험한 일을 한 번 더 보고, 있으면 합치기 전에 여쭤봐요.",
+    "재발 방지: 옛 답이나 다른 사람이 쓴 답을 쓰거나, 답이 없는데 짧은 길로 가면 테스트가 실패해요."
+  ],
+  "dev": "short-path.JUDGE·judgePrompt·parseJudge, shortWhyNot은 경로·모양만. plan-review.mjs judge 명령(후보일 때만 묻기), prepare가 답을 읽어 decide(judged), 감사 댓글의 짧은 길 표시와 지문이 답의 기록, main.freshStart는 judgedShort로만 짧은 길, 상태 shortHash로 시작 뒤 바뀐 글을 알아봄. 워크플로 engine-plan-review.yml에 묻기와 AI 단계(도구 없음, 빈 폴더, GitHub 토큰 없음). 자료: handoff/review-bench/judge. 시험: short-path.test·flow.test·cli-paths.test 2.269.0.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}
