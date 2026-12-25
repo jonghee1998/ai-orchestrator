@@ -12,50 +12,47 @@ import { onlyOn } from "./test-switches.mjs";
 export const shortOn = (e = {}) => onlyOn(e, "ORCH_SHORT");
 
 /**
- * 틀리면 되돌리기 어려운 일. 모르면 지금 길이라 넓게 잡는다(돈과 상관없는 '주문'도 걸린다). 중단 조건은 '하지 말 일'이라 안 본다.
+ * 첫 체: 틀리면 되돌리기 어려운 일을 말과 경로로 거른다. 넓게 잡지만 말로 다 거를 수는 없다 — 뜻으로 보는 둘째 체는 검수다(SHORT_CHECK '위험한 일': 부탁에 적힌 일이어도 합치기 전에 사용자에게 묻는다).
  * 목표·제목은 낱말만 있어도(RISKY), 맥락·작업 설명·완료 기준은 그 일을 '하는' 말일 때만(ACTS) 걸린다. 작업 설명에는 '안 쓰는 import를 지운다', '토큰은 찍지 않는다' 같은
- * 말이 거의 늘 있어(지난 계획 51개 중 지우다 42개, 로그인·권한·토큰·배포 29개) 낱말만 보면 짧은 길로 갈 계획이 남지 않는다.
- * 말로 거르는 것은 완전하지 않다. 새는 것은 바꿀 경로(RISKY_WORDS)와 독립 검수(SHORT_CHECK: 부탁에 없는 위험한 변경은 FAIL)가 다시 본다.
+ * 말이 거의 늘 있어(지난 계획 51개 중 지우다 42개, 로그인·권한·토큰·배포 29개) 낱말만 보면 짧은 길로 갈 계획이 남지 않는다. 중단 조건은 '하지 말 일'이라 안 본다.
  */
-const RISKY = /주문|매매|매수|매도|체결|거래|결제|송금|입금|출금|잔고|계좌|마이그레이션|스키마|데이터베이스|테이블|컬럼|칼럼|로그인|로그아웃|회원|가입|세션|쿠키|토큰|인증|비밀번호|비밀값|권한|보안|배포|삭제|초기화|(?<![\w./-])(?:orders?|trad(?:e|ing)|payments?|billing|migrations?|schema|sql|supabase|prisma|database|db|tables?|columns?|o?auth\w*|log-?(?:in|out)|sign-?(?:in|up|out)|sessions?|cookies?|tokens?|password|secrets?|permissions?|security|deploy\w*|delete|remove|purge|wipe|truncate|reset)(?![\w-])/i;
+const MONEY = "주문|매매|매수|매도|체결|거래|결제|송금|입금|출금|잔고|계좌", ACCESS = "로그인|로그아웃|회원|가입|세션|쿠키|토큰|인증|비밀번호|비밀값|권한|보안", SHAPE = "마이그레이션|스키마|schema|데이터베이스|테이블|컬럼|칼럼";
+const RISKY = new RegExp(`${MONEY}|${ACCESS}|${SHAPE}|배포|삭제|초기화|(?<![\\w./-])(?:orders?|trad(?:e|ing)|payments?|billing|migrations?|schema|sql|supabase|prisma|database|db|tables?|columns?|o?auth\\w*|log-?(?:in|out)|sign-?(?:in|up|out)|sessions?|cookies?|tokens?|password|secrets?|permissions?|security|deploy\\w*|delete|remove|purge|wipe|truncate|reset)(?![\\w-])`, "i");
 const near = (nouns, n, verbs) => `(?:${nouns})[^\\n.]{0,${n}}(?:${verbs})`;
-const WIPE = "삭제(?!된)|초기화|지우(?!지)|지운다|지울|지웁|지워(?!지)|비우(?!지)|비운다|비울|비워|없애(?!지)|없앤다|없앨|제거(?!된)|버리(?!지)|버린다|버릴";
-const CHANGE = "추가|더하|더한다|더해|넣|빼(?!지)|뺀다|바꾸(?!지)|바꾼다|바꿔|없애|없앤다|만들|만든다|늘리|늘린다|줄이|줄인다|고치|고친다";
+// 동사는 줄기만: '지우는·지운다·지운 뒤·지울·지워'가 다 걸리고 '지우지 않는다'만 뺀다
+const WIPE = "삭제(?!하지|된)|초기화(?!하지)|지우(?!지)|지운|지울|지웁|지워(?!지)|비우(?!지)|비운|비울|비워|없애(?!지)|없앤|없앨|제거(?!하지|된)|버리(?!지)|버린|버릴|버려";
+const CHANGE = "추가(?!하지)|더하(?!지)|더한|더해|넣(?!지)|빼(?!지)|뺀|뺄|바꾸(?!지)|바꾼|바꿔|바꿀|만들(?!지)|만든|늘리(?!지)|늘린|늘려|줄이(?!지)|줄인|줄여|고치(?!지)|고친|고쳐|옮기(?!지)|옮긴";
 const ACTS = new RegExp([
-  // 돈: 값·횟수를 바꾸거나 실제로 내는 말
-  near("주문|매매|매수|매도|결제|송금|출금|입금|잔고|체결", 10, `수량|금액|가격|크기|비율|주소|한도|번|배(?![가-힣])|배로|취소|계산|보내|보낸|내는|낸다|한다|${CHANGE}|${WIPE}`),
-  // DB 모양
-  near("컬럼|칼럼|테이블|스키마|schema", 14, CHANGE), near("(?<![가-힣])열[을를도]", 8, CHANGE), "마이그레이션", "\\bmigrat(?:e|ions?)\\b",
-  "\\b(?:alter|create|drop)\\s+(?:table|index|column)\\b", "\\b(?:add|drop)\\s+column\\b", "\\btruncate\\b",
-  // 자료 지우기
-  near("데이터|자료|기록|이력|시세|테이블|행|DB|사용자|계정|파일|백업|저장된 값|로그|메모|댓글|사진|(?:모든|열린|지난|옛) 계획|계획을 (?:모두|전부|다)", 12, WIPE), near("오래된|\\d+일 (?:지난|넘은|된)", 14, WIPE),
-  "\\bdelete\\s+from\\b", "\\bdelete(?:Many|All)\\b", "\\.delete\\(\\)", "\\bflush(?:all|db)\\b", "\\b(?:purge|wipe)\\b", "\\b(?:delete|remove)\\s+(?:all|old|stale|expired|every)\\b",
-  // 로그인·권한·배포를 바꾸는 말
-  near("로그인|로그아웃|권한|인증|비밀번호|보안|세션|쿠키", 10, `건너뛰(?!지)|건너뛴다|끄고|끈다|푼다|풀어|열어|넓히|넓힌다|${CHANGE}`), near("배포", 4, "한다|하고|하는|해서|돌리|돌린다|고치|고친다|바꾸|바꾼다"),
+  near(MONEY, 12, `수량|금액|가격|크기|비율|주소|한도|번호|두 번|번 한다|배(?![가-힣])|배로|취소|계산|보내(?!지)|보낸|내는|낸다|한다|${CHANGE}|${WIPE}`),
+  near(SHAPE, 14, CHANGE), near("(?<![가-힣])열[을를도]", 8, CHANGE), "마이그레이션", "\\bmigrat(?:e|ions?)\\b",
+  "\\b(?:alter|create|drop)\\s+(?:table|index|column|database|schema)\\b", "\\b(?:add|drop)\\s+column\\b", "\\btruncate\\b",
+  near("데이터|자료|기록|이력|시세|테이블|행|DB|사용자|계정|파일|백업|저장된 값|로그(?!인|아웃)|메모|댓글|사진|(?:모든|열린|지난|옛) 계획|계획을 (?:모두|전부|다)", 12, WIPE), near("오래된|\\d+일 (?:지난|넘은|된)", 14, WIPE),
+  "\\bdelete\\s+from\\b", "\\bdelete(?:Many|All)\\b", "\\.delete\\(\\)", "\\bflush(?:all|db)\\b", "\\b(?:purge|wipe)\\b",
+  "\\b(?:delete|remove|drop|clear)\\s+(?:the\\s+)?(?:all|old|stale|expired|every|data|records?|rows?|users?|files?)\\b",
+  near(ACCESS, 3, "없이"), near(ACCESS, 12, `부여|허용|보인다|보여|건너뛰(?!지)|건너뛴|끄(?!지)|끈|푼|풀(?!지)|열어|넓히(?!지)|넓힌|${CHANGE}|${WIPE}`),
+  near("배포", 10, `배포한다|돌리(?!지)|돌린|${CHANGE}`), "배포(?:한다|하고|하는|해서)",
 ].join("|"), "i");
-const RISKY_WORDS = new Set("auth oauth authn authz authentication authorization login logout signin signup signout session sessions cookie cookies token tokens password passwords permission permissions secret secrets security credential credentials order orders trade trades trading trader broker payment payments billing checkout migration migrations schema schemas sql deploy deployment admin".split(" "));
-/** 경로의 낱말: 폴더·점·밑줄·붙임표와 대소문자가 바뀌는 자리에서 자른다(useAuth.ts → use·auth·ts, OAuth → oauth). */
-const pathWords = (p) => String(p).replace(/OAuth/g, "Oauth").replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").toLowerCase().split(/[^a-z\d]+/).filter(Boolean);
-const riskyPath = (p) => { const w = pathWords(p); return w.some((x) => RISKY_WORDS.has(x)) || /(?:^|[/_-])(?:log-in|sign-(?:in|up|out)|log-out)(?=$|[/_.-])/i.test(p); };
+const RISKY_WORDS = new Set("login logout signin signup signout session sessions cookie cookies token tokens jwt csrf acl role roles password passwords permission permissions secret secrets security credential credentials order orders trade trades trading trader broker payment payments billing checkout migration migrations schema schemas sql deploy deploys deployer deployment deployments admin".split(" "));
+/** 경로의 낱말: 폴더·점·밑줄·붙임표·숫자와 대소문자가 바뀌는 자리에서 자른다(useAuth.ts → use·auth·ts, oauth2 → oauth). */
+const pathWords = (p) => String(p).replace(/OAuth/g, "Oauth").replace(/([a-z\d])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").toLowerCase().split(/[^a-z]+/).filter(Boolean);
+const riskyPath = (p) => pathWords(p).some((w) => RISKY_WORDS.has(w) || (/^auth|auth$/.test(w) && !/^author(?:s|ed|ing|ship)?$/.test(w))) || /(?:^|[/_-])(?:log-in|sign-(?:in|up|out)|log-out)(?=$|[/_.-])/i.test(p);
 /** 무엇을 바꾸는지 모를 만큼 넓은 경로. 폴더는 끝에 /나 /**가 있거나 확장자가 없는 것. 글 폴더(docs)와 그림 폴더(public)가 아니면 세 칸 아래 폴더만, 서버·공용 코드 폴더는 통째로 안 된다(그 안에 로그인·권한 파일이 있을 수 있다). */
 const SHARED = /^(?:src|app|apps|lib|libs|api|server|backend|control|core|common|shared|utils?|services?|db|scripts|packages|quant|web)$/;
-const widePath = (raw) => {
-  const p = normPath(raw).replace(/\/\*\*?$/, "/");
-  if (/[*?{[]/.test(p)) return true;
+const widePath = (raw, isGlob) => {
+  const p = String(raw).trim().replace(/^(?:\.\/)+/, "").replace(/^\.$/, "").replace(/\/{2,}/g, "/").replace(/\/\*\*?$/, "/");
   const parts = p.split("/").filter(Boolean), last = parts.at(-1) ?? "";
-  if (!parts.length) return true;
+  if (!parts.length || isGlob(p)) return true;
   if (!p.endsWith("/") && /\.[\w-]+$/.test(last)) return false;   // 파일 하나
   return !/^(?:docs|public)$/.test(parts[0]) && (parts.length < 3 || SHARED.test(last.toLowerCase()));
 };
-function normPath(p) { return String(p).trim().replace(/^(?:\.\/)+/, "").replace(/^\.$/, "").replace(/\/{2,}/g, "/"); }
 
-/** 짧은 길로 가면 안 되는 이유. null이면 짧은 길. unwritable: 구현 AI가 못 고치는 경로인가. */
-export function shortWhyNot(plan, { riskOf, unwritable = () => false } = {}) {
+/** 짧은 길로 가면 안 되는 이유. null이면 짧은 길. unwritable: 구현 AI가 못 고치는 경로인가, isGlob: core.isGlobPath. */
+export function shortWhyNot(plan, { riskOf, isGlob, unwritable = () => false } = {}) {
   if (!plan?.steps?.length) return "계획을 읽지 못함";
   if (plan.kind) return "화면 시안";
   for (const s of plan.steps) {
     if (!s.paths?.length) return `스텝 ${s.id}에 바꿀 경로가 없어 위험한 일인지 모름`;
-    const bad = s.paths.find(unwritable), wide = s.paths.find(widePath), risky = s.paths.find(riskyPath);
+    const bad = s.paths.find(unwritable), wide = s.paths.find((p) => widePath(p, isGlob)), risky = s.paths.find(riskyPath);
     if (bad) return `구현 AI가 고칠 수 없는 경로 ${bad}`;
     if (wide !== undefined) return `경로 '${wide}'가 너무 넓어 위험한 일인지 모름`;
     if (risky) return `위험한 일일 수 있는 경로 ${risky}`;
@@ -90,8 +87,9 @@ export const SHORT_CHECK = `## 부탁 대조 (이 검수에서 가장 먼저, �
 2. 요구마다 지키는 코드 줄을 찾는다. 테스트 통과나 만든 AI의 ✅는 근거가 아니다. 이번에 바뀌거나 지워진 테스트의 기대값이 부탁과 같은지, 문서와 코드가 같은지도 본다. 고쳐 쓴 코드는 옛 코드(git show 시작커밋:파일)와 나란히 놓고, 부탁이 바꾸라고 하지 않은 동작이 달라졌는지 본다. 값이 없을 때·실패할 때·마지막 시도가 실패했을 때 무엇이 남고 무엇을 보여 주는지까지. 새 테스트가 그 차이를 맞다고 못박아 두었어도 근거가 아니다.
 3. 그다음 만든 AI의 '부탁 대조' 표와 견준다. 표에 없는 요구, 표와 다른 코드가 있으면 적는다.
 ### 판정
-- FAIL: 부탁한 것이 빠졌거나 다르게 됐거나, 부탁에 없는 동작이 바뀌었거나, 자료·대상·오류가 조용히 버려져 화면·결과에서 정상처럼 보인다(실제로 들어올 수 있는 입력일 때). 이미 있는 테스트가 까닭 없이 지워지거나 약해진 것도. 부탁에 없는데 로그인·권한, 주문·돈, 자료 지우기, DB 모양, 배포가 바뀐 것은 작아 보여도 FAIL이다.
+- FAIL: 부탁한 것이 빠졌거나 다르게 됐거나, 부탁에 없는 동작이 바뀌었거나, 자료·대상·오류가 조용히 버려져 화면·결과에서 정상처럼 보인다(실제로 들어올 수 있는 입력일 때). 이미 있는 테스트가 까닭 없이 지워지거나 약해진 것도. 부탁에 없는데 아래 위험한 일이 바뀐 것은 작아 보여도 FAIL이다.
 - PASS + asks: 부탁 글이 두 가지로 읽히고, **흔한 입력에서 사용자가 보는 결과가 달라지며**, 저장소나 부탁의 다른 말로도 어느 쪽인지 정할 수 없을 때만. "asks"에 사용자가 바로 고를 수 있는 물음 하나를 쉬운 말로, 두 경우의 결과 예와 함께 적고, 끝에 '지금은 ○○로 만들었습니다'라고 지금 코드가 어느 쪽인지 밝힌다.
+- **위험한 일**: 로그인·권한 검사, 실제 주문·돈, 저장된 자료 지우기, DB 모양, 배포 방법을 실제로 바꾸는 변경은 부탁에 적혀 있어도 이 길로 오면 안 되는 일이다(계획의 말만 보고 거르다 샜다). 다른 문제가 없으면 PASS + asks로 "이 변경은 ○○을 바꿉니다(무엇이 어떻게). 이대로 넣을까요?"를 적는다. 그런 말이 화면 글이나 이름에만 나오면 아니다.
 - 드문 입력, 말투·이름·모양 차이, 한쪽이 더 자연스러운 해석, 부탁이 분명히 시킨 것은 asks가 아니다. summary 끝에 '참고:'로만 적는다.
 결과 JSON에 "asks":["…"]를 더한다(없으면 빈 배열).`;
 

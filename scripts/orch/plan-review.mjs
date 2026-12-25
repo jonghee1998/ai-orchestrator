@@ -41,15 +41,16 @@ export function roundCap(plan, findings, verdict) {
 /** 2.200.0: 지난 감사 뒤 다음 라운드가 남았는지. 고치며 스텝을 빼 작은 계획이 됐어도 지난 감사 때 컸으면 다시 감사한다(전에는 감사도 시작도 안 하고 멈출 수 있었다). */
 export const capAfter = (plan, last) => ((last?.parts?.steps?.length ?? 0) > SMALL_PLAN_STEPS ? MAX_ROUNDS : roundCap(plan, last?.findings, last?.verdict));
 
-/** 2.263.0: 쓴 감사 라운드 수. 자동 검사만으로 통과한 라운드(짧은 길·시안)는 세지 않는다. 그 뒤 위험한 일로 고친 계획도 AI 감사를 제 횟수만큼 받게. 감사·순찰·자동 반영·PM 반영이 모두 이것으로 센다. */
-export const auditsDone = (reviews) => Math.max(0, reviews?.length ?? 0, reviews?.at(-1)?.round ?? 0) - (reviews ?? []).filter((r) => r.reviewer === "mechanical" && r.verdict === "OK").length;
-
 export const planHash = (plan) => crypto.createHash("sha256").update(JSON.stringify(plan)).digest("hex").slice(0, 16);
 
-/** Earlier rounds, oldest first. Only comments by the Actions bot count (a person cannot forge a round). */
-export function previousReviews(comments) {
+/**
+ * Earlier rounds, oldest first. Only comments by the Actions bot count (a person cannot forge a round).
+ * hash(2.263.0): 지금 계획의 지문. 주면 옛 본문이 받은 짧은 길 라운드(AI 감사가 아님)는 없던 것으로 친다 — 그 뒤 위험한 일로 고친 계획이 AI 감사를 1라운드부터 제 횟수만큼 받게.
+ */
+export function previousReviews(comments, hash = null) {
   return commentMarkers(comments, "plan-review", { trust: C.isActionsBot, accept: (j) => Number.isInteger(j.round) && typeof j.hash === "string" })
-    .map(({ data: j }) => ({ round: j.round, hash: j.hash, verdict: j.verdict, reviewer: j.reviewer, findings: Array.isArray(j.findings) ? j.findings : [], ...(typeof j.inRoadmap === "boolean" ? { inRoadmap: j.inRoadmap } : {}), ...(j.parts ? { parts: j.parts } : {}) }))
+    .map(({ data: j }) => ({ round: j.round, hash: j.hash, verdict: j.verdict, reviewer: j.reviewer, findings: Array.isArray(j.findings) ? j.findings : [], ...(typeof j.inRoadmap === "boolean" ? { inRoadmap: j.inRoadmap } : {}), ...(j.parts ? { parts: j.parts } : {}), ...(j.short === true ? { short: true } : {}) }))
+    .filter((r) => !(hash && r.short && r.hash !== hash))
     .sort((a, b) => a.round - b.round);
 }
 
@@ -70,11 +71,10 @@ export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = 
   const parsed = C.parsePlan(issue.body);
   if (!parsed.ok) return { skip: true, reason: `계획 형식 오류: ${parsed.error}` };
   const hash = planHash(parsed.plan);
-  const prev = previousReviews(comments);
+  const prev = previousReviews(comments, hash);
   if (prev.at(-1)?.hash === hash) return { skip: true, reason: "이 계획은 이미 감사함 (본문 변경 없음)" };
-  const audits = auditsDone(prev);
-  if (audits >= MAX_ROUNDS) return { skip: true, reason: `감사 ${MAX_ROUNDS}라운드를 모두 사용함` };
-  if (audits && audits >= capAfter(parsed.plan, prev.at(-1))) return { skip: true, reason: "작은 계획(스텝 2개 이하, 큰 지적 없음)이라 감사는 1회만" };
+  if (prev.length >= MAX_ROUNDS) return { skip: true, reason: `감사 ${MAX_ROUNDS}라운드를 모두 사용함` };
+  if (prev.length && prev.length >= capAfter(parsed.plan, prev.at(-1))) return { skip: true, reason: "작은 계획(스텝 2개 이하, 큰 지적 없음)이라 감사는 1회만" };
   const sw = C.readSwitches(env);
   if (sw.paused) return { skip: true, reason: "전체 일시정지 중" };
   if (sw.lock) return { skip: true, reason: sw.lock };   // 2.103.0 주간 사용량 잠금
@@ -200,25 +200,25 @@ export const MECHANICAL_SUMMARY = "화면 시안 계획이라 AI 감사 없이 �
 /** 감사하는 저장소의 docs/impact-map.json(작업 폴더 = main, 미리 쓴 계획이면 앞 계획의 갈래) — 2.160.0: 읽기는 tool-guide 한 곳. */
 export { readImpactMap };
 
-export function reviewComment({ round, nth = round, hash, reviewer, review, runUrl, note = "", auto = false, cap = MAX_ROUNDS, parts = null, cancelled = false }) {
+export function reviewComment({ round, hash, reviewer, review, runUrl, note = "", auto = false, cap = MAX_ROUNDS, parts = null, cancelled = false }) {
   const who = reviewer === "codex" ? "Codex" : reviewer === "mechanical" ? `자동 검사 (${review?.summary === SHORT_SUMMARY ? "짧은 길" : "화면 시안"})` : "Claude Opus (Codex 대신)";
-  const v = review?.verdict;
+  const v = review?.verdict, short = review?.summary === SHORT_SUMMARY;
   const head = v === "OK" ? "✅ OK — 승인(`orch:go`) 가능" : v === "REVISE" ? "✏️ 수정 필요" : "⚠️ 감사 실패";
-  const marker = writeMarker("plan-review", { round, hash, verdict: v ?? "ERROR", reviewer, findings: review?.findings ?? [], ...(typeof review?.inRoadmap === "boolean" ? { inRoadmap: review.inRoadmap } : {}), ...(parts ? { parts } : {}) });
+  const marker = writeMarker("plan-review", { round, hash, verdict: v ?? "ERROR", reviewer, findings: review?.findings ?? [], ...(typeof review?.inRoadmap === "boolean" ? { inRoadmap: review.inRoadmap } : {}), ...(parts ? { parts } : {}), ...(short ? { short } : {}) });
   const outside = auto && review?.inRoadmap === false;
   const list = (review?.findings ?? []).map((f, i) => `${i + 1}. **${f.severity}**${f.step ? ` · Step ${f.step}` : ""} — ${f.body}`);
   return [
     marker,
-    `### 계획 감사 ${nth}/${MAX_ROUNDS} · ${who}: ${head}`,
+    `### 계획 감사 ${round}/${MAX_ROUNDS} · ${who}: ${head}`,
     "",
     review?.summary || (review ? "" : `결과를 읽지 못했습니다.${note ? ` (${note})` : ""}`),
     list.length ? `\n${list.join("\n")}` : "",
     "",
     outside ? "_🤖 자동 모드: 로드맵에 남은 단계의 일이 아니라고 봐 시작하지 않고 아이디어함으로 옮깁니다._" : "",
     cancelled ? "_감사하는 사이 취소됐거나 닫힌 계획이라 이어 가지 않습니다. 다시 하려면 (닫혔으면 다시 열고) `orch:go`를 붙여 주세요._"
-      : v === "REVISE" && !outside ? (nth < cap ? "_PM이 계획 본문을 고치면 다음 라운드 감사가 자동으로 시작됩니다._" : `_마지막 라운드입니다${cap < MAX_ROUNDS ? " (작은 계획이라 감사 1회)" : ""}. PM이 반영 여부를 정리해 사용자에게 보고합니다._`) : "",
+      : v === "REVISE" && !outside ? (round < cap ? "_PM이 계획 본문을 고치면 다음 라운드 감사가 자동으로 시작됩니다._" : `_마지막 라운드입니다${cap < MAX_ROUNDS ? " (작은 계획이라 감사 1회)" : ""}. PM이 반영 여부를 정리해 사용자에게 보고합니다._`) : "",
     auto && v === "OK" && !outside ? "_🤖 자동 모드: 바로 시작합니다(`orch:go`)._" : "",
-    auto && v === "REVISE" && !outside ? (nth < cap ? "_🤖 자동 모드: PM(Claude)이 지적을 반영해 계획을 고칩니다._" : "_🤖 자동 모드: PM(Claude)이 남은 지적을 반영한 뒤 바로 시작합니다._") : "",
+    auto && v === "REVISE" && !outside ? (round < cap ? "_🤖 자동 모드: PM(Claude)이 지적을 반영해 계획을 고칩니다._" : "_🤖 자동 모드: PM(Claude)이 남은 지적을 반영한 뒤 바로 시작합니다._") : "",
     `[실행 로그](${runUrl})`,
   ].filter((x) => x !== "").join("\n");
 }
@@ -226,7 +226,6 @@ export function reviewComment({ round, nth = round, hash, reviewer, review, runU
 /**
  * Auto mode (ORCH_AUTO on): what happens after a round without a person.
  *   OK                      → "go"     (add orch:go as the owner → the engine starts)
- *   (round: 이번까지 쓴 감사 라운드 수 = auditsDone)
  *   REVISE, round < MAX     → "revise" (plan-revise: Claude applies the findings, the edit opens the next round)
  *   REVISE, last round      → "revise" + final (Claude applies the findings, then orch:go without another round)
  *   no usable verdict / OFF → "none"
@@ -317,11 +316,9 @@ async function publish() {
   }
   const parts = plan && planHash(plan) === env.HASH ? planParts(plan) : null;   // 2.200.0: 감사하는 사이 본문이 바뀌었으면 남기지 않음(모름)
   const cap = review && plan ? roundCap(plan, review.findings, review.verdict) : MAX_ROUNDS;
-  // 2.263.0: 표식의 라운드는 번호, 사람에게 보이는 횟수와 상한은 AI 감사 수(auditsDone)로
-  const nth = Math.max(1, auditsDone([...previousReviews(await gh.all(`/issues/${env.ISSUE}/comments?per_page=100`)), { round: Number(env.ROUND), reviewer, verdict: review?.verdict ?? "ERROR" }]));
-  const body = reviewComment({ round: Number(env.ROUND), nth, hash: env.HASH, reviewer, review, runUrl: env.RUN_URL, note, auto: auto && !cancelled, cap, parts, cancelled });
+  const body = reviewComment({ round: Number(env.ROUND), hash: env.HASH, reviewer, review, runUrl: env.RUN_URL, note, auto: auto && !cancelled, cap, parts, cancelled });
   await gh.post(`/issues/${env.ISSUE}/comments`, { body });
-  const nx = autoNext({ review, round: nth, auto: auto && !cancelled, plan });
+  const nx = autoNext({ review, round: Number(env.ROUND), auto: auto && !cancelled, plan });
   // 2.252.0: 감사한 AI가 고친 것이 있으면 이 잡이 바로 넣는다(plan-revise.mjs publish). AI가 못 본 자동 검사 지적이 붙었거나 그사이 본문이 바뀌었으면 따로 고친다.
   const here = nx.next === "revise" && usedClaude && auditFixOn(env) && !linted && !!plan && planHash(plan) === env.HASH && auditFixReady(read);
   setOutput("next", here ? "fix" : nx.next);

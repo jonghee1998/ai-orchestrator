@@ -32,7 +32,7 @@ import { catchUpRunBranch } from "./run-catchup.mjs";
 import { draftBranch, draftOn, takeDraft, startDraft, firstStep, isDraftTitle, DRAFT_STEP, DRAFT_RULE } from "./draft.mjs";   // 2.253.0 감사받는 동안 쓴 초안
 import { shortText, askText, askAnswer, saidBlock } from "./short-path.mjs";   // 2.263.0 짧은 길
 import { joinOn, joinBody, joinedText } from "./join-steps.mjs";   // 2.249.0 이어지는 스텝을 한 번에
-import { previousReviews, auditsDone, planHash, autoNext, capAfter, goesShort, MAX_ROUNDS } from "./plan-review.mjs";
+import { previousReviews, planHash, autoNext, capAfter, goesShort, MAX_ROUNDS } from "./plan-review.mjs";
 import { readTestSwitches, withTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES, tellHub } from "./pm-unblock.mjs";
@@ -816,6 +816,14 @@ async function haltBrokenPlan(run, keep = {}) {
   return true;
 }
 
+/** 2.263.0: 멈춘 사이 계획 글이 바뀌어 짧은 길로 만들면 안 되면(위험한 일·경로 모름·단계가 늘어남) 표시를 지우고 댓글에 붙일 까닭을 준다. 처음부터 다시 만들게 맡기는 자리마다 부른다. */
+function leaveShort(run) {
+  const why = !run.state.short ? null : run.plan.steps.length > 1 ? "단계가 둘 이상으로 바뀜" : C.shortBlocked(run.plan);
+  if (!why) return "";
+  delete run.plan.short;
+  return ` 이제 짧은 길로 만들 수 없는 계획이라(${why}) 보통 방법으로 만듭니다.`;
+}
+
 /** 2.100.9: 한 스텝(또는 레인)을 멈춘 자리에서 다시 움직인다 — 열린 구현 PR은 검수부터, 아니면 구현·수정을 다시 맡긴다. */
 async function continueAt(view) {
   const st = view.state;
@@ -844,7 +852,8 @@ async function continueAt(view) {
         return evaluatePR(pr.number);
       }
     }
-    await save(view, { requestedAt: now(), redispatchedAt: null });
+    const why = st.status === "implementing" ? leaveShort(view) : "";
+    await save(view, { requestedAt: now(), redispatchedAt: null, ...(why ? { short: null } : {}) }, ...(why ? [`▶️ Step ${st.step}:${why}`] : []));
     return dispatchWork(view, st.status === "fixing" ? "fix" : "implement");
   }
 }
@@ -1095,10 +1104,9 @@ async function startRun(run, sender) {
         await gh().patch(`/pulls/${pr.number}`, { state: "closed" });
       }
       // 2.263.0: 멈춘 사이 계획 글을 고쳤을 수 있어 짧은 길로 만들어도 되는지 다시 본다. 묻고 멈춘 사이 PR이 닫혔으면 답은 새로 만드는 지시에 싣는다.
-      const why = st.short ? C.shortBlocked(run.plan) : null, said = st.blockKind === "ask" ? await userAnswer(run) : "";
-      if (why) delete run.plan.short;
-      await save(run, { status: "implementing", attempt: (st.attempt ?? 1) + 1, retries: 0, pr: null, reason: null, requestedAt: now(), redispatchedAt: null, ...(why ? { short: null } : {}), ...(said ? { askSaid: askedAndSaid(st, said) } : st.blockKind === "ask" ? { askedFor: null } : {}), ...pinNow() },
-        `▶️ 재개: Step ${st.step}을 새로 구현합니다 (시도 ${(st.attempt ?? 1) + 1}).${why ? ` 이제 짧은 길로 만들 수 없는 계획이라(${why}) 보통 방법으로 만듭니다.` : ""}`);
+      const why = leaveShort(run), said = st.blockKind === "ask" ? await userAnswer(run) : "";
+      await save(run, { status: "implementing", attempt: (st.attempt ?? 1) + 1, retries: 0, pr: null, reason: null, requestedAt: now(), redispatchedAt: null, ...(why ? { short: null } : {}), askFix: null, ...(said ? { askSaid: askedAndSaid(st, said) } : st.blockKind === "ask" ? { askedFor: null } : {}), ...pinNow() },
+        `▶️ 재개: Step ${st.step}을 새로 구현합니다 (시도 ${(st.attempt ?? 1) + 1}).${why}`);
       await markRunning(run);   // 2.238.0: 맡기기 전에(freshStart와 같은 순서) — 맡기는 사이 취소돼도 그 뒤에 orch:run을 붙이지 않게
       await dispatchWork(run, "implement");
     }
@@ -2813,10 +2821,10 @@ async function stalePlans() {
     if (!own && C.readState(issue.body, issue.number)) continue;   // 2.237.0: 이미 시작했던 사람 계획(라벨만 뗌)은 G12·소유자 몫
     if (!R.stalePlanCandidate({ auto: SW().auto, issue, owner: OWNER, autoMark: AUTO_PLAN_MARK })) continue;   // 싼 판정 먼저(댓글 읽기 전) — 가장 짧은 시간 기준으로(2.82.1)
     const comments = await gh().all(`/issues/${issue.number}/comments?per_page=100`);
-    const reviews = previousReviews(comments);
-    const last = reviews.at(-1);
     const parsed = C.parsePlan(issue.body);
     const plan = parsed.ok ? parsed.plan : null;
+    const reviews = previousReviews(comments, plan && planHash(plan));
+    const last = reviews.at(-1);
     // 2.156.0: 120분 전이면 마지막 감사·수정 실행이 실패·건너뜀인지 실행 목록에서 본다(그때만 읽음). 못 읽으면 120분 규칙대로. 사람 계획은 120분 규칙이 없어 늘 읽는다(못 읽으면 부르지 않음).
     const runs = R.minutesSince(issue.updated_at) < R.TIMERS.planIdleMin || !own
       ? await planRuns(issue, comments).catch((e) => (log(`G7 #${issue.number}: plan run list read failed: ${e.message}`), [])) : [];
@@ -2827,8 +2835,8 @@ async function stalePlans() {
       auto: SW().auto, issue, owner: OWNER, autoMark: AUTO_PLAN_MARK, reviews,
       retries: R.staleRetries(comments, OWNER),   // G7 댓글은 소유자 토큰(gh())으로 단다
       hash: plan ? planHash(plan) : null,
-      next: last && ["OK", "REVISE"].includes(last.verdict) ? autoNext({ review: last, round: auditsDone(reviews), auto: true, plan }) : null,   // 실패한 감사(ERROR)는 판정이 아님 — plan-review 실행처럼 next 없음
-      roundsLeft: auditsDone(reviews) < MAX_ROUNDS && !(auditsDone(reviews) && plan && auditsDone(reviews) >= capAfter(plan, last)),   // decide와 같은 셈
+      next: last && ["OK", "REVISE"].includes(last.verdict) ? autoNext({ review: last, round: last.round, auto: true, plan }) : null,   // 실패한 감사(ERROR)는 판정이 아님 — plan-review 실행처럼 next 없음
+      roundsLeft: reviews.length < MAX_ROUNDS && !(last && plan && reviews.length >= capAfter(plan, last)),
       reviewAt: R.lastReviewComment(comments)?.created_at ?? null, reviseFailed: !!last && R.reviseNoted(comments, OWNER, last.round), reviseStart,
       runs, quick: quick(R.PLAN_QUICK_MARK), quickCapNoted: quick(R.PLAN_QUICK_CAP_MARK) > 0,
       gated: !!C.gateReason(SW()),
@@ -4063,7 +4071,7 @@ async function publish() {
   }
   const resolved = await resolveCodexThreads(st.pr).catch((e) => (log("resolve threads failed", e.message), 0));
   if (env.SUMMARY || env.TOOLS || env.MODEL || env.TOOL_RULES) await gh().post(`/issues/${st.pr}/comments`, { body: `${C.LOG_MARK}\n**수정 ${st.retries}회차 반영**${env.MODEL ? ` · 구현 모델: ${env.MODEL}` : ""}\n\n${withRules(env.SUMMARY)}${env.TOOLS ? `\n\n### 도구 사용 (자동 기록)\n${env.TOOLS}` : ""}` });
-  await save(run, { status: "reviewing", reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, codexFallbackWhy: null, claudeReviewFor: null },
+  await save(run, { status: "reviewing", reviewRequestedAt: now(), nudged: [], codexReviewFor: null, codexFallbackFor: null, codexFallbackWhy: null, claudeReviewFor: null, askFix: null },
     `🔍 Step ${step} 수정 커밋을 푸시하고 재검증을 요청했습니다 (PR #${st.pr}, 기존 Codex 스레드 ${resolved}건 resolve).`);
   // 2.17.0 (S5): request the review on the new head right away.
   await evaluatePR(st.pr).catch((e) => log(`review request after fix failed (patrol retries): ${e.message}`));
