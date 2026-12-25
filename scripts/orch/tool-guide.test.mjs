@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import * as C from "./core.mjs";
 import { fileURLToPath } from "node:url";
 import { frontMatter, readInstalledTools, pathsHitGlobs, requiredSkills, toolGuide, skillPathsOf, hasPlaywright, pkgHasPlaywright, screenStep, screenLookLine, SCREENS_IN_CI, hasScreensScript } from "./tool-guide.mjs";
 
@@ -108,16 +109,22 @@ test("2.87.0 화면 직접 확인 지시: 화면 스텝 + Playwright 있을 때�
 
 // 2.268.0 재발 방지: ai-teaching #353은 35분 중 11.9분이 만들기와 고치기가 저마다 돌린 전체 화면 검사였다(CI도 같은 검사를 돌림). 고치기는 설명서 한 줄만 바꿨다.
 test("2.268.0 [시간·경로] 전체 화면 검사는 CI에 맡기고, 고치기는 이번에 화면을 바꿀 때만 화면을 연다", () => {
-  const ui = { paths: ["app/data"] }, at = (o) => toolGuide({ tools: ALL, impact: IMPACT, step: ui, playwright: true, screens: true, ...o });
-  for (const [mode, text] of [["implement", at({ mode: "implement" })], ["fix", at({ mode: "fix" })], ["CI 고치기", at({ mode: "fix", ciFailed: ["screens"] })]]) {
-    assert.ok(text.includes(SCREENS_IN_CI), mode); assert.match(text, /390px/, `${mode}: 바뀐 화면은 여전히 직접 봄`);
+  const FAILED = [{ name: "screens", url: "u" }, { name: "test", url: "u" }], ui = { paths: ["app/data"] }, at = (o) => toolGuide({ tools: ALL, impact: IMPACT, step: ui, playwright: true, screens: true, ...o });
+  for (const [mode, text] of [["implement", at({ mode: "implement" })], ["fix", at({ mode: "fix" })], ["CI 고치기", at({ mode: "fix", ciFailed: FAILED })]]) {
+    assert.equal(/\*\*먼저 — CI 실패\(screens·test\)\*\*/.test(text), mode === "CI 고치기", mode); assert.ok(text.includes(SCREENS_IN_CI), mode); assert.match(text, /390px/, `${mode}: 바뀐 화면은 여전히 직접 봄`);
     assert.doesNotMatch(text.replace(SCREENS_IN_CI, ""), /npm run screens|한 번 돌린다/, `${mode}: 다른 자리에서 전체 검사를 시키지 않음`);
+  }
+  // 합친 지시 전체에서: 앞쪽 지시(CI 실패 고치기)에 전체 검사를 시키는 말이 남지 않는다
+  const step = (o) => ({ id: 1, title: "t", task: "k", done_when: ["ok"], stop_if: [], ...o }), plan = { goal: "g", context: "", steps: [step()] }, fix = (failed) => C.fixPrompt(plan, 1, { round: 1, maxRetries: 3, findings: [], reviewBodies: [], ciFailed: failed });
+  for (const [name, p] of [["만들기", C.implementPrompt(plan, 1, {})], ["스텝 CI 고치기", fix(FAILED)], ["스텝 CI 고치기(테스트를 CI가 나눠 돌림)", C.testsRule(fix(FAILED), { fullInCi: true })], ["최종 CI 고치기", C.finalCiFixPrompt(plan, FAILED)], ["최종 CI 고치기(목록 없음)", C.finalCiFixPrompt(plan, [])]]) {
+    if (name !== "만들기") assert.ok(p.includes(C.NOT_ALL_SCREENS), name);
+    assert.doesNotMatch(p.replaceAll(C.NOT_ALL_SCREENS, ""), /npm run screens|검사를 모두 돌려|같은 명령을 모두/, name);
   }
   assert.match(SCREENS_IN_CI, /직접 돌리지 않는다[\s\S]*CI가 같은 커밋에서 한 번[\s\S]*좁혀 돌린다/);
   assert.match(SCREENS_IN_CI, /screens:ok[^.]*직접 돌린다/, "CI가 돌리지 않는 검사를 'CI 결과로 확인'이라고 적게 하지 않음");
   assert.ok(!at({ mode: "implement", screens: false }).includes(SCREENS_IN_CI), "화면 검사가 없는 저장소에 CI가 돌린다고 말하지 않음");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orch-screens-"));
-  for (const [pkg, want] of [[null, false], ["{", false], ["null", false], ["{}", false], ['{"scripts":{"screens:ok":"x"}}', false], ['{"scripts":{"screens":"x"}}', true]]) { if (pkg !== null) fs.writeFileSync(path.join(dir, "package.json"), pkg); assert.equal(hasScreensScript(dir), want, String(pkg)); }
+  for (const [pkg, want] of [[null, false], ["{", false], ["null", false], ["{}", false], ['{"scripts":{"screens:ok":"x"}}', false], ['{"scripts":{"screens":" "}}', false], ['{"scripts":{"screens":3}}', false], ['{"scripts":{"screens":"x"}}', true]]) { if (pkg !== null) fs.writeFileSync(path.join(dir, "package.json"), pkg); assert.equal(hasScreensScript(dir), want, String(pkg)); }
   assert.match(at({ mode: "fix" }), /`git log origin\/main\.\.HEAD --format=%B`\)에 '화면 확인 경고'가 있고 그 뒤 커밋이 그 화면을 열어 봤다고 적지 않았으면[^.]*이번에 연다/, "앞 회차가 안 본 화면은 고치기가 본다");
   assert.match(at({ mode: "implement" }), /\*\*필수 — 화면 직접 확인\*\*/);
   assert.match(at({ mode: "fix" }), /조건부 필수 — 화면 직접 확인\*\*: 이번 고치기에서[\s\S]*문서·주석·테스트만 고치면 화면을 열지 않는다/); assert.doesNotMatch(at({ mode: "fix" }), /\*\*필수 — 화면 직접 확인/);

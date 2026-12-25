@@ -77,7 +77,7 @@ export function screenStep({ impact, step }) {
 export const SCREENS_IN_CI = "저장소 전체 화면 검사(`npm run screens`)는 직접 돌리지 않는다. CI가 같은 커밋에서 한 번 돌리고, 떨어지면 그 기록과 함께 고치기로 돌아온다. 완료 기준에 `npm run screens`가 그대로 적혀 있으면 'CI 결과로 확인'이라고 적는다. CI가 돌리지 않는 다른 검사(`npm run screens:ok`처럼 이름이 더 붙은 것)가 완료 기준에 있으면 그것은 직접 돌린다. 화면 검사 코드를 고쳤거나 CI의 화면 검사가 떨어져 고치는 중이면, 그 검사나 그 화면만 좁혀 돌린다.";
 /** package.json에 `screens` 스크립트가 있나(CI가 부르는 이름, 2.46.0). 없거나 못 읽으면 false → 위 글을 붙이지 않는다. */
 export function hasScreensScript(dir = ".") {
-  try { return typeof JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"))?.scripts?.screens === "string"; } catch { return false; }
+  try { return Boolean(JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"))?.scripts?.screens?.trim()); } catch { return false; }
 }
 
 /** 2.87.0: 화면을 직접 열어 확인하라는 한 줄. 화면 스텝이 아니거나 Playwright가 없으면 "". */

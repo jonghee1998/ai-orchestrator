@@ -79,7 +79,7 @@ test("2.263.0 [설정] 워크플로: 시작과 감사가 스위치를 받는다"
 test("2.268.0 [시간·경계] 글의 모양만으로는 돌려보내지 않되, 틀린 사실·정한 규칙·떨어진 테스트는 그대로 막는다(두 검수 모두)", () => {
   for (const [name, t] of [["첫 검수", SHORT_CHECK], ["둘째 검수", COMPARE("origin/x")]]) {
     const line = t.split("\n").find((l) => l.includes("모양만으로 돌려보내지 않기")) ?? "";
-    assert.match(line, /줄 순서[\s\S]*틀린 사실을 믿게 되지 않는 것은 findings가 아니라 참고/, name); assert.match(line, /규칙이 그 모양을 분명히 정했거나, 테스트가 그것 때문에 떨어지면 findings/, name);
+    assert.match(line, /줄 순서[\s\S]*틀린 사실을 믿게 되지 않는 것은 findings가 아니라 참고/, name); assert.match(line, /규칙\(화면·문서 문구 규칙 포함\)이 그 모양을 분명히 정했거나, 테스트가 그것 때문에 떨어지면 findings/, name);
     assert.match(t, /사용자가 틀린 값이나 사실과 다른 글을 보게 되는가[\s\S]*FAIL이다/, `${name}: 앞의 막는 규칙은 그대로`);
   }
 });
