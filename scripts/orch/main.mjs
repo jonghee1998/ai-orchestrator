@@ -2423,9 +2423,12 @@ async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
   const covered = await finalStepCovered(run, pr.head.sha);
   const stepChecks = await ro().all(`/commits/${p.head.sha}/check-runs`);
   // 2.268.0: 처음부터 main으로 연 PR(2.258.0)은 화면 검사도 이미 main 대상 범위로 돌았다 — 사진 확인 때문에 최종 PR을 따로 열어도 같은 검사를 또 기다리지 않는다.
-  // 사진 묶음은 CI보다 몇십 초 늦게 올라온다. 아직 없거나 빠진 사진이 있으면 기다린다 — 올라오면 screens-wake가, 못 깨우면 최종 PR의 CI가 다시 판정한다(전처럼 '같으면 넘어감'이 먼저).
-  const onMain = steps.length === 1 && run.state?.mainCi?.pr === p.number && run.state.mainCi.sha === p.head.sha && photoStatus(await readShotIndex((q, o) => ro().get(q, o), p.number, p.head.sha)).ok;
-  const screensSameBase = onMain || (steps.length === 1 && (await readMainImpactMap())?.screensSameForAnyBase === true);
+  const onMain = steps.length === 1 && run.state?.mainCi?.pr === p.number && run.state.mainCi.sha === p.head.sha;
+  // 사진을 물어야 하면(모를 때도) 그 PR의 사진이 다 올라온 뒤에만 쓴다. 사진은 CI보다 몇십 초 늦고, 먼저 물으면 '같으면 넘어감'이 빠지고 부탁 글이 다른 PR의 사진을 가리킨다(#1025 검수 둘).
+  // 올라오면 screens-wake가, 못 깨우거나 빠진 사진이 있으면 최종 PR의 CI가 다시 판정한다. screensSameForAnyBase 저장소도 같다.
+  const photos = onMain && (run.state.screenGate || (await screenGateNow(pr)) !== false);
+  const screensSameBase = onMain ? !photos || photoStatus(await readShotIndex((q, o) => ro().get(q, o), p.number, p.head.sha)).ok
+    : steps.length === 1 && (await readMainImpactMap())?.screensSameForAnyBase === true;
   const judge = (fin) => C.stepCiCovers({ stepCount: steps.length, sameCode, covered, behindBy: cmp.behind_by ?? null, stepChecks, finalChecks: fin, exclude: SELF_CHECKS, screensSameBase });
   let r = judge(finalChecks);
   // 다른 조건은 다 맞고 최종 PR 검사만 아직 안 걸렸을 때만 잠깐 기다린다.
@@ -2434,7 +2437,7 @@ async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
     finalChecks = await ro().all(`/commits/${pr.head.sha}/check-runs`);
     r = judge(finalChecks);
   }
-  return r.ok && onMain ? { ...r, stepSha: p.head.sha, stepPr: p.number } : r;   // 사진도 그 PR이 찍은 것으로 바로 묻는다
+  return r.ok && photos ? { ...r, stepSha: p.head.sha, stepPr: p.number } : r;   // 사진도 그 PR이 찍은 것으로 바로 묻는다
 }
 
 /** 2.120.0: main의 docs/impact-map.json(없거나 못 읽으면 null = 나누지 않음, 언제나 전체). */
