@@ -557,9 +557,9 @@ export const notOwnCode = (f) => /^\.(orch|claude)\//.test(String(f ?? ""));
 
 /** 지금 작업 폴더(커밋 안 한 것 포함)에서 startSha 대비 바뀐 파일과 테스트 파일 추가 줄. */
 export function collect(startSha) {
-  const changed = [...new Set([
-    ...git("diff", "--name-only", "--no-renames", startSha).split("\n"),
-    ...git("ls-files", "--others", "--exclude-standard").split("\n"),
+  const changed = [...new Set([   // 2.261.0 -z: 한글이 든 이름을 git이 따옴표로 감싸 바꿔 적지 않게(그런 파일을 없는 것으로 봤다)
+    ...git("diff", "--name-only", "--no-renames", "-z", startSha).split("\0"),
+    ...git("ls-files", "--others", "--exclude-standard", "-z").split("\0"),
   ].filter(Boolean).filter((f) => !notOwnCode(f)))];
   const tests = changed.filter(isTestPath);
   let added = tests.length ? git("diff", "--no-renames", "-U0", startSha, "--", ...tests).split("\n").filter((l) => l.startsWith("+") && !l.startsWith("+++")).map((l) => l.slice(1)).join("\n") : "";
@@ -568,7 +568,7 @@ export function collect(startSha) {
   }
   // 2.110.0: 저장소의 다른 테스트 파일 전체(이미 있는 테스트 이름 찾기용, 최대 4MB).
   let existing = "";
-  for (const t of git("ls-files").split("\n").filter(isTestPath)) {
+  for (const t of git("ls-files", "-z").split("\0").filter(isTestPath)) {
     if (existing.length > 4 << 20) break;
     try { existing += "\n" + fs.readFileSync(t, "utf8"); } catch { /* 없음 */ }
   }

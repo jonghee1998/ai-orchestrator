@@ -42,7 +42,8 @@ import { OUTSIDE_LABEL, OUTSIDE_MARK, PM_LABEL as OUTSIDE_PM_LABEL, outsidePrs, 
 import { outputWriter } from "./gh-output.mjs";
 import { screenCiFailReason, verifyFailText } from "./log-kinds.mjs";   // 2.157.0 진행 기록 문구 한 장부
 import { onePrOn, opensToMain, notToMain } from "./one-pr.mjs";   // 2.258.0 한 단계 계획은 처음부터 main으로
-import { gatherOn, gatherPlan, gathered, everGathered, groupView, coversPlan } from "./gather.mjs";   // 2.259.0 검수·CI는 모아서 한 번
+import { gatherOn, gatherPlan, gathered, everGathered, groupView, coversPlan, PRE_FILE } from "./gather.mjs";   // 2.259.0 검수·CI는 모아서 한 번
+import { splitOn, splitStep, SPLIT_RULE } from "./split-write.mjs";   // 2.262.0 큰 스텝은 코드와 테스트를 동시에
 import { noticeFrom, stepCoversFinal, reuseMarker, passedPrNumbers, SHA_RE } from "./ci-reuse.mjs";   // 2.162.0 최종 PR 검사 재사용
 
 const env = process.env;
@@ -3466,6 +3467,7 @@ async function prepare() {
       : catchUpRunBranch({ git, runBranch: C.runBranch(n), pushUrl: pushUrl(), log }).sha;
     moveStaleStepBranch(branch);
     git("checkout", "-B", branch, from);
+    let drafted = false;
     prompt = C.implementPrompt(run.plan, step, run.lane != null
       ? { passed: Object.keys(st.passed ?? {}).map(Number), concurrent: Object.keys(st.lanes ?? {}).map(Number).filter((k) => k !== step) }
       : null, { prior: (st.attempt ?? 1) > 1 ? await priorFindingsFor(n, step, st.attempt, null, run.state?.startedAt) : [] });   // 2.190.0 다시 만들기: 앞 시도 지적
@@ -3476,7 +3478,10 @@ async function prepare() {
     if (draftOn(env) && (st.attempt ?? 1) === 1 && step === run.plan.steps[0].id && !isMockup(run.plan)) {
       const d = await takeDraft({ n, step: run.plan.steps[0], git, pushTo: pushUrl(), log });
       if (d) prompt = `${d.note}\n\n${prompt}`;
+      drafted = !!d;
     }
+    // 2.262.0 [시간]: 이어 쓸 초안이 없으면 코드와 테스트를 동시에 쓰게 한다(Codex는 하위 AI를 부르지 못해 직접 쓴다 — 지시에 있음)
+    if (!drafted && !isMockup(run.plan) && splitStep(run.plan.steps.find((s) => s.id === step), { on: splitOn(env), attempt: st.attempt ?? 1 })) prompt += `\n\n${SPLIT_RULE}`;
   } else if (st.mergeMain) {
     // 최종 PR 충돌 해결: run 브랜치에 main을 합쳐 두고(충돌 표시 남김) Claude가 푼다. 패치노트 충돌은 기존 규칙으로 먼저 정리.
     const pr = await gh().get(`/pulls/${st.pr}`);
@@ -3548,6 +3553,9 @@ async function prepare() {
   if (mode === "implement" && !isMockup(run.plan)) {
     try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base.md"), pytestRule(C.reviewPrompt(run.plan, step, git("rev-parse", "HEAD"), { reviewer: "claude", pre: true }), splitsPytest("."), C.PYTEST_TEXTS)); }
     catch (e) { log(`미리 검수 지시 못 만듦(건너뜀): ${e.message}`); }
+    const together = preGather(run, step);   // 2.261.0: 모은 스텝을 함께 볼 때의 계획 보기(없으면 null)
+    if (together) try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base-group.md"), pytestRule(C.reviewPrompt(together, step, git("rev-parse", "HEAD"), { reviewer: "claude", pre: true }), splitsPytest("."), C.PYTEST_TEXTS)); }
+    catch (e) { log(`모아 미리 검수 지시 못 만듦(이 스텝만 봄): ${e.message}`); }
     // 2.136.0: Codex 미리 검수용 지시와 결과 모양(정식 Codex 검수와 같은 것).
     // 2.150.0: Codex를 지금 쓸 수 없으면(OFF·한도 메모·로그인 없음·열쇠 없음 — core.codexUsable 한 곳 판단) Codex 지시를 만들지 않는다.
     //          지시 파일이 없으면 prereview gate가 codex=false를 내고 워크플로가 Codex 단계를 건너뛰어 바로 Claude가 미리 검수한다
@@ -3558,6 +3566,7 @@ async function prepare() {
       const cu = C.codexUsable({ sw: SW(), hasKey: hasCodexKey(), st: C.limitByMemo(st, memo), memoUntil: memo.until, memoWhy: memo.why });
       if (cu.ok) fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base-codex.md"), C.reviewPrompt(run.plan, step, git("rev-parse", "HEAD"), { reviewer: "codex" }));
       else log(`Codex 미리 검수 안 함(${cu.why}${cu.until ? ` ~${cu.until}` : ""}) — 미리 검수는 Claude가 함`);
+      if (cu.ok && together) fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "review-base-codex-group.md"), C.reviewPrompt(together, step, git("rev-parse", "HEAD"), { reviewer: "codex" }));
     } catch (e) { log(`Codex 미리 검수 지시 못 만듦(건너뜀): ${e.message}`); }
   }
   // 2.154.0 시험장 전용 handoff 시험(test-switches.mjs "handoff":true): 인수인계 글 양식을 handoff 다섯 절로 바꾸고 앞 글을 그대로 넘긴다.
@@ -3618,7 +3627,7 @@ async function prepareDraft(n) {
   if (other) return skip(other);
   setOutput("skip", "false");
   setOutput("start_sha", git("rev-parse", "HEAD"));
-  const prompt = `${testsPrompt(withToolGuide(C.implementPrompt(f.plan, f.step.id), f.plan, f.step.id, "implement", []))}\n\n${DRAFT_RULE}`;
+  const prompt = `${testsPrompt(withToolGuide(C.implementPrompt(f.plan, f.step.id), f.plan, f.step.id, "implement", []))}${splitStep(f.step, { on: splitOn(env) }) ? `\n\n${SPLIT_RULE}` : ""}\n\n${DRAFT_RULE}`;
   setOutput("impl", "claude");
   fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "work-prompt.md"), prompt);
   setModel(f.plan, f.step.id, "implement");
@@ -3859,6 +3868,20 @@ async function gatherFor(run, branch) {
   const many = run.plan.steps.length > 1 && run.lane == null && !mockup && (on || gathered(st.stepInfo).length > 0);
   const lines = many ? await addedLines(run, branch) : null;
   return { lines, ...gatherPlan({ on, steps: run.plan.steps, step: st.step, stepInfo: st.stepInfo, lines, lane: run.lane ?? null, mockup, attempt: st.attempt ?? 1 }) };
+}
+
+/**
+ * 2.261.0 [시간]: 미리 검수도 모아서 한 번. 앞 스텝마다 하던 미리 검수와 고치기가 두 단계 계획에서 평균 2분, 세 단계 계획에서 12분이었다(12-22~24, 11개). 모을지는 구현이 끝나 줄 수를 알아야
+ * 정해지므로(gather.mjs gatherPre), 준비는 판단 자료를 적어 두기만 한다.
+ * @returns 모은 스텝이 있으면 그것들과 이 스텝을 합친 계획 보기, 없으면 null
+ */
+function preGather(run, step) {
+  const st = run.state, on = gatherOn(env), before = gathered(st.stepInfo), file = path.join(env.RUNNER_TEMP ?? ".", PRE_FILE);
+  fs.rmSync(file, { force: true });
+  if (run.plan.steps.length < 2 || run.lane != null || !(on || before.length)) return null;
+  try { fs.writeFileSync(file, JSON.stringify({ on, steps: run.plan.steps.map((s) => ({ id: s.id })), step, stepInfo: st.stepInfo ?? {}, attempt: st.attempt ?? 1, start: git("merge-base", "HEAD", "origin/main") })); }
+  catch (e) { log(`미리 검수를 모을 자료 못 남김(스텝마다 봄): ${e.message}`); return null; }
+  return before.length ? groupView(run.plan, { ...st, step, group: [...before, step], status: "reviewing" }) : null;
 }
 
 async function openStepPR(run, branch, summary, note = "", tools = env.TOOLS ?? "") {

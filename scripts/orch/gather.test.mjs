@@ -3,7 +3,7 @@ import "./test-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { gatherOn, gatherPlan, gathered, groupView, coversPlan, GATHER_MAX } from "./gather.mjs";
+import { gatherOn, gatherPlan, gatherPre, gathered, groupView, coversPlan, GATHER_MAX } from "./gather.mjs";
 import * as C from "./core.mjs";
 
 const steps = [1, 2, 3].map((id) => ({ id }));
@@ -75,4 +75,19 @@ test("2.259.0 [경로] 이 PR이 계획 전체인가: 다른 스텝이 모두 �
 
 test("2.259.0 [경로] 스위치는 PR을 여는 곳과 통과를 판정하는 곳 모두에 넘어간다", () => {
   for (const f of ["engine-claude-work.yml", "engine-orchestrator.yml"]) assert.match(fs.readFileSync(new URL(`../../.github/workflows/${f}`, import.meta.url), "utf8"), /ORCH_GATHER: \$\{\{ \(env\.ORCH_GATE_GATHER \|\| vars\.ORCH_GATHER\) \}\}/, f);
+});
+
+test("2.261.0 [없음·경계] 미리 검수를 어디서 할까: 정식 검수와 같은 판단이고, 자료가 없거나 깨졌으면 예전처럼 이 스텝만 본다", () => {
+  const start = "a".repeat(40), data = (o) => ({ on: true, steps, step: 1, stepInfo: {}, attempt: 1, start, ...o }), alone = { skip: false, group: null, start: null };
+  assert.deepEqual(gatherPre(data(), 100), { skip: true, group: null, start: null }, "뒤 스텝과 모음");
+  assert.deepEqual(gatherPre(data({ step: 3, stepInfo: { 1: held(10), 2: held(20) } }), 100), { skip: false, group: [1, 2, 3], start }, "마지막 스텝에서 함께");
+  assert.deepEqual(gatherPre(data(), GATHER_MAX + 1), alone, "모으기엔 너무 큰 첫 스텝"); assert.deepEqual(gatherPre(data(), null), alone, "줄 수를 모름"); assert.deepEqual(gatherPre(data({ attempt: 2 }), 100), alone, "다시 만드는 스텝");
+  assert.deepEqual(gatherPre(data({ step: 2, stepInfo: { 1: held(GATHER_MAX) } }), 9000), { skip: false, group: [1, 2], start }, "커도 함께");
+  for (const bad of [null, undefined, {}, [], "x", data({ start: "" }), data({ start: null }), data({ start: "HEAD" }), data({ steps: [] }), data({ steps: null })]) assert.deepEqual(gatherPre(bad, 100), alone, JSON.stringify(bad));
+  for (const lines of [0, 100, GATHER_MAX, GATHER_MAX + 1]) for (const step of [1, 2, 3]) for (const info of [{}, { 1: held(50) }]) { const d = data({ step, stepInfo: info }), p = gatherPlan({ ...d, lines }), q = gatherPre(d, lines); assert.deepEqual([q.skip, q.group], [p.gather, p.group]); }
+});
+
+test("2.261.0 [경로] 스위치는 구현 준비(미리 검수를 모을지 정할 자료)에도 넘어간다", () => {
+  const y = fs.readFileSync(new URL("../../.github/workflows/engine-claude-work.yml", import.meta.url), "utf8"), prep = y.slice(y.indexOf("id: prep\n"), y.indexOf("- name: Install dependencies"));
+  assert.match(prep, /main\.mjs" prepare/); assert.match(prep, /ORCH_GATHER: \$\{\{ \(env\.ORCH_GATE_GATHER \|\| vars\.ORCH_GATHER\) \}\}/);
 });
