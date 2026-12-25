@@ -19,7 +19,7 @@ import { checkWorktree as checkLineJoins, describe as describeJoin } from "./dif
 import { runCheck as checkCasesNow, summaryNote as casesNote, fitSummary } from "./case-check.mjs";
 import { noteClaudeAuth } from "./claude-auth.mjs";
 import { codexOpen } from "./codex-memo.mjs";
-import { readInstalledTools, readImpactMap, toolGuide, hasPlaywright, screenStep } from "./tool-guide.mjs";
+import { readInstalledTools, readImpactMap, toolGuide, hasPlaywright, hasScreensScript, screenStep } from "./tool-guide.mjs";
 import * as R from "./reconcile.mjs";
 import { checkOwnToken } from "./token-check.mjs";
 import { checkSetup, ENGINE_LABELS, HUB } from "./setup-check.mjs";
@@ -1363,7 +1363,11 @@ function heldByPerson(run) {
 async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = null } = {}) {
   const pr = await gh().get(`/pulls/${prNumber}`, { allow404: true });
   if (!pr || pr.user.login !== OWNER) return;
-  if (pr.state !== "open") return recoverClosedStepPR(pr);
+  if (pr.state !== "open") {
+    // 2.268.0: main으로 열었던 PR의 사진이 최종 PR을 연 뒤에 올라옴(screens-wake) → 그 사진을 기다리는 최종 PR을 판정한다
+    const of = C.parsePrMarker(pr.body)?.issue, st = of ? (await loadRun(of))?.state : null;
+    return st?.status === "finalizing" && st.mainCi?.pr === pr.number && st.finalPr ? evaluatePR(st.finalPr) : recoverClosedStepPR(pr);
+  }
   const link = C.parsePrMarker(pr.body);
   if (!link) {
     const finalOf = C.parseFinalMarker(pr.body);
@@ -2419,7 +2423,8 @@ async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
   const covered = await finalStepCovered(run, pr.head.sha);
   const stepChecks = await ro().all(`/commits/${p.head.sha}/check-runs`);
   // 2.268.0: 처음부터 main으로 연 PR(2.258.0)은 화면 검사도 이미 main 대상 범위로 돌았다 — 사진 확인 때문에 최종 PR을 따로 열어도 같은 검사를 또 기다리지 않는다.
-  const onMain = steps.length === 1 && run.state?.mainCi?.pr === p.number && run.state.mainCi.sha === p.head.sha;
+  // 사진 묶음은 CI보다 몇십 초 늦게 올라온다. 아직 없거나 빠진 사진이 있으면 기다린다 — 올라오면 screens-wake가, 못 깨우면 최종 PR의 CI가 다시 판정한다(전처럼 '같으면 넘어감'이 먼저).
+  const onMain = steps.length === 1 && run.state?.mainCi?.pr === p.number && run.state.mainCi.sha === p.head.sha && photoStatus(await readShotIndex((q, o) => ro().get(q, o), p.number, p.head.sha)).ok;
   const screensSameBase = onMain || (steps.length === 1 && (await readMainImpactMap())?.screensSameForAnyBase === true);
   const judge = (fin) => C.stepCiCovers({ stepCount: steps.length, sameCode, covered, behindBy: cmp.behind_by ?? null, stepChecks, finalChecks: fin, exclude: SELF_CHECKS, screensSameBase });
   let r = judge(finalChecks);
@@ -3747,7 +3752,7 @@ function withToolGuide(prompt, plan, stepId, mode, ciFailed) {
     const playwright = hasPlaywright(".");
     // 2.87.0: 화면 스텝(또는 경로 모름)이고 Playwright가 있으면 워크플로가 브라우저를 설치한다(engine-claude-work 'Playwright 브라우저').
     setOutput("screen", playwright && screenStep({ impact, step }) !== null ? "true" : "false");
-    const g = toolGuide({ tools: readInstalledTools("."), impact, step, mode, ciFailed, playwright });
+    const g = toolGuide({ tools: readInstalledTools("."), impact, step, mode, ciFailed, playwright, screens: hasScreensScript(".") });
     if (g) log(`tool guide: ${g.split("\n").filter((l) => l.startsWith("- **")).length} required line(s)`);
     return g ? `${prompt}\n\n${g}` : prompt;
   } catch (e) {

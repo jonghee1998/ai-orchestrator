@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { frontMatter, readInstalledTools, pathsHitGlobs, requiredSkills, toolGuide, skillPathsOf, hasPlaywright, pkgHasPlaywright, screenStep, screenLookLine, SCREENS_IN_CI } from "./tool-guide.mjs";
+import { frontMatter, readInstalledTools, pathsHitGlobs, requiredSkills, toolGuide, skillPathsOf, hasPlaywright, pkgHasPlaywright, screenStep, screenLookLine, SCREENS_IN_CI, hasScreensScript } from "./tool-guide.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const sk = (...names) => names.map((name) => ({ name, description: `${name} 설명` }));
@@ -78,7 +78,7 @@ test("main.mjs prepare adds the guide to both implement and fix prompts, from th
   assert.match(src, /prompt = withToolGuide\(prompt, run\.plan, step, "fix", ci\.failed\)/);
   assert.match(src, /if \(mode === "implement"\) prompt = withToolGuide\(prompt, run\.plan, step, "implement", \[\]\)/);
   assert.match(src, /const impact = readImpactMap\("\."\);/);
-  assert.match(src, /toolGuide\(\{ tools: readInstalledTools\("\."\), impact, step, mode, ciFailed, playwright \}\)/);
+  assert.match(src, /toolGuide\(\{ tools: readInstalledTools\("\."\), impact, step, mode, ciFailed, playwright, screens: hasScreensScript\("\."\) \}\)/);
   // 2.87.0: 화면 스텝이면 브라우저 설치 신호(screen)를 내보내고, 워크플로가 그 신호로 Playwright 브라우저를 깐다
   assert.match(src, /setOutput\("screen", playwright && screenStep\(\{ impact, step \}\) !== null/);
   const wf = fs.readFileSync(path.join(HUB, ".github/workflows/engine-claude-work.yml"), "utf8");
@@ -108,12 +108,17 @@ test("2.87.0 화면 직접 확인 지시: 화면 스텝 + Playwright 있을 때�
 
 // 2.268.0 재발 방지: ai-teaching #353은 35분 중 11.9분이 만들기와 고치기가 저마다 돌린 전체 화면 검사였다(CI도 같은 검사를 돌림). 고치기는 설명서 한 줄만 바꿨다.
 test("2.268.0 [시간·경로] 전체 화면 검사는 CI에 맡기고, 고치기는 이번에 화면을 바꿀 때만 화면을 연다", () => {
-  const ui = { paths: ["app/data"] }, at = (o) => toolGuide({ tools: ALL, impact: IMPACT, step: ui, playwright: true, ...o });
+  const ui = { paths: ["app/data"] }, at = (o) => toolGuide({ tools: ALL, impact: IMPACT, step: ui, playwright: true, screens: true, ...o });
   for (const [mode, text] of [["implement", at({ mode: "implement" })], ["fix", at({ mode: "fix" })], ["CI 고치기", at({ mode: "fix", ciFailed: ["screens"] })]]) {
     assert.ok(text.includes(SCREENS_IN_CI), mode); assert.match(text, /390px/, `${mode}: 바뀐 화면은 여전히 직접 봄`);
     assert.doesNotMatch(text.replace(SCREENS_IN_CI, ""), /npm run screens|한 번 돌린다/, `${mode}: 다른 자리에서 전체 검사를 시키지 않음`);
   }
   assert.match(SCREENS_IN_CI, /직접 돌리지 않는다[\s\S]*CI가 같은 커밋에서 한 번[\s\S]*좁혀 돌린다/);
+  assert.match(SCREENS_IN_CI, /screens:ok[^.]*직접 돌린다/, "CI가 돌리지 않는 검사를 'CI 결과로 확인'이라고 적게 하지 않음");
+  assert.ok(!at({ mode: "implement", screens: false }).includes(SCREENS_IN_CI), "화면 검사가 없는 저장소에 CI가 돌린다고 말하지 않음");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orch-screens-"));
+  for (const [pkg, want] of [[null, false], ["{", false], ["null", false], ["{}", false], ['{"scripts":{"screens:ok":"x"}}', false], ['{"scripts":{"screens":"x"}}', true]]) { if (pkg !== null) fs.writeFileSync(path.join(dir, "package.json"), pkg); assert.equal(hasScreensScript(dir), want, String(pkg)); }
+  assert.match(at({ mode: "fix" }), /화면 확인 경고'가 남아 있으면[^.]*이번에 연다/, "앞 회차가 안 본 화면은 고치기가 본다");
   assert.match(at({ mode: "implement" }), /\*\*필수 — 화면 직접 확인\*\*/);
   assert.match(at({ mode: "fix" }), /조건부 필수 — 화면 직접 확인\*\*: 이번 고치기에서[\s\S]*문서·주석·테스트만 고치면 화면을 열지 않는다/); assert.doesNotMatch(at({ mode: "fix" }), /\*\*필수 — 화면 직접 확인/);
 });
