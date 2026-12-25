@@ -469,11 +469,11 @@ test("2.217.0 비교 목록(shots): 찍은 PNG 전부 — 넓은 폭·폭 없는
   assert.ok(!("shots" in P.buildIndex({ repo: "o/r", pr: 3, sha: SHA, publishedAt: "2026-12-23T00:00:00.000Z", files: [] })));
 });
 
-test("2.217.0 워크플로: 사진을 올린 뒤 최종 PR과 main으로 연 PR(2.268.0)만 다시 판정 — 쓰기 권한은 사진을 만지지 않는 따로 둔 잡에만", () => {
+test("2.217.0 워크플로: 사진을 올린 뒤 최종 PR만 다시 판정 — 쓰기 권한은 사진을 만지지 않는 따로 둔 잡에만", () => {
   const j = job("screens-wake");
   assert.match(j, /needs: screens-publish/);
   assert.match(j, /startsWith\(github\.event\.workflow_run\.head_branch, 'orch\/run-'\)/, "다른 PR은 깨우지 않음");
-  assert.match(j, /\(!contains\(github\.event\.workflow_run\.head_branch, '-step-'\) \|\| github\.event\.workflow_run\.pull_requests\[0\]\.base\.ref == github\.event\.repository\.default_branch\) &&/, "통합 갈래로 가는 스텝 PR(orch/run-N-step-M)은 깨우지 않음");
+  assert.match(j, /!contains\(github\.event\.workflow_run\.head_branch, '-step-'\)/, "스텝 PR(orch/run-N-step-M)은 깨우지 않음");
   assert.match(j, /pull_requests\[0\]\.number/, "번호가 없으면 전체 순찰을 부르지 않음");
   assert.match(j, /gh workflow run orchestrator\.yml/);
   assert.doesNotMatch(j, /BOT_PAT|download-artifact|node /);

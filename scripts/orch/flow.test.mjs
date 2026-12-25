@@ -5141,45 +5141,6 @@ test("2.258.0 [경계·겹침] 통과했어도 하나라도 다르면 main에 �
   }, o);
 });
 
-// 2.268.0 재발 방지: ai-teaching #353 — 처음부터 main으로 연 PR이 화면 검사까지 통과했는데, 사진 확인 때문에 따로 연 최종 PR에서 같은 코드의 화면 검사를 5.5분 또 기다린 뒤에야 사진을 물었다.
-test("2.268.0 [시간·겹침·실패] main으로 연 PR이 화면 검사까지 통과하고 사진도 올라왔으면 최종 PR 검사가 도는 중에 그 사진으로 바로 묻고, 조건이 다르면 최종 PR 검사를 기다린다", async () => {
-  const both = (s, st, c) => { db.checks[s] = ["test", "screens"].map((name) => ({ name, status: st, conclusion: c, html_url: "u" })); }, base = "ba5e".repeat(10), key = (pr, s) => `${pr ? `pr-${pr}` : "main"}/${s.slice(0, 7)}`;
-  const idx = (sha, p) => ({ schema: 1, sha, covers: ["src/lib/a.mjs"], files: [{ name: "home-390.png", route: "home" }], shots: [{ name: "home-390.png", pixels: p.repeat(64) }], skipped: [] });
-  const old = [db.shotIndex, db.mergeBase];
-  // screensSameForAnyBase(허브 자신·개인 대시보드)를 켠 저장소도 같다
-  try { for (const same of [false, true]) for (const [title, want, o = {}] of [
-    ["사진이 다름", "asks"], ["사진이 같음", "merged", { step: "a" }], ["main 사진이 없음", "asks", { main: null }],
-    ["사진이 아직 안 올라옴", "waits", { step: null }], ["사진이 아직이고 main 사진도 없음", "waits", { step: null, main: null }], ["사진이 아직이고 사진과 상관없이 물어야 함", "waits", { step: null, patch: "@@ -1 +1 @@\n-a\n+<b className=\"md:hidden\">" }], ["사진이 빠짐", "waits", { skipped: true }],
-    ["그사이 main이 바뀜", "waits", { set: ({ fin }) => { db.compareBehind = { [fin]: 1 }; } }],
-    ["main 대상으로 돈 커밋이 아님", "waits", { set: ({ n }) => setState(n, { ...state(n), mainCi: { ...state(n).mainCi, sha: H("dd") } }) }],
-    ["main 대상으로 돈 기록이 없음", "waits", { set: ({ n }) => setState(n, { ...state(n), mainCi: undefined }) }],
-    ["스텝 PR 화면 검사가 통과가 아님", "waits", { set: ({ head }) => { db.checks[head][1].conclusion = "failure"; } }],
-    ["최종 PR에 다른 커밋이 있음", "waits", { set: ({ fin }) => { db.compareCommits[fin] = [{ sha: H("ee"), commit: { committer: { name: "someone" }, message: "손으로 넣음" } }]; } }],
-  ]) await onMain(async (w) => {
-    const name = `${title}${same ? " (screensSameForAnyBase)" : ""}`; both(w.head, "completed", "success"); db.impactMap = { uiPaths: ["src/lib/**"], ...(same ? { screensSameForAnyBase: true } : {}) }; db.screensRun = true; db.mergeBase = base; db.shotIndex = {};
-    await w.pass();
-    const final = db.issues[state(w.n).finalPr], fin = final.head.sha, asked = () => db.comments[w.n].filter((c) => /화면 시안 확인 필요/.test(c.body));
-    (db.prFiles ??= {})[final.number] = [{ filename: "src/lib/a.mjs", status: "modified", patch: o.patch ?? "@@ -1 +1 @@\n-a\n+b" }];
-    assert.deepEqual(state(w.n).mainCi, { pr: w.pr, sha: w.head }, name); assert.equal(asked().length, 0, `${name}: 사진이 없을 때는 묻지 않음`);
-    both(fin, "in_progress", null); db.issues[w.pr].merge_commit_sha = fin; db.compareCommits[fin] = [{ sha: fin, commit: { committer: { name: "GitHub" }, message: `[run #${w.n}] Step 1: 하나 (#${w.pr})` }, parents: [{}] }];
-    const { step = "b", main = "a" } = o; if (main) db.shotIndex[key(0, base)] = idx(base, main);
-    if (step) db.shotIndex[key(w.pr, w.head)] = { ...idx(w.head, step), ...(o.skipped ? { skipped: [{ name: "home-360.png", reason: "너무 큼" }] } : {}) };
-    o.set?.({ ...w, fin });
-    // 사진을 올린 뒤의 깨우기(screens-wake)는 사진을 찍은 PR 번호로 온다. 되풀이해도 한 번만 묻는다
-    const wake = async () => { process.env.INPUT_PR = String(w.pr); try { await fire("workflow_dispatch", {}); } finally { delete process.env.INPUT_PR; } };
-    await wake(); await wake();
-    assert.equal(asked().length, want === "asks" ? 1 : 0, name); assert.equal(!!final.merged_at, want === "merged", name);
-    if (want === "asks") { assert.deepEqual(state(w.n).screenAskShot, { pr: w.pr, sha: w.head, ask: fin }, "사진은 그것을 찍은 PR의 것"); assert.match(asked()[0].body, /사진 1장 올라감/); }
-    if (o.step === null && (o.patch || o.main === null)) {   // 그 뒤 사진이 올라와 깨우면 그 사진으로 묻고, 최종 PR의 사진이 빠진 채 올라와도 글·기록·사진 줄은 물은 사진을 그대로 가리킨다
-      db.shotIndex[key(w.pr, w.head)] = idx(w.head, "b"); await wake(); const spot = () => [asked().length, asked()[0].body.includes(`${key(w.pr, w.head)}/`), /사진 1장 올라감/.test(asked()[0].body), state(w.n).screenAskShot];
-      const first = spot(); assert.deepEqual(first, [1, true, true, { pr: w.pr, sha: w.head, ask: fin }], name);
-      both(fin, "completed", "success"); db.shotIndex[key(final.number, fin)] = { ...idx(fin, "b"), skipped: [{ name: "x.png", reason: "큼" }] }; await ciDone(final.number); assert.deepEqual(spot(), first, name); assert.ok(!final.merged_at, name);
-    } else if (o.step === null) {   // 깨우기가 안 와도 최종 PR의 검사와 사진이 끝나면 전처럼 이어진다
-      both(fin, "completed", "success"); db.shotIndex[key(final.number, fin)] = idx(fin, "a"); await ciDone(final.number); assert.ok(final.merged_at, "같은 사진이라 묻지 않고 넘어감"); assert.equal(asked().length, 0);
-    }
-  }); } finally { [db.shotIndex, db.mergeBase] = old; }
-});
-
 test("2.258.0 [실패·되풀이] 통합 갈래로도 못 돌리면 말없이 되풀이하지 않고 멈춰 알리고, 다시 시작하면 이어진다", () => onMain(async ({ n, head, pr, pass }) => {
   db.compareBehind = { [head]: 1 }; db.failRetarget = true;
   await pass(); assert.equal(state(n).status, "blocked"); assert.match(state(n).reason, /통합 갈래로 돌리지도 못했습니다/);

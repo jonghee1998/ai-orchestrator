@@ -1363,11 +1363,7 @@ function heldByPerson(run) {
 async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = null } = {}) {
   const pr = await gh().get(`/pulls/${prNumber}`, { allow404: true });
   if (!pr || pr.user.login !== OWNER) return;
-  if (pr.state !== "open") {
-    // 2.268.0: main으로 열었던 PR의 사진이 최종 PR을 연 뒤에 올라옴(screens-wake) → 그 사진을 기다리는 최종 PR을 판정한다
-    const of = C.parsePrMarker(pr.body)?.issue, st = of ? (await loadRun(of))?.state : null;
-    return st?.status === "finalizing" && st.mainCi?.pr === pr.number && st.finalPr ? evaluatePR(st.finalPr) : recoverClosedStepPR(pr);
-  }
+  if (pr.state !== "open") return recoverClosedStepPR(pr);
   const link = C.parsePrMarker(pr.body);
   if (!link) {
     const finalOf = C.parseFinalMarker(pr.body);
@@ -1847,7 +1843,7 @@ async function backToRunBranch(run, pr, why) {
     await block(run, `스텝 PR #${pr.number}을 main에 바로 반영하지 못했고(${why}), 통합 갈래로 돌리지도 못했습니다 (GitHub 응답 ${e.status}).`, pr.html_url, "review");
     return null;
   }
-  await save(run, { mainCi: { pr: pr.number, sha: pr.head.sha } }, `↩️ PR #${pr.number}을 main에 바로 반영하지 않고(${why}) 통합 갈래에 합친 뒤 최종 PR을 따로 엽니다.`);   // mainCi(2.268.0): 이 커밋의 CI는 main 대상으로 돌았다
+  await comment(run.n, `↩️ PR #${pr.number}을 main에 바로 반영하지 않고(${why}) 통합 갈래에 합친 뒤 최종 PR을 따로 엽니다.`);
   let fresh = await gh().get(`/pulls/${pr.number}`);   // GitHub이 새 대상과 합쳐지는지 다시 계산하는 몇 초를 기다린다
   for (let i = 0; i < 4 && fresh.mergeable === null; i++) {
     await new Promise((r) => setTimeout(r, Number(env.ORCH_READ_WAIT_MS ?? 3000)));
@@ -2236,7 +2232,6 @@ async function evaluateFinal(pr, n, opts = {}) {
       if (reused) log(`final PR #${pr.number}: waiting for its own CI (${reused.why})`);
       return;
     }
-    if (reused.stepSha) { photosSha = reused.stepSha; photosPr = reused.stepPr; }   // 2.268.0
     log(`final PR #${pr.number}: ${reused.why} -> not waiting for the same tests again`);
   }
   if (ci.result === "failure" && (await rerunInfraChecks(run, pr, finalChecks, "최종"))) return;   // 2.164.0 시간 초과·취소·설치 단계 실패만이면 한 번 다시
@@ -2422,13 +2417,7 @@ async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
   const cmp = await gh().get(`/compare/main...${encodeURIComponent(pr.head.sha)}`);
   const covered = await finalStepCovered(run, pr.head.sha);
   const stepChecks = await ro().all(`/commits/${p.head.sha}/check-runs`);
-  // 2.268.0: 처음부터 main으로 연 PR(2.258.0)은 화면 검사도 이미 main 대상 범위로 돌았다 — 사진 확인 때문에 최종 PR을 따로 열어도 같은 검사를 또 기다리지 않는다.
-  const onMain = steps.length === 1 && run.state?.mainCi?.pr === p.number && run.state.mainCi.sha === p.head.sha;
-  // 사진을 물어야 하면(모를 때도) 그 PR의 사진이 다 올라온 뒤에만 쓴다. 사진은 CI보다 몇십 초 늦고, 먼저 물으면 '같으면 넘어감'이 빠지고 부탁 글이 다른 PR의 사진을 가리킨다(#1025 검수 둘).
-  // 올라오면 screens-wake가, 못 깨우거나 빠진 사진이 있으면 최종 PR의 CI가 다시 판정한다. screensSameForAnyBase 저장소도 같다.
-  const photos = onMain && (run.state.screenGate || (await screenGateNow(pr)) !== false);
-  const screensSameBase = onMain ? !photos || photoStatus(await readShotIndex((q, o) => ro().get(q, o), p.number, p.head.sha)).ok
-    : steps.length === 1 && (await readMainImpactMap())?.screensSameForAnyBase === true;
+  const screensSameBase = steps.length === 1 && (await readMainImpactMap())?.screensSameForAnyBase === true;
   const judge = (fin) => C.stepCiCovers({ stepCount: steps.length, sameCode, covered, behindBy: cmp.behind_by ?? null, stepChecks, finalChecks: fin, exclude: SELF_CHECKS, screensSameBase });
   let r = judge(finalChecks);
   // 다른 조건은 다 맞고 최종 PR 검사만 아직 안 걸렸을 때만 잠깐 기다린다.
@@ -2437,7 +2426,7 @@ async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
     finalChecks = await ro().all(`/commits/${pr.head.sha}/check-runs`);
     r = judge(finalChecks);
   }
-  return r.ok && photos ? { ...r, stepSha: p.head.sha, stepPr: p.number } : r;   // 사진도 그 PR이 찍은 것으로 바로 묻는다
+  return r;
 }
 
 /** 2.120.0: main의 docs/impact-map.json(없거나 못 읽으면 null = 나누지 않음, 언제나 전체). */

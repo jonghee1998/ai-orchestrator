@@ -118,7 +118,7 @@ test("2.268.0 [시간·경로] 전체 화면 검사는 CI에 맡기고, 고치�
   assert.ok(!at({ mode: "implement", screens: false }).includes(SCREENS_IN_CI), "화면 검사가 없는 저장소에 CI가 돌린다고 말하지 않음");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orch-screens-"));
   for (const [pkg, want] of [[null, false], ["{", false], ["null", false], ["{}", false], ['{"scripts":{"screens:ok":"x"}}', false], ['{"scripts":{"screens":"x"}}', true]]) { if (pkg !== null) fs.writeFileSync(path.join(dir, "package.json"), pkg); assert.equal(hasScreensScript(dir), want, String(pkg)); }
-  assert.match(at({ mode: "fix" }), /화면 확인 경고'가 남아 있으면[^.]*이번에 연다/, "앞 회차가 안 본 화면은 고치기가 본다");
+  assert.match(at({ mode: "fix" }), /`git log origin\/main\.\.HEAD --format=%B`\)에 '화면 확인 경고'가 있고 그 뒤 커밋이 그 화면을 열어 봤다고 적지 않았으면[^.]*이번에 연다/, "앞 회차가 안 본 화면은 고치기가 본다");
   assert.match(at({ mode: "implement" }), /\*\*필수 — 화면 직접 확인\*\*/);
   assert.match(at({ mode: "fix" }), /조건부 필수 — 화면 직접 확인\*\*: 이번 고치기에서[\s\S]*문서·주석·테스트만 고치면 화면을 열지 않는다/); assert.doesNotMatch(at({ mode: "fix" }), /\*\*필수 — 화면 직접 확인/);
 });
