@@ -2,6 +2,7 @@
 import { SHEET, REASONS, route, QUESTIONS } from "./scope.mjs";
 
 const base = (card) => `## 기준\n${SHEET}\n\n## 할 일 카드: ${card.title}\n${card.text}`;
+const ASKS = QUESTIONS.map((q) => `${q.key}=${q.name}(${q.ask})`).join(", ");
 const list = (l) => l.map((x) => `- ${x}`).join("\n");
 
 export function makePrompt(card, { answers = card.answers, findings = [], ci = "", said = "", more = [], conflict = false, started = false } = {}) {
@@ -23,7 +24,7 @@ ${answers.see ? "- 보이는 것이 바뀌니, 바꾼 화면을 열어 사진을
 ## 낼 것
 \`.orch/done.json\`을 쓴다. 카드의 예마다 하나, 그리고 '그대로 둘 것'에서 같이 걸리지만 지금 맞는 것 하나${answers.do ? ", 값이 없을 때 하나" : ""}.
 {"stop": null 또는 "카드의 '지금'이 실제와 다른 점이나 여쭐 것 하나",
- "answers": {${QUESTIONS.map((q) => `"${q.key}": ${!!answers[q.key]}`).join(", ")}}  // ${QUESTIONS.map((q) => `${q.key}=${q.name}`).join(", ")}. 만들어 보니 '예'가 맞으면 true로,
+ "answers": {${QUESTIONS.map((q) => `"${q.key}": ${!!answers[q.key]}`).join(", ")}}  // 만들어 보니 '예'가 맞으면 true로. ${ASKS},
  "places": ["바뀌어 보이는 화면"],
  "examples": [{"kind": "바뀜|없을 때|그대로", "example": "카드의 예", "input": "넣은 값", "result": "실제로 나온 결과", "how": "돌린 명령이나 근거 자리"}],
  "extra": [{"path": "카드에 없지만 꼭 필요해 바꾼 파일", "why": "까닭"}],
@@ -50,6 +51,7 @@ ${findings.length ? `\n앞서 돌려보낸 까닭이 고쳐졌는지부터 본�
 ## 낼 것
 \`.orch/verdict.json\`을 쓴다. findings에는 돌려 봤거나 코드 줄로 확실한 것만, 어떤 값에서 무엇이 나오고 무엇이어야 하는지 적는다.
 {"findings": [{"reason": 1~4, "where": "파일:줄", "what": "쉬운 말로"}], "notes": ["참고"]}
+네 답: ${QUESTIONS.map((q) => `${q.key}=${card.answers[q.key] ? "예" : "아니오"}`).join(", ")}. 뜻은 ${ASKS}.
 reason: ${Object.entries(REASONS).map(([k, v]) => `${k}=${v}`).join(", ")}. 넷에 안 맞으면 notes에 적는다.`;
 }
 

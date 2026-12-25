@@ -110,7 +110,7 @@ const steps = {
     }
     if (r.stop || g.stop) {
       if (!r.stop && !done.stop) s.answers = g.answers;
-      await ask(gh, n, s, r.stop || done.stop ? "stop" : "rise", `${r.stop || g.stop}\n\n답을 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요. 그대로 이어 가려면 \`${LABEL.go}\`만 붙이면 돼요.`); return stop();
+      await ask(gh, n, s, r.stop || done.stop ? "stop" : "rise", `${r.stop || g.stop}${!r.stop && !done.stop && done.summary ? `\n- 만든 것: ${done.summary}` : ""}\n\n답을 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요. 그대로 이어 가려면 \`${LABEL.go}\`만 붙이면 돼요.`); return stop();
     }
     if (!files.length || r.left?.length) { await ask(gh, n, s, "rounds", `만들기를 끝내지 못했어요.\n${(r.left?.length ? r.left : ["바뀐 파일이 없어요"]).map((x) => `- ${x.split("\n")[0]}`).join("\n")}\n\n다시 하려면 \`${LABEL.go}\`를 붙여 주세요.`); return stop(); }
     s.answers = raise(g.answers, r); if (r.look) note(s, `검수도 받음: ${r.look}`);
