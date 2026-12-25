@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { decide, desk } from "../desk.mjs";
-import { newState, readState, render } from "../state.mjs";
+import { ask, newState, readState, render } from "../state.mjs";
+import { reviewersOf } from "../scope.mjs";
 import { CARD } from "./fixture.mjs";
 
 const NOW = 1e12, st = (o) => ({ ...newState(NOW - 1e6), ...o });
@@ -103,4 +104,17 @@ test("취소하면 도는 것을 끄고 갈래를 지우고 닫는다", async ()
   const gh = fake([a]); gh.runs = [{ id: 77, display_title: "card #1 make" }]; await go(gh);
   assert.deepEqual(gh.log, ["POST /actions/runs/77/cancel", "PATCH /pulls/5 closed", "DELETE /git/refs/heads/orch/card-1", "PATCH /issues/1 closed"]);
   assert.deepEqual([a.state, names(a)], ["closed", []]);
+});
+
+test("앞서 붙은 시작 라벨은 새 물음의 답이 되지 않는다", async () => {
+  const issues = [{ number: 1, state: "open", title: "t", body: CARD, labels: [{ name: "orch:run" }, { name: "orch:go" }] }], gh = fake(issues);
+  const seen = [], say = gh.say; gh.say = (n, b) => { seen.push(issues[0].labels.map((l) => l.name)); return say(n, b); };
+  await ask(gh, 1, st(), "merge", "합칠까요?");
+  assert.ok(!seen[0].includes("orch:go"));
+});
+test("AI가 새로 손댔으면 다시 검수한다", () => {
+  const answers = { see: false, do: true, store: false, risk: false };
+  assert.deepEqual(reviewersOf({ answers, round: 1, untouched: false }), [1, 2]);
+  assert.deepEqual(reviewersOf({ answers, round: 2, untouched: false }), [1]);
+  assert.deepEqual(reviewersOf({ answers, round: 1, untouched: true }), []);
 });

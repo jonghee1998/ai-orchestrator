@@ -72,7 +72,7 @@ const ACTS = {
     s.waited += now - at; delete s.ask; s.tries = 0;
     if (kind === "card") { s.phase = "make"; delete s.ok.before; }
     if (said) { s.said = [s.said, said].filter(Boolean).join("\n\n").slice(-6000); s.findings = []; s.round = Math.min(s.round, MAX_ROUNDS); }
-    if (["before", "rise"].includes(kind) || (!said && ["photo", "merge"].includes(kind))) s.ok[kind] = kind === "photo" ? s.sha : true;
+    if (["before", "rise"].includes(kind) || (!said && ["photo", "merge"].includes(kind))) s.ok[kind] = ["photo", "merge"].includes(kind) ? s.sha : true;   // 보신 그 코드에만
     if (kind === "rounds") s.round = 1;
     note(s, said ? "답을 받아 고침" : "이어서 하라는 답을 받음");
     const phase = !said && ["photo", "merge"].includes(kind) ? "settle" : "make";
@@ -88,6 +88,7 @@ const ACTS = {
     const s = c.state ?? newState(now);
     if (!s.until) s.tries += 1;   // 한도를 기다린 것은 실패로 세지 않는다
     note(s, s.until ? "사용량 한도가 풀려 이어서 함" : "끊긴 일을 이어서 함");
+    await gh.label(c.n, [], [LABEL.go]);
     await wake(gh, c.n, s, s.phase === "ask" ? "make" : s.phase, now);
   },
   lost: (gh, c) => ask(gh, c.n, c.state, "rounds", `세 번 이어서 해 봤지만 도중에 끊겨요. 실행 기록을 봐야 해요.\n\n다시 하려면 \`${LABEL.go}\`를, 그만두려면 \`${LABEL.cancel}\`을 붙여 주세요.`),

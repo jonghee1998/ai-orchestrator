@@ -32,6 +32,8 @@ export function route(a) {
     askMerge: !!a.risk,         // 합치기 전에 여쭙기
   };
 }
+/** 이번에 낸 것을 볼 검수들. AI가 새로 손댄 것은 반드시 다시 본다(이미 본 것을 새 main에 그대로 얹기만 했으면 untouched). */
+export const reviewersOf = ({ answers, round, untouched }) => untouched || !route(answers).reviewers ? [] : round > 1 ? [1] : [1, 2];
 
 export const REASONS = { 1: "카드의 예가 안 됨", 2: "되던 다른 것이 망가짐", 3: "돈·삭제·비밀값이 위험함", 4: "네 답이 실제와 다름" };
 

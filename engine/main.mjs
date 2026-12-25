@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { github } from "./gh.mjs";
 import { parseCard } from "./card.mjs";
-import { MAX_ROUNDS, REASONS, route } from "./scope.mjs";
+import { MAX_ROUNDS, REASONS, route, reviewersOf } from "./scope.mjs";
 import { claude } from "./claude.mjs";
 import { againPrompt, cardCheckPrompt, makePrompt, reviewPrompt } from "./prompts.mjs";
 import { OUTSIDE, gate, git, raise, readJson, restore, tail } from "./gate.mjs";
@@ -54,7 +54,7 @@ const steps = {
     const base = git(["rev-parse", "HEAD"]).trim(), { started, conflict } = replay(branchOf(n));
     if (s.reuse && started && !conflict) {   // 만든 것은 그대로 두고 지금 main에 맞추기만 한다
       save("work.patch", git(["diff", "--cached", "--binary", base]));
-      save("done.json", s.done); return save("result.json", { base, left: [], answers: s.answers });
+      save("done.json", s.done); return save("result.json", { base, reused: true, left: [], answers: s.answers });
     }
     let answers = answersOf(card, s), more = s.more ?? [], cost = 0, tokens = 0, r = null, g = null, rounds = 0;
     const add = (x) => { cost += x.cost; tokens += x.tokens; return x; };
@@ -114,8 +114,8 @@ const steps = {
     s.answers = raise(g.answers, r); if (r.look) note(s, `검수도 받음: ${r.look}`);
     if (g.outside.length) note(s, `카드에 없는 파일 ${g.outside.length}개를 되돌림`);
     const stat = git(["diff", "--shortstat", base]).trim();
-    const moved = s.reuse === "moved", who = moved || !route(s.answers).reviewers ? [] : s.round > 1 ? [1] : [1, 2];
-    if (moved && s.ok.photo) s.ok.photo = s.sha;
+    const moved = r.reused && s.reuse === "moved", who = reviewersOf({ answers: s.answers, round: s.round, untouched: moved });
+    if (moved) for (const k of ["photo", "merge"]) if (s.ok[k]) s.ok[k] = s.sha;
     delete s.reuse;
     Object.assign(s, { phase: who.length ? "check" : "settle", tries: 0, done, returns: (s.returns ?? 0) + (r.returns ?? 0), lines: { add: Number(/(\d+) insertion/.exec(stat)?.[1] ?? 0), del: Number(/(\d+) deletion/.exec(stat)?.[1] ?? 0), files: files.length } });
     const body = prBody(card, done);
@@ -168,7 +168,7 @@ const steps = {
       }
       note(s, shot.found ? "화면 사진이 전과 같음" : "화면 사진 없음");
     }
-    if (r.askMerge && !s.ok.merge) return ask(gh, n, s, "merge", `다 만들고 확인했어요. 되돌리기 어려운 일이라 합치기 전에 여쭤요.\n- ${s.done.summary}\n- 바뀐 것: https://github.com/${gh.repo}/pull/${s.pr}/files\n\n합쳐도 되면 \`${LABEL.go}\`를, 그만두려면 \`${LABEL.cancel}\`을 붙여 주세요.`);
+    if (r.askMerge && s.ok.merge !== s.sha) return ask(gh, n, s, "merge", `다 만들고 확인했어요. 되돌리기 어려운 일이라 합치기 전에 여쭤요.\n- ${s.done.summary}\n- 바뀐 것: https://github.com/${gh.repo}/pull/${s.pr}/files\n\n합쳐도 되면 \`${LABEL.go}\`를, 그만두려면 \`${LABEL.cancel}\`을 붙여 주세요.`);
     try { await gh.put(`/pulls/${s.pr}/merge`, { merge_method: "squash", sha: s.sha, commit_title: `${card.title} (#${s.pr})`, commit_message: `카드 #${n}` }); }
     catch (e) {
       if (![405, 409].includes(e.status)) throw e;
