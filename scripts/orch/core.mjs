@@ -2039,13 +2039,14 @@ export const FIX_SPEC = "- 지적이 위 스텝 지시(작업 설명·완료 기
 /** 2.107.0: 검수 지적 하나하나를 경우 표의 경우로 — 같은 종류가 다음 회차에 또 나오지 않게, 지적마다 테스트를 먼저. */
 export const FIX_CASES = "- **지적을 경우로(2.107.0)**: 고치기 전에 `.orch/CASES.md`에 지적마다 경우 한 줄과 그 경우를 지키는 테스트 이름을 적고, 그 테스트를 먼저 써서 지금 코드에서 실패하는지 확인한 뒤 고친다. 같은 묶음(겹침·순서 두 방향·빈 값·읽기 실패)의 다른 경우도 같이 따져 표에 더한다.";
 
-export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBodies, ciFailed, ciLog = null, prior = [] }) {
+export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBodies, ciFailed, ciLog = null, prior = [], answer = false }) {   // answer(2.263.0): 실패가 아니라 사용자의 답으로 고침
   const step = plan.steps.find((s) => s.id === stepId);
   const f = (findings ?? []).map((x, i) => `${i + 1}. \`${x.path}${x.line ? `:${x.line}` : ""}\` — ${x.body.trim()}`);
   const r = (reviewBodies ?? []).map((b) => b.trim()).filter(Boolean);
   const ci = (ciFailed ?? []).map((x) => `- ${x.name}: ${x.url}`);
   return [
-    `너는 이 저장소의 개발자다. Step ${step.id} PR이 독립 검증에서 실패했다. 지적 사항을 모두 고친다. (수정 ${round}/${maxRetries}회차)`,
+    answer ? `너는 이 저장소의 개발자다. Step ${step.id} PR은 검수를 통과했고, 부탁이 두 가지로 읽혀 사용자에게 물었다. 사용자의 답대로 맞춘다.`
+      : `너는 이 저장소의 개발자다. Step ${step.id} PR이 독립 검증에서 실패했다. 지적 사항을 모두 고친다. (수정 ${round}/${maxRetries}회차)`,
     ...stepBlock(plan, step),
     f.length ? `## Codex 지적 (현재 커밋 기준)\n${f.join("\n")}` : "",
     r.length ? `## Codex 리뷰 본문\n${r.join("\n\n")}` : "",

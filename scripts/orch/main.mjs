@@ -32,7 +32,7 @@ import { catchUpRunBranch } from "./run-catchup.mjs";
 import { draftBranch, draftOn, takeDraft, startDraft, firstStep, isDraftTitle, DRAFT_STEP, DRAFT_RULE } from "./draft.mjs";   // 2.253.0 감사받는 동안 쓴 초안
 import { shortText, askText, askAnswer, saidBlock } from "./short-path.mjs";   // 2.263.0 짧은 길
 import { joinOn, joinBody, joinedText } from "./join-steps.mjs";   // 2.249.0 이어지는 스텝을 한 번에
-import { previousReviews, planHash, autoNext, capAfter, goesShort, MAX_ROUNDS } from "./plan-review.mjs";
+import { previousReviews, auditsDone, planHash, autoNext, capAfter, goesShort, MAX_ROUNDS } from "./plan-review.mjs";
 import { readTestSwitches, withTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES, tellHub } from "./pm-unblock.mjs";
@@ -802,7 +802,7 @@ async function block(run, reason, url, kind = "work", extra = {}) {
       log(`pm-unblock dispatch failed: ${e.message}`);
     }
   }
-  // 2.196.0: 처음부터 사람 몫인 중단(최종 PR·지워진 통합 브랜치·시작이 세 번 끊김·계획 형식)은 PM 진단을 거치지 않으므로 여기서 바로 허브 건강검진을 불러 주인에게 알린다.
+  // 2.196.0: 처음부터 사람 몫인 중단(최종 PR·지워진 통합 브랜치·시작이 세 번 끊김·계획 형식·부탁이 두 가지로 읽힘(ask, 2.263.0))은 PM 진단을 거치지 않으므로 여기서 바로 허브 건강검진을 불러 주인에게 알린다.
   // 전에는 PM이 '사람 판단 필요'로 결론 낸 중단만 바로 불렀고(2.193.0), 이 종류는 다음 정기 점검까지 최대 3시간을 기다렸다. 실패해도 정기 점검이 알림.
   if (C.HUMAN_BLOCK_KINDS.includes(kind)) await tellHub(env.BOT_PAT, log);
 }
@@ -1061,10 +1061,10 @@ async function startRun(run, sender) {
       await markRunning(run);
       return evaluateRecheck(await loadRun(run.n), pr);
     } else if (st.blockKind === "ask" && pr?.state === "open") {   // 2.263.0: 사용자가 답했으면 그대로 고치고, 답 없이 이어 가면 지금대로 통과
-      const said = askAnswer(await gh().all(`/issues/${run.n}/comments`), { owner: OWNER, since: st.blockedAt, logMark: C.LOG_MARK });
-      await save(run, { status: "reviewing", reason: null, askSaid: said ? `${st.reason}\n\n답: ${said}`.slice(0, 4000) : null, ...pinNow() }, said ? "▶️ 재개: 답해 주신 대로 고칩니다." : "▶️ 재개: 지금 만든 그대로 이어 갑니다.");
+      const said = await userAnswer(run);
+      await save(run, { status: "reviewing", reason: null, askSaid: said ? askedAndSaid(st, said) : null, ...pinNow() }, said ? "▶️ 재개: 답해 주신 대로 고칩니다." : "▶️ 재개: 지금 만든 그대로 이어 갑니다.");
       await markRunning(run);
-      if (said) return onFail(await loadRun(run.n), pr, "사용자가 다른 쪽을 골랐습니다", { free: true, note: `사용자의 답(이대로 고친다):\n${said}` });
+      if (said) return onFail(await loadRun(run.n), pr, "사용자가 답했습니다", { free: true, note: `사용자의 답(이대로 맞춘다. 지금 코드가 이미 이 답대로면 아무것도 바꾸지 말고 SUMMARY에 그렇게 적는다):\n${said}` });
       return evaluatePR(pr.number);
     } else if (st.blockKind === "review" && pr?.state === "open") {
       await save(run, { status: "reviewing", reason: null, reviewRequestedAt: now(), nudged: [], claudeReviewFor: null, codexReviewFor: null, codexFallbackFor: null, codexFallbackWhy: null, claudeRetried: [], ...pinNow() },
@@ -1094,8 +1094,11 @@ async function startRun(run, sender) {
         await gh().post(`/issues/${pr.number}/comments`, { body: `${C.LOG_MARK}\n재개로 이 스텝을 처음부터 다시 구현하므로 PR을 닫습니다.` });
         await gh().patch(`/pulls/${pr.number}`, { state: "closed" });
       }
-      await save(run, { status: "implementing", attempt: (st.attempt ?? 1) + 1, retries: 0, pr: null, reason: null, requestedAt: now(), redispatchedAt: null, ...pinNow() },
-        `▶️ 재개: Step ${st.step}을 새로 구현합니다 (시도 ${(st.attempt ?? 1) + 1}).`);
+      // 2.263.0: 멈춘 사이 계획 글을 고쳤을 수 있어 짧은 길로 만들어도 되는지 다시 본다. 묻고 멈춘 사이 PR이 닫혔으면 답은 새로 만드는 지시에 싣는다.
+      const why = st.short ? C.shortBlocked(run.plan) : null, said = st.blockKind === "ask" ? await userAnswer(run) : "";
+      if (why) delete run.plan.short;
+      await save(run, { status: "implementing", attempt: (st.attempt ?? 1) + 1, retries: 0, pr: null, reason: null, requestedAt: now(), redispatchedAt: null, ...(why ? { short: null } : {}), ...(said ? { askSaid: askedAndSaid(st, said) } : st.blockKind === "ask" ? { askedFor: null } : {}), ...pinNow() },
+        `▶️ 재개: Step ${st.step}을 새로 구현합니다 (시도 ${(st.attempt ?? 1) + 1}).${why ? ` 이제 짧은 길로 만들 수 없는 계획이라(${why}) 보통 방법으로 만듭니다.` : ""}`);
       await markRunning(run);   // 2.238.0: 맡기기 전에(freshStart와 같은 순서) — 맡기는 사이 취소돼도 그 뒤에 orch:run을 붙이지 않게
       await dispatchWork(run, "implement");
     }
@@ -2824,8 +2827,8 @@ async function stalePlans() {
       auto: SW().auto, issue, owner: OWNER, autoMark: AUTO_PLAN_MARK, reviews,
       retries: R.staleRetries(comments, OWNER),   // G7 댓글은 소유자 토큰(gh())으로 단다
       hash: plan ? planHash(plan) : null,
-      next: last && ["OK", "REVISE"].includes(last.verdict) ? autoNext({ review: last, round: last.round, auto: true, plan }) : null,   // 실패한 감사(ERROR)는 판정이 아님 — plan-review 실행처럼 next 없음
-      roundsLeft: reviews.length < MAX_ROUNDS && !(last && plan && reviews.length >= capAfter(plan, last)),
+      next: last && ["OK", "REVISE"].includes(last.verdict) ? autoNext({ review: last, round: auditsDone(reviews), auto: true, plan }) : null,   // 실패한 감사(ERROR)는 판정이 아님 — plan-review 실행처럼 next 없음
+      roundsLeft: auditsDone(reviews) < MAX_ROUNDS && !(auditsDone(reviews) && plan && auditsDone(reviews) >= capAfter(plan, last)),   // decide와 같은 셈
       reviewAt: R.lastReviewComment(comments)?.created_at ?? null, reviseFailed: !!last && R.reviseNoted(comments, OWNER, last.round), reviseStart,
       runs, quick: quick(R.PLAN_QUICK_MARK), quickCapNoted: quick(R.PLAN_QUICK_CAP_MARK) > 0,
       gated: !!C.gateReason(SW()),
@@ -2977,6 +2980,10 @@ async function postCiLog(prNumber, head, checkRuns) {
   }
 }
 
+/** 2.263.0: 물음에 사용자가 단 답(없으면 "")과, 지시에 넣을 물음+답. */
+const userAnswer = async (run) => askAnswer(await gh().all(`/issues/${run.n}/comments`), { owner: OWNER, since: run.state.blockedAt, logMark: C.LOG_MARK });
+const askedAndSaid = (st, said) => `${st.reason}\n\n답: ${said}`.slice(0, 4000);
+
 async function onFail(run, pr, reason, { redesign = null, note = null, free = false } = {}) {   // free(2.263.0): 실패가 아니라 사용자의 답으로 고침 — 횟수에 넣지 않는다
   await clearReviewHold(run);
   const st = run.state;
@@ -2989,7 +2996,7 @@ async function onFail(run, pr, reason, { redesign = null, note = null, free = fa
     log(`#${run.n} step ${st.step}: ${redesign.why} -> PM redesign`);
     return block(run, `${C.REDESIGN_PREFIX}: ${reason} — ${redesign.why}. 같은 방식으로 세 번째 고치기 대신 PM이 방식·범위를 다시 정합니다`, pr.html_url, "work");
   }
-  await save(run, { status: "fixing", retries: (st.retries ?? 0) + (free ? 0 : 1), fixFrom: pr.head.sha, requestedAt: now(), fixNote: note },   // 2.143.0 fixNote: 검수 댓글이 없는 실패(화면 시안)의 이유를 고치기 지시에
+  await save(run, { status: "fixing", retries: (st.retries ?? 0) + (free ? 0 : 1), fixFrom: pr.head.sha, requestedAt: now(), fixNote: note, askFix: free || null },   // 2.143.0 fixNote: 검수 댓글이 없는 실패(화면 시안)의 이유를 고치기 지시에
     free ? `✏️ Step ${st.step}: ${reason}. Claude에게 수정을 맡겼습니다.` : `${verifyFailText(st.step, reason)}. Claude에게 수정을 맡겼습니다 (${(st.retries ?? 0) + 1}/${max}).`);
   await dispatchWork(run, "fix");
 }
@@ -3546,7 +3553,7 @@ async function prepare() {
     const { inline, reviews } = await reviewFindingsFor(pr.number, head);
     const ci = C.ciVerdict(await ro().all(`/commits/${head}/check-runs`), SELF_CHECKS);
     prompt = C.fixPrompt(run.plan, step, {
-      round: st.retries, maxRetries: run.plan.max_retries, findings: inline, reviewBodies: [...reviews, ...(st.fixNote ? [st.fixNote] : [])], ciFailed: ci.failed,
+      round: st.retries, maxRetries: run.plan.max_retries, answer: !!st.askFix, findings: inline, reviewBodies: [...reviews, ...(st.fixNote ? [st.fixNote] : [])], ciFailed: ci.failed,
       prior: await priorFindingsFor(n, step, st.attempt ?? 1, pr, run.state?.startedAt),   // 2.190.0 앞 회차·앞 시도 지적
       ciLog: ci.failed.length ? C.ciLogFrom(await gh().all(`/issues/${pr.number}/comments`), head, OWNER) : null,   // 2.165.0
     });
@@ -4027,6 +4034,10 @@ async function publish() {
   if (env.IMPL !== "codex") await noteClaudeAuth(gh(), REPO, false, log);   // 성공한 Claude 실행 → 열쇠 줄이 있으면 지움
   if (env.BLOCKED) return block(run, `Claude 중단 보고: ${C.oneLine(env.BLOCKED, 600)}`, RUN_URL, "work");
   if (env.CHANGED !== "true") {
+    if (mode === "fix" && st.askFix) {   // 2.263.0: 사용자의 답이 지금 만든 그대로였다 → 검수와 CI를 통과한 PR을 그대로 이어 간다
+      await save(run, { status: "reviewing", askFix: null }, `✅ Step ${st.step}: 답해 주신 대로 이미 만들어져 있어 바꾼 것 없이 이어 갑니다.`);
+      return evaluatePR(st.pr);
+    }
     return block(run, mode === "fix" ? "수정 요청을 받았지만 새 커밋이 없습니다." : "변경 사항 없이 끝났습니다.", RUN_URL, "work");
   }
 

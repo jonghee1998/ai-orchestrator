@@ -10,7 +10,7 @@ import * as C from "./core.mjs";
 import { writerGate } from "./models.mjs";
 import { client } from "./github.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { previousReviews, capAfter, MAX_ROUNDS, planHash } from "./plan-review.mjs";
+import { previousReviews, auditsDone, capAfter, MAX_ROUNDS, planHash } from "./plan-review.mjs";
 import { startHashMark } from "./reconcile.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { outputWriter } from "./gh-output.mjs";
@@ -35,11 +35,11 @@ export function decideRevise({ issue, comments, owner, auto }) {
   if (C.runState(issue) === "cancelled") return { skip: true, reason: "취소된 계획" };   // 2.238.0: 감사·수정이 도는 사이 취소됨 — 고쳐서 다시 시작하지 않는다
   const parsed = C.parsePlan(issue.body);
   if (!parsed.ok) return { skip: true, reason: `계획 형식 오류: ${parsed.error}` };
-  const last = previousReviews(comments).at(-1);
+  const reviews = previousReviews(comments), last = reviews.at(-1);
   if (!last || last.verdict !== "REVISE") return { skip: true, reason: "최근 감사가 수정 필요가 아님" };
   const done = comments.some((c) => (c.body ?? "").startsWith(NOTE_MARK) && (c.body ?? "").includes(`round:${last.round}`));
   if (done) return { skip: true, reason: `감사 ${last.round}라운드 지적은 이미 반영함` };
-  return { skip: false, plan: { ...parsed.plan, ...C.boardFields(issue.body) }, review: last, final: last.round >= capAfter(parsed.plan, last) };   // 감사·순찰과 같은 판단(capAfter)
+  return { skip: false, plan: { ...parsed.plan, ...C.boardFields(issue.body) }, review: last, final: auditsDone(reviews) >= capAfter(parsed.plan, last) };   // 감사·순찰과 같은 판단(capAfter)
 }
 
 /** 2.203.0: 고친 곳만 적는 법(applyChanges가 읽는 모양). */

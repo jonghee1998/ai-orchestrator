@@ -9869,7 +9869,7 @@ test("2.250.0 부탁 라벨(orch:ask): 열린 것·닫힌 것은 계획 쓰기�
 });
 
 // ---------------------------------------------------------------- 2.263.0 짧은 길 (기본 끔)
-const shortPlan = (extra = {}) => { const j = JSON.parse(/```json\n([\s\S]*?)```/.exec(plan(3, { context: "맥락", ...extra }))[1]); j.steps.forEach((s, i) => { s.paths = [`src/s${i + 1}/`]; }); return "```json\n" + JSON.stringify(j) + "\n```"; };
+const shortPlan = (extra = {}) => { const j = JSON.parse(/```json\n([\s\S]*?)```/.exec(plan(3, { context: "맥락", ...extra }))[1]); j.steps.forEach((s, i) => { s.paths = [`src/parts/s${i + 1}/`]; }); return "```json\n" + JSON.stringify(j) + "\n```"; };
 const onShort = (fn, o = {}) => onGather(async (t) => {
   const say = (head, o2 = {}) => { const pr = state(t.n).pr; db.addComment(pr, C.claudeReviewComment({ sha: head, verdict: "PASS", summary: "ok", findings: [], runUrl: "u", ...o2 }), ACTIONS);
     return fire("workflow_run", { workflow: { name: "claude-review" }, workflow_run: { name: `claude-review #0 pr ${pr}`, display_title: `claude-review #0 pr ${pr}`, conclusion: "success" } }); };
@@ -9879,7 +9879,7 @@ const onShort = (fn, o = {}) => onGather(async (t) => {
 test("2.263.0 [순서] 짧은 길: 단계 셋을 상한과 상관없이 하나로 합쳐 큰 모델 하나가 만들고, 검수 한 번·CI 한 번으로 main에 바로 들어간다", async () => {
   await onShort(async ({ n, write, say, landed, headOf }) => {
     const p = C.parsePlan(db.issues[n].body).plan;
-    assert.deepEqual([state(n).short, p.steps.length, p.steps[0].model, p.steps[0].paths], [true, 1, C.MODEL_HEAVY, ["src/s1/", "src/s2/", "src/s3/"]]);
+    assert.deepEqual([state(n).short, p.steps.length, p.steps[0].model, p.steps[0].paths], [true, 1, C.MODEL_HEAVY, ["src/parts/s1/", "src/parts/s2/", "src/parts/s3/"]]);
     assert.ok(saidOn(n, /⚡ 짧은 길[^\n]*단계 3개를 하나로/));
     await write(1); assert.equal(db.issues[state(n).pr].base.ref, "main");
     await say(headOf(1));
@@ -9921,8 +9921,40 @@ test("2.263.0 [경우] 뜻이 갈리면 합치지 않고 멈춰 묻는다: PM AI
   // 고칠 횟수가 남지 않았어도 사용자의 답은 고친다(실패로 세지 않음)
   await onShort(async ({ n, write, say, headOf }) => {
     await write(1); await say(headOf(1), { asks }); db.addComment(n, "MK로 해 줘", { login: "o" }); await go(db.issues[n]);
-    assert.deepEqual([state(n).status, state(n).retries], ["fixing", 0]); assert.ok(saidOn(n, /사용자가 다른 쪽을 골랐습니다/)); assert.ok(!saidOn(n, /검증 실패/));
+    assert.deepEqual([state(n).status, state(n).retries], ["fixing", 0]); assert.ok(saidOn(n, /사용자가 답했습니다/)); assert.ok(!saidOn(n, /검증 실패/));
   }, { body: shortPlan({ max_retries: 0 }) });
+  // 답이 이미 만든 그대로라 바꿀 것이 없으면 통과한 PR을 버리지 않고 그대로 합친다
+  await onShort(async ({ n, write, say, landed, headOf }) => {
+    await write(1); await say(headOf(1), { asks }); const pr = state(n).pr; db.addComment(n, "ML로 해 주세요", { login: "o" }); await go(db.issues[n]);
+    assert.equal(state(n).status, "fixing"); await publish(n, "fix", 1, { CHANGED: "false" });
+    assert.deepEqual([state(n).status, landed().length, state(n).pr, state(n).attempt], ["done", 1, pr, 1]); assert.ok(saidOn(n, /이미 만들어져 있어/));
+  });
+  // 멈춘 사이 PR이 닫혔으면: 답은 새로 만드는 지시에 싣고, 답이 없으면 다시 물을 수 있게 둔다
+  for (const answer of ["MK로 해 줘", null]) await onShort(async ({ n, write, say, headOf }) => {
+    await write(1); await say(headOf(1), { asks }); db.issues[state(n).pr].state = "closed"; if (answer) db.addComment(n, answer, { login: "o" }); await go(db.issues[n]);
+    assert.deepEqual([state(n).status, state(n).attempt, /답: MK/.test(state(n).askSaid ?? ""), !!state(n).askedFor], ["implementing", 2, !!answer, !!answer]);
+  });
+});
+
+test("2.263.0 [되풀이] 짧은 길 자동 검사를 통과한 한 단계 계획을 위험한 일로 고쳤는데 감사 실행이 실패하면 순찰이 다시 부른다(AI 감사 1회를 쓴 계획은 안 부름)", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeOthers();
+    const at = new Date(Date.now() - (TIMERS.planIdleMin + 30) * 60000).toISOString(), body = plan(1), issue = db.newIssue(body, OWNER, { title: "[plan] 고친 계획", updated_at: at }), n = issue.number; issue.created_at = at;
+    for (const [reviewer, calls] of [["mechanical", 1], ["claude", 0]]) {
+      db.comments[n] = []; db.addComment(n, `<!-- orch-plan-review:v1 ${JSON.stringify({ round: 1, hash: "old", verdict: "OK", reviewer, findings: [] })} -->`, { login: "github-actions[bot]", id: 41898282, type: "Bot" });
+      db.planRuns = [{ display_title: `plan-review #${n}`, status: "completed", conclusion: "failure", created_at: at }]; issue.updated_at = db.comments[n].at(-1).created_at = at;
+      const before = db.planReviews?.length ?? 0; await fire("schedule", {}); assert.equal((db.planReviews?.length ?? 0) - before, calls, reviewer);
+    }
+    issue.state = "closed"; db.planRuns = [];
+  });
+});
+
+test("2.263.0 [되풀이] 짧은 길로 만들다 멈춘 계획을 위험한 일이나 경로 모르는 일로 고쳐 재개하면 보통 방법으로 만들고, 그대로면 짧은 길을 잇는다", async () => {
+  for (const [edit, short] of [[(p) => ({ ...p, goal: "주문 취소를 고친다" }), false], [(p) => ({ ...p, steps: p.steps.map(({ paths, ...s }) => s) }), false], [(p) => p, true]]) await onShort(async ({ n }) => {
+    const issue = db.issues[n]; await publish(n, "implement", 1, { CHANGED: "false" }); assert.equal(state(n).status, "blocked");
+    issue.body = issue.body.replace(C.planBlockRe(), (_, j) => "```json\n" + JSON.stringify(edit(JSON.parse(j))) + "\n```");
+    await go(issue); assert.deepEqual([state(n).status, !!state(n).short, saidOn(n, /짧은 길로 만들 수 없는 계획/)], ["implementing", short, !short]);
+  });
 });
 
 test("2.263.0 [경로] 짧은 길은 Codex 앱만의 통과로 합치지 않는다: 직접 Codex의 부탁 대조를 기다리고, 그것이 실패하면 Claude가 본다", async () => {
