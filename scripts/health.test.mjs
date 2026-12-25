@@ -5,7 +5,7 @@ import test from "node:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isoTime, deniedTexts, judgeRepo, overall, countRuns, failGroups, fixedFailIds, endedFailIds, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, nextState, redKeys, newKeys, unknownRepos, isQuiet, kstDay, callerDrift, unusedEnvAt, parseClones, HEALTH_LABEL, HUMAN_KIND_WHY } from "./health.mjs";
+import { isoTime, deniedTexts, judgeRepo, overall, countRuns, failGroups, fixedFailIds, endedFailIds, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, nextState, redKeys, newKeys, unknownRepos, isQuiet, kstDay, callerDrift, unusedEnvAt, parseClones, HEALTH_LABEL, HUMAN_KIND_WHY , isPatrol } from "./health.mjs";
 import { HUMAN_BLOCK_KINDS } from "./orch/core.mjs";
 
 const NOW = Date.parse("2026-12-12T00:30:00Z");   // 09:30 KST
@@ -197,7 +197,7 @@ test("caller drift: a project whose engine caller differs from the hub's (or is 
   assert.ok(!h.calls.some(([, p]) => p.includes("/contents/")), "hub callers are the source, not checked");
   const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
   assert.match(src, /projectCaller\(fs\.readFileSync\(`\.github\/workflows\/\$\{f\}`[^)]*\), \{ hub: reg\.hub, ref: eng\.stableRef \}\)/, "main() builds the expected callers like sync-engine does");
-  assert.match(src, /checkRepo\(gh, r, now, \{[^}]*callers: ownDrift \? callers : null[,}]/, "main() passes the expected callers (지킴이 Issue가 없을 때만, 2.88.0)");
+  assert.match(src, /checkRepo\(gh, r, now, \{[^}]*callers: ownDrift && !usesNext\(reg, r\) \? callers : null[,}]/, "main() passes the expected callers (지킴이 Issue가 없을 때만, 2.88.0)");
   assert.match(src, /checkRepo\(gh, r, now, \{[^}]*envDir: clones\[r\]/, "main() passes the shallow clone");
 });
 
@@ -212,7 +212,7 @@ test("caller drift is reported once: an open keeper drift issue on the hub turns
   assert.equal(await keeperReportsDrift(gh([], true), "o/hub"), false, "못 읽으면 직접 비교해 빠뜨리지 않음");
   const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
   assert.match(src, /const ownDrift = !\(await keeperReportsDrift\(gh, hubRepo\)\)/);
-  assert.match(src, /callers: ownDrift \? callers : null/, "지킴이 Issue가 있으면 프로젝트별 비교를 넘기지 않음");
+  assert.match(src, /callers: ownDrift && !usesNext\(reg, r\) \? callers : null/, "지킴이 Issue가 있으면 프로젝트별 비교를 넘기지 않음");
 });
 
 test("one rejected status filter keeps the other failure counts", async () => {
@@ -2062,4 +2062,20 @@ test("끝난 갈래 실행 실패를 못 읽으면 /pulls를 묻지 않음", asy
   const g = fakeGh({ [PATROL_KEY]: patrol72(hAt(1)), "/repos/o/q/actions/runs?status=": e502(), [pullsUrl("pm/c")]: [pr("pm/c", hAt(1))] });
   await checkRepo(g, "o/q", NOW);
   assert.equal(g.calls.filter(isPulls).length, 0);
+});
+
+test("새 엔진(orch.yml) 순찰: 옛 파일과 함께 세고, 다른 알림은 그대로", async () => {
+  assert.equal(isPatrol({ path: ".github/workflows/orch.yml", event: "repository_dispatch" }), true);
+  assert.equal(isPatrol({ path: ".github/workflows/orch.yml", event: "issues" }), false);
+  const at = new Date(NOW - 3600_000).toISOString();
+  const runs = (file, from, n) => Array.from({ length: n }, (_, i) => ({ id: from + i, path: file, event: "repository_dispatch", created_at: at }));
+  const db = {
+    "/repos/o/n/issues": [{ number: 5, title: "[알림] x", html_url: "a", labels: [{ name: "orch:alert" }], updated_at: at }],
+    "/repos/o/n/actions/workflows/orch.yml/runs?event=repository_dispatch": runs("orch.yml", 1, 35),
+    "/repos/o/n/actions/workflows/orchestrator.yml/runs?event=repository_dispatch": runs("orchestrator.yml", 100, 35),
+  };
+  const r = await checkRepo(fakeGh(db), "o/n", NOW);   // 옮긴 날: 35 + 35. 한쪽만 세면 기준(36)에 못 미친다
+  assert.deepEqual(r.items.map((i) => i.text.slice(0, 6)), ["열린 알림:"], JSON.stringify(r.items));
+  const after = { "/repos/o/n/actions/workflows/orch.yml/runs?event=repository_dispatch": runs("orch.yml", 1, 72), "/repos/o/n/actions/workflows/orchestrator.yml": Object.assign(new Error("nf"), { status: 404 }) };
+  assert.deepEqual((await checkRepo(fakeGh(after), "o/n", NOW)).items, [], "옮긴 뒤: 옛 파일은 404");
 });

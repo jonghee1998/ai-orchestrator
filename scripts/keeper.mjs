@@ -2,12 +2,12 @@
 // 2026-12-11 진단: GitHub 정기 실행(cron)이 프로젝트 순찰을 하루 72번 중 1~3번만 돌렸다(퀀트 12-02~11).
 // 순찰이 거의 안 도니 놓친 이벤트·멈춘 run·대기 계획이 몇 시간씩 그대로 있었다.
 // 그래서 허브에서 잡 하나가 6시간 가까이 깨어 있으면서 20분마다 등록된 모든 저장소의 순찰을 직접 깨운다:
-//   - 등록부(docs/projects.json) 저장소마다 repository_dispatch(orch-patrol) — BOT_PAT(Contents 쓰기)로. 호출 파일 orchestrator.yml이 받는다.
+//   - 등록부(docs/projects.json) 저장소마다 repository_dispatch(orch-patrol) — BOT_PAT(Contents 쓰기)로. 호출 파일 orchestrator.yml(새 엔진은 orch.yml)이 받는다.
 //   - 허브의 canary.yml(20분마다)·retro.yml·health.yml·usage.yml(3시간마다)은 workflow_dispatch — GITHUB_TOKEN(actions: write)로.
 //   끝나기 전에 keeper.yml을 스스로 다시 부르고, 매시 cron과 허브 순찰(G6)도 꺼진 지킴이를 다시 띄운다(어느 하나만 살아도 이어짐).
 //   둘이 겹쳐 뜨면 번호가 큰 쪽이 바로 물러난다(동시 실행 그룹은 기다리는 실행을 취소로 남겨 회고 숫자를 흐리므로 쓰지 않음).
 // 엔진 시험장은 깨우지 않는다(카나리가 깨울 때만 도는 곳).
-// 3시간마다 프로젝트 호출 파일이 엔진(engine-stable)과 같은지 보고, 다르면 허브에 [설정] Issue 하나(2.34.0).
+// 3시간마다 프로젝트 호출 파일이 엔진(engine-stable)과 같은지 보고(새 엔진 프로젝트는 뺌), 다르면 허브에 [설정] Issue 하나(2.34.0).
 //   node scripts/keeper.mjs          → 루프
 //   KEEPER_ONCE=1 node scripts/keeper.mjs → 한 번만(수동 점검)
 import fs from "node:fs";
@@ -17,7 +17,7 @@ import { client, RUN_ACTIVE } from "./orch/github.mjs";
 import { CLAUDE_LIMIT_LABEL, limitMemoAt } from "./orch/core.mjs";
 import { readWeeklyLock } from "./orch/weekly-lock.mjs";
 import { readTestSwitches, SANDBOX_REPO, TEST_FILE } from "./orch/test-switches.mjs";
-import { projectCaller } from "./engine-callers.mjs";
+import { projectCaller, usesNext } from "./engine-callers.mjs";
 import { QUIET_UNTIL, DRIFT_MARK } from "./health.mjs";
 import { kstWall } from "./orch/iso-time.mjs";   // 2.159.0 한국 시각 한 곳
 import { SETUP_LABEL } from "./orch/setup-check.mjs";
@@ -241,10 +241,11 @@ export async function callerDrift({ registry, hubAt, projectAt }) {
   const eng = registry?.engine ?? {};
   const drift = [];
   let unsure = false;
+  // 새 엔진으로 옮긴 곳(usesNext)은 호출 파일이 orch.yml 하나라 묻지 않는다.
   // 2.145.0: 시험장도 본다 — 허브 engine-canary 판을 @engine-canary·정기 실행 없이 바꾼 글자(sync-engine --canary와 같음).
   // 2026-12-20: 시험장 orchestrator.yml에 지킴이 깨우기(repository_dispatch)가 2.26.0부터 빠져 있었는데 아무도 몰랐다.
-  const targets = [{ ref: eng.stableRef, noSchedule: false, repos: patrolRepos(registry).filter((r) => r !== registry.hub) }];
-  if (eng.canaryRepo && eng.canaryRef) targets.push({ ref: eng.canaryRef, noSchedule: true, repos: [eng.canaryRepo] });
+  const targets = [{ ref: eng.stableRef, noSchedule: false, repos: patrolRepos(registry).filter((r) => r !== registry.hub && !usesNext(registry, r)) }];
+  if (eng.canaryRepo && eng.canaryRef && !usesNext(registry, eng.canaryRepo)) targets.push({ ref: eng.canaryRef, noSchedule: true, repos: [eng.canaryRepo] });
   for (const { ref, noSchedule, repos } of targets) {
     const want = {};
     for (const f of eng.workflows ?? []) {

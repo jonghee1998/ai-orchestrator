@@ -468,3 +468,12 @@ test("2.235.0 [빈 값]·[실패]·[경계] 몫을 모르거나 넉넉하면 깨
   assert.deepEqual(await runQuota((t) => (t < min(5) ? 0 : null)), [], "다 찬 뒤 모름이면 기다림");
   assert.deepEqual(await runQuota(dryFrom(-9, 5), { fail: (u) => u.includes("o/hub/") }), [[5, "a"]]);
 });
+
+test("새 엔진으로 옮긴 곳: 호출 파일은 견주지 않고 순찰은 계속 깨움", async () => {
+  const reg = { ...DREG, engine: { ...DREG.engine, canaryRef: "engine-canary", canaryEngine: "next" }, projects: [null, { repo: "o/hub" }, { repo: "o/a", engine: "next" }, { repo: "o/b" }, { repo: "o/sb" }] };
+  const asked = new Set();
+  await callerDrift({ registry: reg, hubAt: async (f) => HUBW[f], projectAt: async (repo) => { asked.add(repo); return ""; } });
+  assert.deepEqual([...asked], ["o/b"]);
+  assert.deepEqual(patrolRepos(reg), ["o/hub", "o/a", "o/b"]);
+  for (const v of [REG.engine.canaryEngine, ...REG.projects.map((p) => p.engine)]) assert.ok(v === undefined || v === "next", `등록부 engine 값: ${v}`);
+});

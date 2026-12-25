@@ -41,3 +41,6 @@ export const calleesOf = (text) => [...text.matchAll(/uses: (?:\.|[\w.-]+\/[\w.-
 
 /** 워크플로가 pull_request_target으로 깨어나는지(on: 아래 키 또는 on: 한 줄 목록). 공개 저장소에서는 2026-12-02부터 GitHub이 막는다. */
 export const usesPrTarget = (text) => /^\s+pull_request_target\s*:|^on:.*\bpull_request_target\b/m.test(text.replace(/#.*$/gm, ""));
+
+/** 새 엔진(engine/)으로 옮긴 저장소인가 — 호출 파일이 orch.yml 하나라 옛 호출 파일 13개를 견주지 않는다. */
+export const usesNext = (registry, repo) => (repo === registry?.engine?.canaryRepo ? registry.engine.canaryEngine : registry?.projects?.find((p) => p?.repo === repo)?.engine) === "next";
