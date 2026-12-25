@@ -1222,7 +1222,7 @@ async function freshStart(run) {
   // 2.249.0 [시간]: 한 줄로 이어지는 작은 스텝은 한 번에 만든다. 본문의 계획도 같은 저장에서 바뀐다(save).
   const wasSteps = run.plan.steps.length;
   // 2.263.0 짧은 길. 감사(plan-review)와 같은 판단. 위험한 일이 아니라는 답은 감사 때 이 본문으로 받은 것만 쓴다(2.269.0).
-  const short = shortOn(env) && goesShort(run.issue, env, judgedShort(await gh().all(`/issues/${run.n}/comments?per_page=100`), run.plan, run.state));
+  const short = shortOn(env) && goesShort(run.issue, env, judgedShort(await gh().all(`/issues/${run.n}/comments?per_page=100`), run.wholePlan ?? run.plan, run.state));
   const joined = short || (joinOn(env) ? joinBody(run.issue.body) : null);
   if (joined) {
     run.plan = short ? { ...joined.plan, short: true } : joined.plan;
@@ -2614,6 +2614,9 @@ async function askScreen(run, pr, photosSha = null, photosPr = null) {
  * orch:screen-ok는 붙이지 않는다(사용자만). 하나라도 못 읽거나 다르면 false — 지금처럼 묻는다. 실패는 기록만 하고 false.
  */
 async function samePhotosPass(run, pr, photosSha = null, photosPr = null, early = false) {
+  // 2.270.0: 이 커밋을 먼저 연 PR의 (main과 다른) 사진으로 이미 물었으면, 최종 PR의 사진이 같게 나와도 말을 뒤집지 않고 확인을 기다린다
+  const shot = run.state?.screenAskShot;
+  if (shot?.ask === pr.head.sha && shot.pr !== pr.number) return false;
   try {
     const impact = await readMainImpactMap();
     const list = (await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null)) ?? [];

@@ -5169,7 +5169,10 @@ test("2.270.0 [시간·겹침·실패] main으로 연 PR이 화면 검사까지 
     const wake = async () => { process.env.INPUT_PR = String(w.pr); try { await fire("workflow_dispatch", {}); } finally { delete process.env.INPUT_PR; } };
     await wake(); await wake();
     assert.equal(asked().length, want === "asks" ? 1 : 0, name); assert.ok(!final.merged_at, name); assert.ok(!saidOn(w.n, /확인 없이 넘어갑니다/), name);
-    if (want === "asks") { assert.deepEqual(state(w.n).screenAskShot, { pr: w.pr, sha: w.head, ask: fin }, "사진은 그것을 찍은 PR의 것"); assert.match(asked()[0].body, /사진 1장 올라감/); }
+    if (want === "asks") { assert.deepEqual(state(w.n).screenAskShot, { pr: w.pr, sha: w.head, ask: fin }, "사진은 그것을 찍은 PR의 것"); assert.match(asked()[0].body, /사진 1장 올라감/);
+      // 이미 물었으면 최종 PR의 사진이 main과 같게 나와도 '넘어갑니다'로 뒤집지 않고 확인을 기다린다
+      both(fin, "completed", "success"); db.shotIndex[key(final.number, fin)] = idx(fin, "a"); if (main) await ciDone(final.number); assert.deepEqual([!!final.merged_at, asked().length, saidOn(w.n, /확인 없이 넘어갑니다/)], [false, 1, false], name);
+    }
     if (o.step === null && (o.patch || o.main === null)) {   // 그 뒤 사진이 올라와 깨우면 그 사진으로 묻고, 최종 PR의 사진이 빠진 채 올라와도 글·기록·사진 줄은 물은 사진을 그대로 가리킨다
       db.shotIndex[key(w.pr, w.head)] = idx(w.head, "b"); await wake(); const spot = () => [asked().length, asked()[0].body.includes(`${key(w.pr, w.head)}/`), /사진 1장 올라감/.test(asked()[0].body), state(w.n).screenAskShot];
       const first = spot(); assert.deepEqual(first, [1, true, true, { pr: w.pr, sha: w.head, ask: fin }], name);
@@ -10056,6 +10059,15 @@ test("2.263.0 [설정·경로] 끄거나, 돈·자료 지우기·권한 일이�
     [shortPlan({ short: true }), { ORCH_SHORT: "" }], [shortPlan({ short: true, goal: "주문 취소" }), {}, false]]) { db.roadmap = body.startsWith(AUTO_PLAN) ? [{ id: "1", title: "t", status: "doing" }] : null; await onShort(async ({ n }) => {
     assert.ok(!state(n).short, `${JSON.stringify(vars)} ${body.slice(0, 200)}`); assert.equal(C.parsePlan(db.issues[n].body).plan.steps.length, 3);
   }, { body, vars, judged }); db.roadmap = null; }
+});
+
+test("2.269.0 [되풀이] 짧은 길로 시작했다 취소한 계획을 그대로 다시 시작하면 다시 짧은 길이다(한 단계·여러 단계)", async () => {
+  const one = (() => { const j = JSON.parse(/```json\n([\s\S]*?)```/.exec(shortPlan())[1]); j.steps = j.steps.slice(0, 1); return "```json\n" + JSON.stringify(j) + "\n```"; })();
+  for (const body of [shortPlan(), one]) await onShort(async ({ n }) => {
+    const issue = db.issues[n]; assert.equal(state(n).short, true);
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue }); assert.equal(state(n).status, "cancelled");
+    await go(issue); assert.deepEqual([state(n).status, state(n).short], ["implementing", true]);
+  }, { body });
 });
 
 test("2.269.0 [순서·없음·이름] 위험한 일이 아니라는 답은 지금 본문으로 받은 것만 쓴다: 답이 없거나, 옛 본문의 답이거나, 다른 사람이 쓴 답이면 보통 길로 간다", async () => {
