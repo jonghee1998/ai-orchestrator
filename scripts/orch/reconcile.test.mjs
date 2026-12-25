@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { alertBody, alertSettled, SETTLED_NOTE } from "./repeat-guard.mjs";
-import { cutStart, CUT_START_MARK, CUT_START_MAX, labelRepair, TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, missedGo, planOpen, planNextBusy, stalePlan, cancelledState, staleRetries, STALE_PLAN_MARK, PLAN_RETRY_MAX, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
+import { finalLeft, passedNext, cutStart, CUT_START_MARK, CUT_START_MAX, labelRepair, TIMERS, RULES, CATCH_ACTS, needs, reconcile, reconcileRepo, missedGo, planOpen, planNextBusy, stalePlan, cancelledState, staleRetries, STALE_PLAN_MARK, PLAN_RETRY_MAX, recoverMergedDue, finalSyncOverdue, parkedSince, laneIdle, LANE_HALTED } from "./reconcile.mjs";
 import * as C from "./core.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -129,6 +129,13 @@ const CASES = {
          assert.equal(laneIdle({ status: "implementing" }), false, "순차 run(예전 상태)");
          for (const status of LANE_HALTED) assert.equal(laneIdle({ status, lanes: {} }), false, `${status}는 건드리지 않음`);
        }],
+  L2: [() => { assert.equal(passedNext({ status: "implementing", step: 1, passed: { 1: 5 } }, { steps: [{ id: 1 }, { id: 2 }] }), 2, "그새 스텝이 늘면 그 스텝부터"); assert.equal(finalLeft({ status: "implementing", pr: null, lanes: null, passed: { 1: 5 } }, { steps: [{ id: 1 }] }), true, "모두 통과했는데 최종 PR이 없음"); },
+       () => {
+         assert.equal(passedNext({ status: "implementing", step: 2, passed: { 1: 5 } }, { steps: [{ id: 1 }, { id: 2 }] }), null, "다음 스텝을 만드는 중");
+         assert.equal(finalLeft({ status: "implementing", passed: {} }, { steps: [{ id: 1 }] }), false, "아직 만드는 중");
+         assert.equal(finalLeft({ status: "finalizing", finalPr: 9, passed: { 1: 5 } }, { steps: [{ id: 1 }] }), false, "최종 PR이 있음");
+         assert.equal(finalLeft({ status: "implementing", passed: { 1: 5 } }, null), false, "계획을 못 읽음");
+       }],
   G3: [() => assert.deepEqual(rules(reconcileRepo({ auto: false, active: true, pmPrs: 1 })), ["G3:pmMerge"], "자동 모드와 무관"),
        () => assert.deepEqual(reconcileRepo({ auto: false, active: true, pmPrs: 0 }), [])],
   G4: [() => assert.deepEqual(rules(reconcileRepo({ hasToken: true })), ["G4:tokenCheck", "G5:setupCheck", "G9:doneBoards"], "할 일이 없어도 토큰은 봄"),
@@ -236,7 +243,7 @@ const CASES = {
          const src = fs.readFileSync(path.join(HUB, "scripts/orch/main.mjs"), "utf8");
          assert.match(src, /goLeft: goLeft\.length/, "순찰이 orch:go 계획 수를 넘김");
          assert.match(src, /a\.act === "missedGo"\) await startMissedGo\(goLeft\)/, "G10 연결");
-         assert.match(src, /R\.missedGo\(\{ issue, owner: OWNER, goActor \}\)[\s\S]{0,400}await start\(run, OWNER\)/, "판정 뒤 start()로 시작(소유자 기준 그대로)");
+         assert.match(src, /R\.missedGo\(\{ issue, owner: OWNER, goActor, events \}\)[\s\S]{0,600}await start\(run, OWNER\)/, "판정 뒤 start()로 시작(소유자 기준 그대로)");
        },
        () => {
          assert.ok(!rules(reconcileRepo({ goLeft: 0, auto: true, hasToken: true })).includes("G10:missedGo"), "orch:go 계획이 없으면 안 봄");
@@ -441,7 +448,8 @@ test("2.95.3 엔진 취소가 blocked 라벨을 떼고 자동 계획을 닫음",
   const main = fs.readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
   const fn = main.slice(main.indexOf("async function cancel("), main.indexOf("// ---------------------------------------------------------------- review evaluation"));
   assert.match(fn, /C\.cancelDropLabels\(\)/);
-  assert.equal((fn.match(/await closeCancelledAutoPlan\(run\)/g) ?? []).length, 2, "기다리던 계획 취소·진행 중 run 취소 둘 다");
+  assert.equal((fn.match(/closeCancelledAutoPlan\(\{ n, issue \}\)/g) ?? []).length, 1, "닫는 곳은 finishCancel 하나(2.259.1)");
+  assert.equal((fn.match(/return finishCancel\(run, drop\)/g) ?? []).length, 2, "기다리던 계획 취소·진행 중 run 취소가 모두 그 길로");
   assert.match(fn, /state_reason: "not_planned"/);
 });
 
@@ -641,12 +649,12 @@ test("2.189.0 화면 확인 부탁 뒤 사진 기다림 한도: 딱 그 시각·
 test("2.212.0 [경계·빈 값·경로] labelRepair: 상태와 라벨이 10분째 어긋난 소유자 글만, 막 바뀐 것·읽을 수 없는 시각·남의 글·복사한 글은 그대로", () => {
   const fix = (...a) => labelRepair(marked(...a), "o", NOW);
   assert.deepEqual(fix("blocked", ["orch:run"]).add, ["orch:blocked"], "딱 10분도");
-  for (const st of ["implementing", "fixing", "reviewing", "awaiting_merge", "finalizing", "rechecking"]) { assert.deepEqual(fix(st, []).add, ["orch:run"], st); assert.deepEqual(fix(st, ["orch:run", "orch:blocked"]).remove, ["orch:blocked"], st); }
+  for (const st of ["implementing", "fixing", "reviewing", "awaiting_merge", "finalizing", "rechecking"]) { assert.deepEqual(fix(st, []).add, ["orch:run"], st); assert.deepEqual(fix(st, ["orch:run", "orch:blocked"]).remove, ["orch:blocked"], st); assert.deepEqual(fix(st, ["orch:run", "orch:done"]).remove, ["orch:done"], "다시 시작한 계획에 남은 완료 표시(2.259.1)"); }
   assert.equal(fix("done", ["orch:run", "orch:done"]).act, "finish");
-  assert.equal(fix("implementing", ["orch:run"]), null); assert.deepEqual(fix("cancelled", ["orch:run"]).remove, ["orch:run"]); assert.deepEqual(fix("cancelled", ["[x]", "orch:cancel", "orch:run", "orch:blocked"]).remove, ["orch:run", "orch:blocked", "orch:cancel"], "떼다 끊긴 취소"); for (const l of ["orch:go", "orch:wait"]) assert.equal(fix("cancelled", [l, "orch:run", "orch:cancel"]), null, "다시 시작하려는 계획일 수 있음"); assert.equal(fix("cancelled", []), null); assert.equal(fix("reviewing", [], { saved: ago(TIMERS.labelRepairMaxMin + 1) }), null, "하루 넘게 라벨 없이 둔 run"); assert.equal(fix("reviewing", [], { saved: "어제" }), null); assert.equal(fix("done", ["orch:done"]), null, "다시 연 계획");
+  assert.equal(fix("implementing", ["orch:run"]), null); assert.equal(fix("cancelled", ["orch:run"]).act, "cancel"); assert.equal(fix("cancelled", ["[x]", "orch:cancel", "orch:run", "orch:blocked"]).act, "cancel", "떼다 끊긴 취소"); for (const l of ["orch:go", "orch:wait", "orch:starting"]) assert.equal(fix("cancelled", [l, "orch:run", "orch:cancel"]), null, "다시 시작하려는 계획일 수 있음"); assert.equal(fix("cancelled", ["orch:cancel"])?.act, "cancel", "시작 전 계획을 취소하다 끊김"); assert.equal(fix("cancelled", []), null); assert.equal(fix("reviewing", [], { saved: ago(TIMERS.labelRepairMaxMin + 1) }), null, "하루 넘게 라벨 없이 둔 run"); assert.equal(fix("reviewing", [], { saved: "어제" }), null); assert.equal(fix("done", ["orch:done"]), null, "다시 연 계획");
   for (const l of ["orch:go", "orch:wait", "orch:cancel"]) assert.equal(fix("blocked", [l]), null, l);
   const old = { saved: ago(TIMERS.labelRepairMaxMin + 1) }; assert.equal(fix("blocked", [], old), null, "하루 넘게 표시가 하나도 없으면 사람이 뗀 것"); assert.deepEqual(fix("blocked", ["orch:run"], old).add, ["orch:blocked"], "orch:run이 남았으면 끊긴 것");
-  const closed = { state: "closed" }; assert.equal(fix("done", ["orch:run", "orch:done"], closed).act, "finish", "닫은 뒤 못 뗀 것"); assert.deepEqual(fix("cancelled", ["orch:run"], closed).remove, ["orch:run"]); assert.deepEqual(fix("cancelled", ["orch:run", "orch:blocked", "orch:wait"], closed).remove, ["orch:wait", "orch:run", "orch:blocked"]); assert.equal(fix("cancelled", [], closed), null);
+  const closed = { state: "closed" }; assert.equal(fix("done", ["orch:run", "orch:done"], closed).act, "finish", "닫은 뒤 못 뗀 것"); assert.equal(fix("cancelled", ["orch:run"], closed).act, "cancel"); assert.equal(fix("cancelled", ["orch:run", "orch:blocked", "orch:wait"], closed).act, "cancel"); assert.equal(fix("cancelled", ["orch:cancel"], closed).act, "cancel"); assert.equal(fix("done", ["orch:cancel"], closed), null); assert.equal(fix("cancelled", [], closed), null);
   for (const [st, names] of [["done", ["orch:done"]], ["implementing", []], ["blocked", ["orch:run"]], ["implementing", ["orch:run", "orch:blocked"]]]) assert.equal(fix(st, names, closed), null, `닫힌 ${st}`);
   for (const updated_at of [ago(TIMERS.labelRepairMin - 1), "", null, "어제", "2999-01-01T00:00:00Z"]) assert.equal(fix("blocked", ["orch:run"], { updated_at }), null, String(updated_at));
   assert.equal(fix("blocked", [], { user: { login: "x" } }), null, "남의 글"); assert.equal(fix("blocked", [], { state: "closed" }), null); assert.equal(fix("blocked", [], { pull_request: {} }), null);

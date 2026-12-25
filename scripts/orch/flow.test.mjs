@@ -129,7 +129,7 @@ function fakeGitHub() {
       const it = db.issues[m[1]];
       if (!it) return json(404, {});
       if (method === "PATCH" && db.failIssuePatch > 0) { db.failIssuePatch--; return json(500, { message: "Server Error" }); }
-      if (method === "PATCH") { Object.assign(it, body); db.afterIssuePatch?.(it); }   // 2.184.0 저장 경합 시험 고리
+      if (method === "PATCH") { Object.assign(it, body, body.labels ? { labels: body.labels.map((name) => ({ name })) } : {}); db.afterIssuePatch?.(it); }   // 2.184.0 저장 경합 시험 고리
       const stale = db.staleReads?.[m[1]];   // 2.23.1: GitHub이 방금 쓴 본문 대신 예전 본문을 돌려주는 경우
       if (method === "GET" && stale?.left > 0) { stale.left--; return json(200, { ...it, body: stale.body }); }
       return json(200, it);
@@ -2966,6 +2966,14 @@ test("2.238.0 [겹침·실패] 시작을 준비하는 사이 취소되면 상태
   closeAll();
 }));
 
+/** 모든 스텝이 통과했는데 최종 PR이 없는 계획(2.259.1). */
+const passedPlan = (st, ls, steps = 1) => {
+  const i = db.newIssue(plan(steps), OWNER, { title: "[plan] 통과", labels: ls.map((name) => ({ name })) }), n = i.number, at = "2026-01-01T00:00:00Z";
+  db.refs[C.runBranch(n)] = sha("b");
+  i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: n, status: "implementing", step: steps, attempt: 1, retries: 0, pr: null, finalPr: null, lanes: null, passed: Object.fromEntries(Array.from({ length: steps }, (_, k) => [k + 1, k + 1])), stepInfo: {}, requestedAt: at, updatedAt: at, ...st });
+  return i;
+};
+const finalPrs = (n) => Object.values(db.issues).filter((x) => x.pull_request && x.state === "open" && x.head?.ref === C.runBranch(n)).map((x) => x.number);
 test("2.238.0 [겹침·순서] 시작 준비의 어느 순간에 취소돼도(바로 시작·앞 계획 기다림·차례 기다림·반복 알림·멈춘 계획 재개·규칙 어긴 시안) 취소가 남고 대기·진행 라벨이 안 붙음", () => withAuto(async () => {
   const cancelNow = (i) => { i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { ...(state(i.number) ?? { v: 1, issue: i.number }), status: "cancelled", reason: "orch:cancel 라벨", updatedAt: new Date(Date.now() + 1).toISOString() }); i.labels = []; };
   const kinds = {
@@ -2978,6 +2986,9 @@ test("2.238.0 [겹침·순서] 시작 준비의 어느 순간에 취소돼도(�
     // 취소했던 '여러 단계 동시' 계획을 다시 시작(lanes가 남아 있어 run 잠금을 거쳐 저장한다)
     againLane: async () => { const i = db.newIssue(lanePlan(), OWNER, { title: "[plan] 레인" }); await goOn(i); i.labels.push({ name: "orch:cancel" }); await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: OWNER.login }, issue: i }); assert.equal(state(i.number).status, "cancelled"); assert.ok(state(i.number).lanes); return i; },
     resumeLanePlan: () => kinds.resumeLane({ blockKind: "plan", planFrom: "implementing" }),
+    // 2.259.1: 모두 통과하고 최종 PR을 못 열어 멈춘 계획(보통 멈춤 · 계획 형식 멈춤)
+    resumeFinal: (o = {}) => passedPlan({ status: "blocked", reason: "r", blockKind: "work", blockedAt: "2026-01-01T00:00:00Z", ...o }, ["orch:blocked"]),
+    resumeFinalPlan: () => kinds.resumeFinal({ blockKind: "plan", planFrom: "implementing" }),
     resumeTurn: async () => { const i = await kinds.resume(); await goOn(outagePlan()); return i; },
     mockup: () => db.newIssue(plan(2, { kind: "mockup" }), OWNER, { title: "[plan] 시안" }),
     // 2.246.0: 로드맵을 진행하는 프로젝트(on)의 자동 계획은 알림을 기다리고, 아니면(hold) 사람이 고른 것이라 시킨 일로 바뀐다
@@ -2996,14 +3007,16 @@ test("2.238.0 [겹침·순서] 시작 준비의 어느 순간에 취소돼도(�
     } };
     await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: OWNER.login }, issue: i }); db.outage = null;
     if (!hit) { ended[k] = at; break; }
-    assert.equal(state(n).status, "cancelled", `${k} ${at} ${hit}`); assert.deepEqual(labels(n).filter((l) => l !== "orch:go"), [], `${k} ${at} ${hit}`); assert.equal(db.dispatches.length, works, `${k} ${at} ${hit}: 구현을 맡기지 않음`);
+    assert.equal(state(n).status, "cancelled", `${k} ${at} ${hit}`); assert.deepEqual(labels(n).filter((l) => l !== "orch:go"), [], `${k} ${at} ${hit}`); assert.deepEqual(finalPrs(n), [], `${k} ${at} ${hit}: 최종 PR을 열어 두지 않음`); assert.equal(db.dispatches.length, works, `${k} ${at} ${hit}: 구현을 맡기지 않음`);
   }
   for (const [k, at] of Object.entries(ended)) assert.ok(at > 3, `${k}: 준비 단계를 다 지나 봄(${at})`); closeAll(); db.roadmap = null;
 }));
 
 test("2.238.0 [순서·겹침] 취소 실행의 어느 요청 앞에서 순찰이 끝까지 돌아도, 순찰의 어느 요청 앞에서 취소가 끝까지 돌아도 취소가 남고 다시 시작하지 않음(차례·앞 계획 기다림, 멈춘 계획의 재개 차례, 자동 계획, 여러 단계 동시, 끝난 계획의 끊긴 시작)", () => withAuto(async () => {
   const set = (i, st, ls) => { i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { ...(state(i.number) ?? { v: 1, issue: i.number }), ...st }); i.labels = ls.map((name) => ({ name })); return i; }, stop = { status: "blocked", step: 1, attempt: 1, reason: "r", blockKind: "work", blockedAt: "2026-01-01T00:00:00Z" };
-  const wait = [{ name: "orch:wait" }], kinds = {
+  const old = () => new Date(Date.now() - 31 * 60000).toISOString(), wait = [{ name: "orch:wait" }], kinds = {
+    final: () => passedPlan(stop, ["orch:blocked", "orch:wait"]),   // 2.259.1: 모두 통과하고 최종 PR을 못 열어 멈춘 계획의 재개 차례
+    finalGo: () => { const i = passedPlan(stop, ["orch:blocked", "orch:go"]); cutPlan(i.number, ["orch:go"]); i.updated_at = old(); return i; },   // 처리 못 한 orch:go(G10)
     turn: () => outagePlan(1, { labels: wait }), resume: () => set(outagePlan(), stop, ["orch:blocked", "orch:wait"]), auto: () => { const i = outagePlan(1, { labels: wait }); i.body += "\n<!-- orch:auto-plan -->"; return i; },
     after: () => { const a = outagePlan(); set(a, { status: "done", step: 1 }, []); a.state = "closed"; return db.newIssue(plan(1, { after: [a.number] }), OWNER, { title: "[plan] 뒤", labels: wait }); },
     lanes: () => db.newIssue(lanePlan(), OWNER, { title: "[plan] 레인", labels: wait }),
@@ -3022,7 +3035,7 @@ test("2.238.0 [순서·겹침] 취소 실행의 어느 요청 앞에서 순찰�
       return false;
     } };
     await (outer === "cancel" ? cancelEvent(i) : patrol()); db.outage = null; if (!hit) break;
-    const why = `${k} ${outer} ${at} ${hit}`; assert.equal(state(n).status, "cancelled", why); assert.deepEqual(labels(n), [], why); await patrol(); assert.equal(state(n).status, "cancelled", `${why}: 다음 순찰 뒤에도`); if (off) assert.equal(db.dispatches.length, works, `${why}: 취소로 적힌 뒤에는 맡기지 않음`);
+    const why = `${k} ${outer} ${at} ${hit}`; assert.equal(state(n).status, "cancelled", why); assert.deepEqual(labels(n), [], why); assert.deepEqual(finalPrs(n), [], `${why}: 최종 PR을 열어 두지 않음`); await patrol(); assert.equal(state(n).status, "cancelled", `${why}: 다음 순찰 뒤에도`); if (off) assert.equal(db.dispatches.length, works, `${why}: 취소로 적힌 뒤에는 맡기지 않음`);
   } assert.ok(at > 5, `${k} ${outer}: 요청을 다 지나 봄(${at})`); }
   closeAll();
 }));
@@ -8166,8 +8179,9 @@ test("2.187.0 [버그] 재개: 마지막 스텝 경합 뒤 이미 열린 최종 
     await publish(n, "implement", 1);
     const pr = state(n).pr;
     ciPass(H("dd"));
-    raceOnMerge(pr, n, (st) => ({ ...st, status: "blocked", reason: "다른 줄이 멈춤" }));
-    await codexSays(pr, H("dd"), "completed", false).catch((e) => assert.equal(e.name, "HaltedRace", e.message));
+    // 2.259.1: 마지막 통과를 먼저 저장하므로, 최종 PR을 만드는 요청과 그 번호를 저장하는 사이에 다른 줄이 멈춘 경우로 본다
+    db.outage = { left: Infinity, hit: (m, p) => { if (m === "POST" && p === "/pulls") { db.outage = null; db.issues[n].body = C.composeBody(db.issues[n].body, C.parsePlan(db.issues[n].body).plan, { ...state(n), status: "blocked", blockKind: "work", reason: "다른 줄이 멈춤", updatedAt: new Date(Date.now() + 5).toISOString() }); } return false; } };
+    await codexSays(pr, H("dd"), "completed", false).catch((e) => assert.equal(e.name, "HaltedRace", e.message)); assert.equal(state(n).status, "blocked");
     const finals = () => Object.values(db.issues).filter((i) => i.pull_request && i.state === "open" && i.head?.ref === C.runBranch(n));
     assert.equal(finals().length, 1, "경합 전 처리에서 최종 PR이 이미 열림");
     const first = finals()[0].number;
@@ -8175,7 +8189,7 @@ test("2.187.0 [버그] 재개: 마지막 스텝 경합 뒤 이미 열린 최종 
     await fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] });
     assert.deepEqual(finals().map((p) => p.number), [first], "최종 PR을 새로 만들지 않음");
     assert.equal(state(n).finalPr, first);
-    assert.match(db.issues[first].body, /확인 못 함 \(판정 없이 합쳐짐/, "본문은 새로 씀(재개 기록 반영)");
+    assert.ok(state(n).passed[1] && !/판정 없이 합쳐짐/.test(db.issues[first].body), "통과가 이미 저장돼 다시 검수할 것이 없음");
   });
 });
 
@@ -9505,6 +9519,177 @@ test("2.221.0 다음 계획 미리 쓰기: 마지막 스텝 PR이 열리면 부�
     assert.equal(state(n).status, "done");
     assert.equal(state(b.number).status, "implementing", "앞 계획이 끝나자마자 시작");
   });
+});
+
+test("2.259.1 [실패·되풀이] 모두 통과했는데 최종 PR 열기가 계속 실패하면 말없이 되풀이하지 않고, 75분을 넘기면 이유를 적고 멈춘다", async () => {
+  for (const [min, want] of [[TIMERS.recoverMergedMin + 1, "implementing"], [TIMERS.workIdleMin - 1, "implementing"], [TIMERS.workIdleMin + 1, "blocked"], [TIMERS.workIdleMin * 100, "blocked"]]) {
+    closeAll(); const at = new Date(Date.now() - min * 60_000).toISOString(), i = db.newIssue(plan(1), OWNER, { title: "[plan] 최종", labels: [{ name: "orch:run" }] }), n = i.number;
+    Object.assign(db.refs, { [C.runBranch(n)]: sha("b") }); i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: n, status: "implementing", step: 1, attempt: 1, retries: 0, pr: null, finalPr: null, lanes: null, passed: { 1: 1 }, stepInfo: {}, requestedAt: at, updatedAt: at });
+    db.outage = { left: Infinity, method: "POST", path: /^\/pulls$/, status: 422 }; await fire("schedule", {}); db.outage = null;
+    assert.equal(state(n).status, want, `${min}분`); if (want === "blocked") { assert.match(state(n).reason, /최종 PR을 열지 못했습니다/); assert.ok(labels(n).includes("orch:blocked"));
+      const works = db.dispatches.length, prs = () => Object.values(db.issues).filter((x) => x.pull_request && x.head?.ref === C.stepBranch(n, 1)).length, had = prs();
+      await goOn(i); assert.equal(state(n).status, "finalizing", "재개하면 최종 PR부터"); assert.equal(db.dispatches.length, works, "합친 스텝을 다시 만들지 않음"); assert.equal(prs(), had); assert.deepEqual(labels(n), ["orch:run"]); }
+  }
+  closeAll();
+});
+
+test("2.259.1 [실패] 동시 실행 계획의 마지막 스텝을 합치고 최종 PR을 열기 전에 끊기면, 합친 갈래로 스텝 PR을 또 열지 않고 최종 PR을 연다", async () => {
+  closeAll();
+  const p = C.parsePlan(plan(2)).plan, st = { status: "implementing", pr: null, lanes: null, passed: { 1: 5, 2: 6 } };
+  assert.ok(R.finalLeft(st, p));
+  for (const x of [{ status: "fixing" }, { pr: 7 }, { finalPr: 8 }, { lanes: {} }, { passed: { 1: 5 } }]) assert.ok(!R.finalLeft({ ...st, ...x }, p), JSON.stringify(x));
+  // 실제 흐름으로 마지막 스텝까지 통과시키고 최종 PR을 열기 시작하는 순간 끊는다(차례로 도는 계획·동시 실행 계획). 맡긴 시각은 만들기·검수 시간만큼 더 오래됐다
+  const back = (min) => new Date(Date.now() - min * 60_000).toISOString(), broken = (b) => b.replace('"steps"', '"steps" 깨짐');
+  for (const [body, on, last] of [[plan(1), {}, 1], [plan(2), {}, 2], [lanePlan(), { ORCH_PARALLEL: "2" }, 3]]) for (const asked of [5, 30, 80]) for (const branch of [true, false]) await withSwitches(on, async () => {
+    closeAll(); const i = db.newIssue(body, OWNER, { title: "[plan] 끊김" }), n = i.number, why = `${last}단계 계획, 맡긴 지 ${asked}분, 갈래 ${branch}`; let w = db.dispatches.length; await goOn(i);
+    const stepPrs = () => Object.values(db.issues).filter((x) => x.pull_request && x.head?.ref?.startsWith(C.stepBranch(n, 1).slice(0, -1))).length, set = (patch) => { i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { ...state(n), ...patch }); };
+    while (w < db.dispatches.length) {
+      const step = Number(db.dispatches[w++].step), sh = sha("abcdef"[step]); db.refs[C.stepBranch(n, step)] = sh; await publish(n, "implement", step); ciPass(sh);
+      const pr = Object.values(db.issues).find((x) => x.pull_request && x.head?.ref === C.stepBranch(n, step)).number;
+      if (step === last) db.outage = { left: Infinity, hit: (m, u) => u.startsWith("/compare/main...") };
+      await codexSays(pr, sh, "completed", false).catch(() => {});
+    }
+    db.outage = null; assert.ok(R.finalLeft(state(n), C.parsePlan(i.body).plan), `${why}: ${JSON.stringify(state(n))}`);
+    const works = db.dispatches.length, had = stepPrs(); assert.equal(had, last); if (!branch) delete db.refs[C.stepBranch(n, last)];
+    const same = (at) => { assert.equal(db.dispatches.length, works, `${why}, ${at}: 합친 스텝을 다시 맡기지 않음`); assert.equal(stepPrs(), had, `${why}, ${at}: 스텝 PR을 또 열지 않음`); };
+    set({ requestedAt: back(asked), updatedAt: back(3) }); await fire("schedule", {}); assert.equal(state(n).status, "implementing", why); same("끊긴 지 3분");
+    if (asked === 30) {   // 그 사이 계획 글이 깨져 멈췄다가 고쳐 재개
+      i.body = broken(i.body); await fire("schedule", {}); assert.equal(state(n).blockKind, "plan", why); i.body = i.body.replace('"steps" 깨짐', '"steps"'); await goOn(i);
+    } else { set({ requestedAt: back(asked), updatedAt: back(TIMERS.recoverMergedMin + 1) }); await fire("schedule", {}); }
+    assert.equal(state(n).status, "finalizing", why); same("이어 간 뒤");
+  });
+  closeAll();
+});
+
+test("2.259.1 [순서] 최종 PR을 못 연 사이 사람이 계획에 스텝을 더하면, 합친 스텝을 다시 만들지 않고 더한 스텝부터 만든다(순찰·멈췄다 재개·계획 글이 깨져 멈췄다 재개)", async () => {
+  const stop = { status: "blocked", reason: "r", blockKind: "work", blockedAt: "2026-01-01T00:00:00Z" }, fresh = new Date(Date.now() - 3 * 60_000).toISOString();
+  for (const [how, st, ls] of [["순찰", {}, ["orch:run"]], ["재개", stop, ["orch:blocked"]], ["계획 멈춤 재개", { ...stop, blockKind: "plan", planFrom: "implementing" }, ["orch:blocked"]]]) for (const steps of [1, 2]) for (const branch of [true, false]) {
+    closeAll(); const why = `${how}, ${steps}단계, 갈래 ${branch}`, i = passedPlan({ ...st, updatedAt: fresh }, ls, steps), n = i.number, works = db.dispatches.length;
+    if (branch) db.refs[C.stepBranch(n, steps)] = sha("c");
+    const grow = (patch = {}) => { const st = { ...state(n), ...patch }, b = plan(steps + 2); i.body = C.composeBody(b, C.parsePlan(b).plan, st); }; grow();
+    if (how === "순찰") { await fire("schedule", {}); assert.equal(db.dispatches.length, works, `${why}: 최종 PR을 여는 중일 수 있는 10분은 기다림`); grow({ updatedAt: "2026-01-01T00:00:00Z" }); await fire("schedule", {}); } else await goOn(i);
+    assert.deepEqual([state(n).status, state(n).step, state(n).pr], ["implementing", steps + 1, null], why); assert.equal(Object.keys(state(n).passed).length, steps, why);
+    assert.deepEqual(db.dispatches.slice(works).map((d) => Number(d.step)), [steps + 1], why); assert.deepEqual(finalPrs(n), [], why); assert.deepEqual(labels(n), ["orch:run"], why);
+    assert.ok(!Object.values(db.issues).some((x) => x.pull_request && x.head?.ref === C.stepBranch(n, steps)), `${why}: 합친 스텝의 PR을 또 열지 않음`);
+  }
+  closeAll();
+});
+
+test("2.259.1 [실패·순서] 검수를 모아 받는 계획도: 마지막 통과 뒤 최종 PR 전에 끊기면 이어서 재검수로 가고, 단계가 늘었으면 그 단계부터 만들어 모은 것과 함께 검수한다", async () => {
+  for (const grow of [false, true]) for (const left of [false, true]) await onGather(async ({ n, write, say }) => {
+    await write(1); await write(2); assert.deepEqual(state(n).group, [1, 2]); const before = state(n).stepInfo[1];
+    db.outage = { left: Infinity, hit: (m, u) => u.startsWith("/compare/main...") }; await say(2).catch(() => {}); db.outage = null;
+    let st = state(n); const works = db.dispatches.length, had = prsOf(n).length; assert.deepEqual([st.status, st.pr, st.group, st.gather], ["implementing", null, null, null]); assert.deepEqual(Object.keys(st.passed), ["1", "2"]);
+    assert.equal(st.stepInfo[1].provisional, undefined); if (left) st = { ...st, stepInfo: { ...st.stepInfo, 1: before } };   // left: 앱 판정만 있어 모은 스텝이 임시 통과로 남은 때
+    const i = db.issues[n], b = grow ? plan(3) : i.body; i.body = C.composeBody(b, C.parsePlan(b).plan, { ...st, updatedAt: new Date(Date.now() - (TIMERS.recoverMergedMin + 1) * 60_000).toISOString() });
+    await fire("schedule", {}); st = state(n);
+    if (!grow) { assert.equal(st.status, left ? "rechecking" : "finalizing", "임시 통과가 남았으면 최종 PR에서 다시 검수"); assert.equal(db.dispatches.length, works); assert.equal(prsOf(n).filter((x) => x.head.ref !== C.runBranch(n)).length, had); return; }
+    assert.deepEqual([st.status, st.step], ["implementing", 3]); assert.deepEqual(db.dispatches.slice(works).map((d) => Number(d.step)), [3]);
+    await write(3); assert.deepEqual([state(n).status, state(n).group], ["reviewing", left ? [1, 3] : null], "아직 임시 통과인 스텝까지 함께 검수");
+  }, { vars: { ORCH_ONE_PR: "off" } });
+});
+
+test("2.259.1 [순서] 검수를 모아 받던 계획을 닫아 취소했다 다시 시작하면, 모은 기록 없이 처음부터 만든다", () => onGather(async ({ n, write }) => {
+  for (const upto of [1, 2]) {
+    for (let k = 1; k <= upto; k++) await write(k);
+    assert.ok(state(n).stepInfo[1].provisional); await closeIssue(n); assert.equal(state(n).status, "cancelled"); assert.deepEqual(prsOf(n).filter((x) => x.state === "open"), []); assert.deepEqual(labels(n), []);
+    db.issues[n].state = "open"; const works = db.dispatches.length; await go(db.issues[n]);
+    const st = state(n); assert.deepEqual([st.status, st.step], ["implementing", 1]); assert.deepEqual([st.passed ?? {}, st.stepInfo ?? {}], [{}, {}]); assert.deepEqual(db.dispatches.slice(works).map((d) => Number(d.step)), [1]); assert.deepEqual(labels(n), ["orch:run"]);
+  }
+  await write(1); assert.deepEqual([state(n).step, state(n).group, state(n).gather], [2, null, null]);
+}));
+
+test("2.259.1 [실패] 기다리던 계획을 시작하다 orch:wait를 떼는 순간 끊겨도 orch:go가 남아 순찰이 이어서 시작한다", async () => {
+  closeAll(); const i = outagePlan(1, { labels: [{ name: "orch:wait" }, { name: "orch:go" }] }), n = i.number;
+  db.outage = { method: "DELETE", path: new RegExp(`/issues/${n}/labels/`), left: 99 }; await goOn(i).catch(() => {}); db.outage = null;
+  assert.ok(labels(n).includes("orch:go"), String(labels(n))); assert.equal(state(n), null);
+  i.updated_at = new Date(Date.now() - 15 * 60_000).toISOString(); (db.events ??= {})[n] = ["orch:go", "orch:starting"].map((name) => ({ event: "labeled", label: { name }, actor: { login: "o" }, created_at: i.updated_at }));
+  await fire("schedule", {}); await fire("schedule", {}); assert.equal(state(n)?.status, "implementing"); assert.deepEqual(labels(n), ["orch:run"]);
+  closeAll();
+});
+
+test("2.259.1 [실패·순서] 자동 계획(도는 중·기다림·시작 전)을 취소하다 라벨을 떼기 전에 끊겨도 계획은 닫혀 있고, 취소를 저장한 직후 끊겨도 순찰이 남은 일을 다 한다. 끊기지 않으면 PR·AI·초안·계획·라벨이 모두 정리된다", async () => {
+  for (const from of ["도는 중", "기다림", "시작 전", "기다림(닫기)", "첫 단계 전 멈춤(닫기)", "기다림, 나란히(닫기)", "첫 단계 전 멈춤, 나란히(닫기)"]) for (const cut of ["", "라벨", "모두"]) {
+    const shut = from.endsWith("(닫기)"), stuck = from.startsWith("첫"), lanes = from.includes("나란히"); closeAll(); const i = lanes ? db.newIssue(lanePlan(), OWNER, { title: "[plan] 나란히" }) : outagePlan(), n = i.number;
+    if (lanes) { await goOn(i); i.labels.push({ name: "orch:cancel" }); await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: i }); assert.equal(state(n).status, "cancelled"); assert.ok(state(n).lanes, "취소해도 레인 기록이 남는다"); rewind(n, 20); }
+    i.labels = from.startsWith("기다림") ? [{ name: "orch:wait" }] : stuck ? [{ name: "orch:blocked" }] : []; const why = `${from} ${cut}`; if (from === "도는 중") await goOn(i); if (stuck) i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, ...state(n), issue: n, status: "blocked", step: null, blockKind: "start", reason: "x", updatedAt: new Date(Date.now() - 20 * 60_000).toISOString() }); i.body += `\n${AUTO_PLAN}`; db.refs[`orch/draft-${n}`] = sha("d"); if (shut) i.state = "closed"; else i.labels.push({ name: "orch:cancel" });
+    db.cancelledRuns = []; db.workRuns = [{ id: 9700, status: "in_progress", display_title: `claude-work #${n} implement step 1`, created_at: new Date().toISOString() }];
+    const pr = db.newIssue("스텝", OWNER, { pull_request: {}, head: { ref: C.stepBranch(n, 1), sha: sha("a") }, base: { ref: C.runBranch(n) } }), left = () => labels(n).length, was = state(n)?.status === "cancelled" ? state(n).updatedAt : null; let cuts = 0;
+    const tidy = () => { assert.equal(state(n).status, "cancelled", why); assert.equal(i.state, "closed", why); assert.equal(pr.state, "closed", why); assert.deepEqual([...new Set(db.cancelledRuns)], [9700], why); assert.equal(db.refs[`orch/draft-${n}`], undefined, why); };
+    if (cut) db.outage = { left: Infinity, hit: (m, p) => state(n)?.status === "cancelled" && state(n).updatedAt !== was && (cut === "모두" || (m === "DELETE" && p.includes(`/issues/${n}/labels/`))) && !!++cuts };   // 취소를 저장한 뒤의 모든 요청 또는 라벨 떼기부터 실패
+    await fire("issues", { action: shut ? "closed" : "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: i }).catch(() => {}); db.outage = null; assert.equal(cuts > 0, !!cut, `${why}: 정말 끊겼는지`);
+    if (cut !== "모두") tidy(); else assert.equal(i.state, shut ? "closed" : "open", why);
+    assert.equal(left() > 0, !!cut, `${why}: ${labels(n)}`); i.updated_at = new Date(Date.now() - 15 * 60_000).toISOString(); await fire("schedule", {}); tidy(); assert.equal(left(), 0, `${why}: ${labels(n)}`);
+  }
+  // 덜 뗀 orch:cancel은 다시 시작할 때 뗀다 — 남으면 나중에 붙여도 이벤트가 안 와 취소할 수 없다
+  const i = outagePlan(1, { labels: [{ name: "orch:cancel" }] }); i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { v: 1, issue: i.number, status: "cancelled", updatedAt: new Date().toISOString() });
+  await goOn(i); assert.equal(state(i.number).status, "implementing"); assert.deepEqual(labels(i.number), ["orch:run"]);
+  db.workRuns = []; closeAll();
+});
+
+test("2.259.1 [순서·실패] 기다리던 계획을 실수로 닫았다 바로 다시 열고 orch:go를 붙이면, 닫힘을 처리하는 어느 순간이든 시작된다. 닫힘 처리가 어느 요청에서 끊겨도 다시 시작하면 orch:run만 남는다", async () => {
+  const closed = (i) => fire("issues", { action: "closed", sender: { login: "o" }, issue: i }).catch(() => {}), begun = (i, why) => { assert.equal(state(i.number)?.status, "implementing", why); assert.deepEqual(labels(i.number), ["orch:run"], why); assert.equal(i.state, "open", why); };
+  const waiting = (auto) => { closeAll(); const i = outagePlan(1, { labels: [{ name: "orch:wait" }] }); if (auto) i.body += `\n${AUTO_PLAN}`; i.state = "closed"; i.closed_at = new Date().toISOString(); return i; };
+  for (const auto of [false, true]) {
+    for (let at = 1, hit = true; hit; at++) {   // 닫힘 실행의 at번째 요청 앞에서 다시 열고 orch:go. 그 라벨의 실행은 닫힘 실행이 끝난 뒤 돈다(같은 줄)
+      const i = waiting(auto), n = i.number; let seen = 0; hit = false;
+      db.outage = { left: Infinity, hit: () => {
+        assert.ok(!labels(n).includes("orch:cancel"), "엔진을 또 깨우는 라벨을 붙이지 않음 — 그 실행이 orch:go의 실행을 밀어낸다");
+        if (!hit && ++seen === at) { hit = true; i.state = "open"; i.labels = i.labels.filter((l) => l.name !== "orch:go").concat({ name: "orch:go" }); } return false; } };
+      await closed(i); db.outage = null; if (!hit) i.state = "open";   // 끝난 뒤에 다시 연 것
+      if (auto && i.state === "closed") i.state = "open";   // 자동 계획은 취소하면 엔진이 닫는다(전과 같음) — 다시 열고 붙인 것부터
+      await goOn(i); begun(i, `${auto} ${at}`);
+    }
+    for (let at = 1, dead = true; dead; at++) for (const first of ["", "순찰", "다시 열고 순찰"]) {
+      const i = waiting(auto), n = i.number, why = `${auto} ${at}번째에서 끊김 ${first}`; let calls = at; db.outage = { left: Infinity, hit: () => --calls < 0 }; await closed(i); db.outage = null; dead = calls < 0;
+      if (state(n)?.status !== "cancelled") assert.ok(!labels(n).includes("orch:run"), `${why}: 취소를 저장하기 전에는 표시가 없다(시작도 안 한 계획이 도는 중으로 보여 다른 계획을 막는다)`);
+      if (first === "다시 열고 순찰") { i.state = "open"; i.labels = i.labels.filter((l) => l.name !== "orch:wait"); }
+      if (first) { i.updated_at = new Date(Date.now() - 15 * 60_000).toISOString(); await fire("schedule", {}); assert.ok(labels(n).every((l) => l === "orch:wait"), `${why}: ${labels(n)}`); assert.equal(C.blocksOtherRuns(i), false, `${why}: 다른 계획을 막지 않음`); }
+      i.state = "open"; await goOn(i); begun(i, why);
+    }
+  }
+  closeAll();
+});
+
+test("2.259.1 [겹침·실패] 순찰이 덜 끝난 취소를 마저 하는 어느 순간에 소유자가 다시 시작해도 새 계획이 살아 있고 새 AI를 멈추지 않는다. 다시 시작하다 끊긴 계획은 순찰이 이어 시작한다", async () => {
+  const back = (min) => new Date(Date.now() - min * 60_000).toISOString(), set = (i, patch) => { i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { ...state(i.number), ...patch }); };
+  for (let at = 1, hit = true; hit; at++) {
+    closeAll(); const i = outagePlan(), n = i.number; let seen = 0; hit = false; await goOn(i); i.body += `\n${AUTO_PLAN}`; set(i, { status: "cancelled", updatedAt: back(20) }); i.updated_at = back(15); db.cancelledRuns = []; db.workRuns = [];
+    db.outage = { left: Infinity, hit: async (m, p) => {
+      if (hit || ++seen < at) return false;
+      hit = `${m} ${p}`; i.labels.push({ name: "orch:go" }); i.state = "open"; await goOn(i); db.workRuns = [{ id: 77, status: "in_progress", display_title: `claude-work #${n} implement step 1`, created_at: new Date().toISOString() }]; return false;
+    } };
+    await fire("schedule", {}); db.outage = null; if (!hit) { assert.ok(at > 8, String(at)); break; }
+    const why = `${at} ${hit}`; assert.equal(state(n).status, "implementing", why); assert.deepEqual(db.cancelledRuns, [], why); if (!/^PATCH \/issues\/\d+$/.test(hit)) assert.equal(i.state, "open", why);
+    i.updated_at = back(15); await fire("schedule", {}); if (i.state === "open") assert.deepEqual(labels(n), ["orch:run"], why);
+  }
+  // 라벨로 취소하다 저장 직후 끊긴 계획(orch:cancel이 남음)을 소유자가 다시 시작하다 어느 요청에서 끊겨도 순찰이 이어 시작한다. 취소를 저장한 뒤 새로 붙인 orch:cancel은 취소다
+  const mark = (i, name, min) => { if (!labels(i.number).includes(name)) i.labels.push({ name }); (db.events[i.number] ??= []).push({ event: "labeled", label: { name }, actor: { login: "o" }, created_at: back(min) }); };
+  for (const from of ["도는 중", "기다림", "멈춤"]) for (let at = 1, hit = true; hit; at++) {
+    closeAll(); db.workRuns = []; db.events ??= {}; const i = outagePlan(1, { labels: from === "기다림" ? [{ name: "orch:wait" }] : [] }), n = i.number; db.events[n] = []; if (from !== "기다림") await goOn(i);
+    if (from === "멈춤") { set(i, { status: "blocked", blockKind: "work", blockedAt: back(50) }); i.labels.push({ name: "orch:blocked" }); }
+    mark(i, "orch:cancel", 41); db.outage = { left: Infinity, hit: () => state(n)?.status === "cancelled" }; await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: i }).catch(() => {}); db.outage = null;
+    assert.equal(state(n).status, "cancelled"); assert.ok(labels(n).includes("orch:cancel")); set(i, { updatedAt: back(40) }); mark(i, "orch:go", 20); let seen = 0; hit = null;
+    db.outage = { left: Infinity, hit: (m, p) => (hit || ++seen >= at ? ((hit ??= `${m} ${p}`), true) : false) }; await goOn(i).catch(() => {}); db.outage = null; const why = `${from} ${at} ${hit}`; if (!hit) assert.ok(at > 12, why);
+    for (let k = 0; k < 4 && hit; k++) { if (labels(n).includes("orch:starting") && !db.events[n].some((e) => e.label.name === "orch:starting")) mark(i, "orch:starting", 19); const had = labels(n).includes("orch:go"); i.updated_at = back(15); await fire("schedule", {}); if (!had && labels(n).includes("orch:go")) await goOn(i); }   // 순찰이 다시 붙인 것만 이벤트가 온다
+    assert.equal(state(n).status, "implementing", why); i.updated_at = back(15); await fire("schedule", {}); assert.deepEqual(labels(n), ["orch:run"], why);
+  }
+  for (const left of [["orch:cancel", "orch:starting"], ["orch:cancel", "orch:go"], ["orch:cancel", "orch:run", "orch:go"], ["orch:cancel", "orch:go", "orch:starting"]]) {
+    closeAll(); const i = outagePlan(), n = i.number; db.events[n] = []; set(i, { v: 1, issue: n, status: "cancelled", updatedAt: back(40) }); left.forEach((l, k) => mark(i, l, k ? 21 - k : 41));
+    for (let k = 0; k < 3; k++) { const had = labels(n).includes("orch:go"); i.updated_at = back(15); await fire("schedule", {}); if (!had && labels(n).includes("orch:go")) await goOn(i); } assert.equal(state(n).status, "implementing", String(left)); assert.deepEqual(labels(n), ["orch:run"], String(left));
+  }
+  for (const left of ["orch:starting", "orch:go"]) {
+    closeAll(); const i = outagePlan(), n = i.number; db.events[n] = []; set(i, { v: 1, issue: n, status: "cancelled", updatedAt: back(40) }); mark(i, "orch:go", 20); if (left === "orch:starting") { i.labels = []; mark(i, "orch:starting", 19); } mark(i, "orch:cancel", 18);
+    i.updated_at = back(15); await fire("schedule", {}); assert.equal(state(n).status, "cancelled", left); assert.ok(!db.dispatches.some((d) => Number(d.issue) === n), left);
+  }
+  db.workRuns = []; closeAll();
+});
+
+test("2.259.1 [순서] 최종 PR 재검수에서 멈췄다 스텝을 다시 만든 계획도, 옛 최종 PR 번호 때문에 합친 스텝을 또 만들지 않는다", async () => {
+  closeAll(); const i = outagePlan(), n = i.number; await goOn(i); const fin = db.newIssue("최종", OWNER, { pull_request: {}, state: "closed", head: { ref: C.runBranch(n), sha: sha("f") }, base: { ref: "main" } });
+  i.body = C.composeBody(i.body, C.parsePlan(i.body).plan, { ...state(n), finalPr: fin.number }); db.refs[C.stepBranch(n, 1)] = sha("b"); await publish(n, "implement", 1); ciPass(sha("b"));
+  db.outage = { left: Infinity, hit: (m, p) => p.startsWith("/compare/main...") }; await codexSays(state(n).pr, sha("b"), "completed", false).catch(() => {}); db.outage = null;
+  assert.ok(R.finalLeft(state(n), C.parsePlan(i.body).plan), JSON.stringify(state(n))); closeAll();
 });
 
 test("2.221.0 미리 쓴 계획: 앞 계획이 취소되거나 멈춰 있으면 닫고 새로 쓴다, 사람이 쓴 계획은 예전대로", async (t) => {

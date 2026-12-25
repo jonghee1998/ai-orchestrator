@@ -78,6 +78,7 @@ export const RULES = Object.freeze([
   { id: "R14", status: "reviewing", when: `스텝 PR이 합쳐졌는데 ${TIMERS.recoverMergedMin}분째 '검수 중'`, then: "통과 마무리(다음 스텝으로)" },
   { id: "R15", status: "blocked", when: "중단 때 관문(일시정지·자동 모드)이 닫혔거나 진단할 AI가 모두 사용량 한도라(2.214.0) PM 진단을 못 불렀고 지금은 열림(중단당 한 번)", then: "PM 진단(pm-unblock) 부르기" },
   { id: "L1", status: "레인", when: "병렬 run(2.23.0)인데 진행 중인 레인이 없고 끝나지도 않음", then: "다음 스텝 시작 또는 최종 PR" },
+  { id: "L2", status: "implementing", when: `모든 스텝이 통과했는데 최종 PR이 ${TIMERS.recoverMergedMin}분째 없음(2.259.1)`, then: `최종 PR 열기(그새 스텝이 늘었으면 그 스텝부터), ${TIMERS.workIdleMin}분 넘게 못 열면 이유를 적고 중단` },
   { id: "P", status: "blocked", when: `중단된 지 ${TIMERS.parkMin}분`, then: "사람 판단 대기 — 다음 계획·순찰을 막지 않음" },
   { id: "G1", status: "-", when: "자동 모드, 진행 중인 run 없음 — 또는 진행 중이어도 기다리는 계획(시안·코드)이 있음(2.191.1)", then: "기다리던 계획 시작(진행 중이면 시안과, 진행 중인 run과 경로가 안 겹치고 상한 안인 코드 계획만)" },
   { id: "G2", status: "-", when: "자동 모드, 진행 중인 run과 열린 계획 없음", then: "다음 계획 쓰기(plan-next)" },
@@ -87,11 +88,11 @@ export const RULES = Object.freeze([
   { id: "G6", status: "-", when: "허브에서만, 일시정지가 아니면(2.26.0)", then: "순찰 지킴이(keeper.yml)가 돌거나 기다리는 중이 아니면 띄움" },
   { id: "G7", status: "-", when: `자동 모드(일시정지가 아닐 때), 시작 전 자동 계획([plan])이 ${TIMERS.planIdleMin}분째 변화 없음(2.63.0). 마지막 감사·수정 실행이 실패·취소·건너뜀이면 ${TIMERS.planRunFailMin}분(2.156.0, 2.237.0부터 사람이 쓴 계획도 — 다시 부르기만 하고 닫지 않음)`, then: `마지막 감사대로 다시 부름(감사·수정·시작, ${PLAN_RETRY_MAX}번까지). 실패·건너뜀 뒤 빠른 다시 부르기는 하루 ${PLAN_QUICK_MAX}번까지(넘으면 한 번 알리고 ${TIMERS.planIdleMin}분 규칙). 사람이 쓴 계획은(orch:go가 붙은 적 없을 때만) 이 다시 부르기만, 감사 한 번에 ${PLAN_QUICK_MAX}번까지(넘으면 한 번 알리고 끝, ${TIMERS.planOldMin / 1440}일 넘게 그대로면 안 봄). 수정까지 끝나고 시작 라벨만 못 붙였으면 orch:go만 붙임(2.237.0). 그래도 멈추거나 ${TIMERS.planStaleMin / 60}시간 넘으면 닫고 다음 계획 쓰기. PM 자동 수정이 고친 계획을 쓰지 못했으면 ${TIMERS.planReviseFailMin}분 뒤 바로 닫음(2.82.1). 미리 쓴 계획(2.221.0)은 앞 계획이 취소·멈춤이면 바로 닫음` },
   { id: "G8", status: "-", when: "열린 반복 알림(orch:alert)에 적힌 run이 모두 끝까지 통과(orch:done)(2.88.0). 취소가 섞였으면 그 뒤 다른 run 2개가 통과하고 같은 이유로 멈춘 run이 없을 때(2.207.0)", then: "알림을 닫음(원인이 고쳐진 것 — 같은 이유로 또 멈추면 다시 열림)" },
-  { id: "G10", status: "-", when: `순찰마다, 일시정지·주간 잠금이 아니면: 열린 [plan]에 소유자가 붙인 orch:go가 ${TIMERS.missedGoMin}분째 그대로(2.139.0)`, then: "시작 이벤트(라벨 붙임)를 처리할 실행이 엔진 내려받기 403 등으로 실패한 것 — 순찰이 대신 시작(자동 모드와 무관, 사람이 붙인 라벨도)" },
-  { id: "G13", status: "-", when: `순찰마다, 일시정지·주간 잠금이 아니면: 열린 계획에 orch:starting('시작 중' 표시)이 ${TIMERS.missedGoMin}분째 그대로(2.226.0)`, then: `시작하다 끊긴 것 — orch:go를 다시 붙임(하루 3번까지, 그 뒤엔 이유를 적고 멈춤). 그 뒤 상태가 저장됐거나 orch:cancel·orch:go·orch:wait가 있거나 닫았다 다시 연 계획이면 표시만 뗌(끝났던 계획의 재시작에 붙은 orch:cancel은 ${TIMERS.cancelWaitMin}분까지 취소 실행에 맡김, 2.238.0)` },
+  { id: "G10", status: "-", when: `순찰마다, 일시정지·주간 잠금이 아니면: 열린 [plan]에 소유자가 붙인 orch:go가 ${TIMERS.missedGoMin}분째 그대로(2.139.0). orch:cancel도 있으면 취소에 맡기되, 이미 끝난 취소의 덜 뗀 라벨이면 시작(2.259.1)`, then: "시작 이벤트(라벨 붙임)를 처리할 실행이 엔진 내려받기 403 등으로 실패한 것 — 순찰이 대신 시작(자동 모드와 무관, 사람이 붙인 라벨도)" },
+  { id: "G13", status: "-", when: `순찰마다, 일시정지·주간 잠금이 아니면: 열린 계획에 orch:starting('시작 중' 표시)이 ${TIMERS.missedGoMin}분째 그대로(2.226.0)`, then: `시작하다 끊긴 것 — orch:go를 다시 붙임(하루 3번까지, 그 뒤엔 이유를 적고 멈춤). 그 뒤 상태가 저장됐거나 orch:cancel(이미 끝난 취소의 덜 뗀 라벨은 빼고, 2.259.1)·orch:go·orch:wait가 있거나 닫았다 다시 연 계획이면 표시만 뗌(끝났던 계획의 재시작에 붙은 orch:cancel은 ${TIMERS.cancelWaitMin}분까지 취소 실행에 맡김, 2.238.0)` },
   { id: "G14", status: "-", when: "순찰마다, 일시정지·주간 잠금이 아니면: 쉬는 중이 아닌 부탁(orch:ask)이 남아 있음(2.250.0)", then: "그 부탁의 계획 쓰기(plan-next)" },
   { id: "G11", status: "-", when: "순찰마다, BOT_PAT이 있으면: 지난 하루 열렸거나 반영된 PR 중 갈래가 orch/도 아니고 orch:pm 라벨도 없는 것(봇 제외)(2.141.0)", then: "[엔진 밖 작업] Issue(orch:outside) 하나에 적고, 열린 것은 orch:pm을 붙여 pm-merge 규칙(재발 방지·CI·검수·화면 시안)을 따르게 함. 적힌 PR이 모두 끝나고 3일 동안 새로 없으면 닫음(2.204.0)" },
-  { id: "G12", status: "-", when: `순찰마다: 열린 계획의 상태와 라벨이 ${TIMERS.labelRepairMin}분째 어긋남(멈춤인데 orch:blocked 없음, 도는 중인데 orch:run이 없거나 orch:blocked가 남음 — 둘은 상태가 저장된 지 ${TIMERS.labelRepairMaxMin / 60}시간 안이거나 orch:run이 남은 멈춤. 완료인데 orch:run이 남음, 취소인데 orch:run·orch:blocked가 남음 — 닫힌 계획은 orch:run이 남은 것만)(2.212.0)`, then: "라벨을 상태에 맞추고, 완료면 닫기와 다음 계획까지 마저 함" },
+  { id: "G12", status: "-", when: `순찰마다: 열린 계획의 상태와 라벨이 ${TIMERS.labelRepairMin}분째 어긋남(멈춤인데 orch:blocked 없음, 도는 중인데 orch:run이 없거나 orch:blocked·orch:done이 남음 — 둘은 상태가 저장된 지 ${TIMERS.labelRepairMaxMin / 60}시간 안이거나 orch:run이 남은 멈춤. 완료인데 orch:run이 남음, 취소인데 orch:run·orch:blocked·orch:cancel이 남음 — 닫힌 계획은 orch:run·orch:cancel이 남은 것만, 열린 계획에 orch:go·orch:wait·orch:starting이 있으면 다시 시작하는 중이라 그대로)(2.212.0)`, then: "라벨을 상태에 맞추고, 완료면 닫기와 다음 계획까지, 취소면 PR·AI·자동 계획 정리까지 마저 함" },
   { id: "G9", status: "-", when: "순찰마다, BOT_PAT이 있으면: 끝난 계획(닫힘·orch:done)인데 본문 진행 표시가 '완료'가 아니거나(2.97.0) 진행 칸이 빈 채(2.98.4)", then: "본문 진행 표시를 '완료'로 맞추고 남은 진행·중단 라벨을 뗌(ai-teaching #190처럼 '중단'이 남아 상황판이 멈춘 계획으로 보이던 것)" },
 ]);
 
@@ -216,6 +217,18 @@ export function laneIdle(st) {
 }
 
 /**
+ * L2(2.259.1): 모든 스텝이 통과했는데 최종 PR을 열기 전에 실행이 끊겼나. 동시 실행 계획은 레인을 비우고 '구현 중'으로 저장한 뒤 최종 PR을 연다 —
+ * 그 사이에 끊기면 R6이 이미 합친 마지막 스텝의 갈래로 PR을 또 열어 검수를 한 번 더 했다(한 자리씩 죽여 보는 시험이 찾음).
+ */
+export const finalLeft = (st, plan) => passedNext(st, plan) === "final";
+/** 지금 스텝이 이미 통과한 계획이 이어 갈 곳: "final"(모두 통과 — 최종 PR) | 다음 스텝 번호(최종 PR을 못 연 사이 사람이 스텝을 더함) | null(해당 없음). 순찰(L2)과 재개가 같이 쓴다. */
+export function passedNext(st, plan) {
+  if (st?.status !== "implementing" || st.pr || st.finalPr || (st.lanes && typeof st.lanes === "object") || !plan?.steps?.length) return null;
+  const left = plan.steps.find((s) => !st.passed?.[s.id]);
+  return !left ? "final" : st.passed?.[st.step] ? left.id : null;
+}
+
+/**
  * 저장소 전체 규칙(G1·G2). active: 사람 판단 대기가 아닌 진행 중 run이 있음.
  * G2(planNext)는 G1 뒤에 열린 계획을 다시 읽어 planOpen()이 false일 때만 plan-next를 부른다.
  */
@@ -262,7 +275,7 @@ export function cutStart({ issue, state = null, events, comments, owner, nowMs =
   // 2.238.0: 끝난 계획의 재시작 — 취소 실행이 이 표시를 보고 그 시작을 취소하므로 한동안 먼저 떼지 않는다. 그 실행이 실패했으면 전처럼 표시를 뗀다(남겨 두면 이 계획을 기다리는 계획이 영영 시작하지 않음)
   const cancelAt = events?.findLast((e) => e?.event === "labeled" && e.label?.name === "orch:cancel")?.created_at;
   if (labels.includes("orch:cancel") && state?.status === "done" && minutesSince(cancelAt, nowMs) < TIMERS.cancelWaitMin) return null;
-  if (["orch:go", "orch:wait", "orch:cancel"].some((l) => labels.includes(l))) return "clear";   // 이미 다시 시작될 차례이거나 취소를 붙인 계획 — 그쪽이 정함
+  if (["orch:go", "orch:wait"].some((l) => labels.includes(l)) || (labels.includes("orch:cancel") && !spentCancel(state, events))) return "clear";   // 이미 다시 시작될 차례이거나 취소를 붙인 계획 — 그쪽이 정함
   if (ev && events.slice(at).some((e) => e?.event === "closed")) return "clear";   // 닫았다 다시 연 계획은 orch:go를 새로 받아야 시작
   const tries = (comments ?? []).filter((c) => String(c?.body ?? "").includes(CUT_START_MARK) && minutesSince(c.created_at, nowMs) < 24 * 60).length;
   return tries >= CUT_START_MAX ? "stop" : "again";
@@ -276,37 +289,47 @@ export function cutStart({ issue, state = null, events, comments, owner, nowMs =
  * @param owner    엔진 소유자 로그인
  * @param goActor  이 Issue에 orch:go를 마지막으로 붙인 사람(이벤트 목록에서) — 소유자가 아니면 시작하지 않음(start()와 같은 기준)
  */
-export function missedGo({ issue, owner, goActor, nowMs = Date.now() }) {
+export function missedGo({ issue, owner, goActor, events = null, nowMs = Date.now() }) {
   if (!issue || issue.pull_request || issue.state !== "open" || !isPlanIssue(issue)) return false;
   if (!owner || issue.user?.login !== owner || goActor !== owner) return false;
   const labels = labelNames(issue);
-  if (!labels.includes("orch:go") || labels.includes("orch:cancel")) return false;
+  if (!labels.includes("orch:go") || (labels.includes("orch:cancel") && !spentCancel(planState(issue.body, issue.number), events))) return false;
   if (!issue.updated_at) return false;
   return minutesSince(issue.updated_at, nowMs) >= TIMERS.missedGoMin;
 }
+
+/** 취소된 열린 계획을 다시 시작하려는 표시가 있나 — orch:starting은 시작하다 끊긴 것이라 G13이 먼저 본다(2.259.1). */
+export const restarting = (issue) => labelNames(issue).some((l) => ["orch:go", "orch:wait", "orch:starting"].includes(l));
+
+/**
+ * 2.259.1: 붙어 있는 orch:cancel이 이미 처리된 취소의 것인가 — 취소를 저장한 뒤 라벨을 떼다 끊겨 남은 것이다. 그 위에 붙인 orch:go는 다시 시작이므로 이 라벨 때문에 미루지 않는다.
+ * 취소를 저장한 뒤에 새로 붙은 것과 붙인 때를 모르는 것은 아니다.
+ */
+export const spentCancel = (st, events) => st?.status === "cancelled"
+  && Date.parse((events ?? []).findLast((e) => e?.event === "labeled" && e.label?.name === "orch:cancel")?.created_at) <= Date.parse(st.updatedAt);
 
 /** G12가 orch:run이 있어야 한다고 보는 상태. */
 const RUNNING = ["implementing", "fixing", "reviewing", ...FINAL];
 /**
  * G12(2.212.0): 상태는 저장됐는데 그 뒤 라벨 쓰기가 빠진 run. 순찰은 라벨로 run을 고르므로 이런 run은 아무도 다시 보지 않고 다음 계획까지 막는다.
- * 소유자가 연 Issue만 본다(공개 저장소: 남이 상태 표식을 흉내 낸 글에 orch:run을 붙이지 않게). 시작·재개·취소를 기다리는 라벨이 있으면 그쪽이 맡는다(취소된 계획에 남은 orch:cancel은 함께 떼되, 열린 글에 go·wait가 있으면 그대로).
- * @returns null | { act: "finish", why } | { act: "labels", add, remove, why }
+ * 소유자가 연 Issue만 본다(공개 저장소: 남이 상태 표식을 흉내 낸 글에 orch:run을 붙이지 않게). 시작·재개·취소를 기다리는 라벨이 있으면 그쪽이 맡는다(취소된 계획에 남은 orch:cancel은 취소를 마저 하되, 열린 글에 go·wait가 있으면 그대로).
+ * @returns null | { act: "finish" | "cancel", why } | { act: "labels", add, remove, why }
  */
 export function labelRepair(issue, owner, nowMs = Date.now()) {
   if (!issue || issue.pull_request || !owner || issue.user?.login !== owner) return null;
   const st = planState(issue.body, issue.number), names = labelNames(issue), has = (l) => names.includes(l);
   if (!st) return null;
   if (!issue.updated_at || !(minutesSince(issue.updated_at, nowMs) >= TIMERS.labelRepairMin)) return null;   // 읽을 수 없는 시각(NaN)이면 손대지 않는다
-  const open = issue.state === "open", restarting = has("orch:go") || has("orch:wait");
-  if (!open && !(has("orch:run") && ENDED.includes(st.status))) return null;   // 닫힌 계획은 끝내다 orch:run만 남은 것만
+  const open = issue.state === "open";
+  if (!open && !((has("orch:run") && ENDED.includes(st.status)) || (has("orch:cancel") && st.status === "cancelled"))) return null;   // 닫힌 계획은 끝내다 라벨만 남은 것만
   // 열린 글에 go·wait가 있으면 취소한 계획을 다시 시작하려는 것일 수 있어 손대지 않는다
-  if (st.status === "cancelled" && (!open || !restarting) && (has("orch:run") || has("orch:blocked"))) return { act: "labels", add: [], remove: PLAN_STOP_LABELS.filter((l) => names.includes(l) && l !== "orch:done" && l !== "orch:starting"), why: "취소했는데 라벨이 남음" };
-  if (restarting || has("orch:cancel")) return null;
+  if (st.status === "cancelled" && (!open || !restarting(issue)) && ["orch:run", "orch:blocked", "orch:cancel"].some(has)) return { act: "cancel", why: "취소가 덜 끝남" };   // 라벨만 떼면 도는 AI·열린 PR이 남을 수 있어 취소의 남은 일을 처음부터(finishCancel)
+  if (has("orch:go") || has("orch:wait") || has("orch:cancel")) return null;
   if (st.status === "done") return has("orch:run") ? { act: "finish", why: "완료했는데 마무리가 안 됨" } : null;   // 다시 연 계획은 orch:run이 없다
   // 하루 넘게 그대로면 사람이 일부러 떼어 둔 것으로 본다. orch:run이 남은 멈춤은 예외 — 사람이 떼었다면 둘 다 없다
   if (!(minutesSince(st.updatedAt, nowMs) <= TIMERS.labelRepairMaxMin) && !(st.status === "blocked" && has("orch:run"))) return null;
   if (st.status === "blocked") return has("orch:blocked") ? null : { act: "labels", add: ["orch:blocked"], remove: [], why: "멈췄는데 orch:blocked가 없음" };
-  if (RUNNING.includes(st.status) && (!has("orch:run") || has("orch:blocked"))) return { act: "labels", add: ["orch:run"], remove: ["orch:blocked"], why: "도는 중인데 라벨이 안 맞음" };
+  if (RUNNING.includes(st.status) && (!has("orch:run") || has("orch:blocked") || has("orch:done"))) return { act: "labels", add: ["orch:run"], remove: ["orch:blocked", "orch:done"].filter(has), why: "도는 중인데 라벨이 안 맞음" };
   return null;
 }
 
