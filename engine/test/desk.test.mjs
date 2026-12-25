@@ -131,3 +131,12 @@ test("한도에 둘이 걸려도 풀리면 하나씩 이어 간다", async () =>
   await desk(gh, { owner: "me", now: NOW, log() {} });
   assert.deepEqual(gh.log.filter((l) => l.startsWith("run")), ["run 1 make"]);
 });
+test("직접 멈춘 일은 멈춤을 떼고 orch:go까지 붙여야 다시 한다", async () => {
+  const issues = [{ number: 1, state: "open", title: "t", body: CARD, labels: [{ name: "orch:run" }, { name: "orch:human" }], comments: [{ id: 9, user: { login: "me" }, body: render(st({ phase: "settle" }), NOW), created_at: new Date(NOW - 1e6).toISOString() }] }];
+  const gh = fake(issues), turn = () => desk(gh, { owner: "me", now: NOW + 1e7, log() {} }), runs = () => gh.log.filter((l) => l.startsWith("run")).length;
+  await turn(); await turn(); assert.equal(runs(), 0);
+  issues[0].labels = issues[0].labels.filter((l) => l.name !== "orch:human");
+  await turn(); assert.equal(runs(), 0);
+  issues[0].labels.push({ name: "orch:go" });
+  await turn(); assert.equal(runs(), 1);
+});

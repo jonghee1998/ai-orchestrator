@@ -96,6 +96,8 @@ const ACTS = {
   async halt(gh, c) {
     await stopRuns(gh, c);
     if (c.state) { Object.assign(c.state, { sent: 0, tries: 0, held: c.state.held ?? Date.now() }); await saveState(gh, c.n, note(c.state, "사용자가 멈춤")); }
+    await gh.label(c.n, [], [LABEL.run, LABEL.go]);   // 그래서 멈춤을 떼기만 해서는 다시 시작하지 않는다
+    c.labels = c.labels.filter((l) => ![LABEL.run, LABEL.go].includes(l));
   },
   async cancel(gh, c, { now }) {
     await stopRuns(gh, c);
