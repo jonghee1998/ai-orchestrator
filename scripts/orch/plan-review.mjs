@@ -186,7 +186,7 @@ export function parseReview(text) {
 }
 
 /** 2.143.0: 시안 계획은 AI 감사 없이 자동 검사만. */
-export const SHORT_SUMMARY = "짧은 길(`ORCH_SHORT`)로 만들 계획이라 AI 감사 없이 바로 시작합니다. 부탁과 결과가 맞는지는 만든 뒤 독립 검수가 하나씩 맞춰 봅니다.";
+export const SHORT_SUMMARY = "짧은 길(`ORCH_SHORT`)로 만들 계획이라 AI 감사는 하지 않습니다. 부탁과 결과가 맞는지는 만든 뒤 독립 검수가 하나씩 맞춰 봅니다.";
 export const MECHANICAL_SUMMARY = "화면 시안 계획이라 AI 감사 없이 자동 검사(한 단계·화면 파일만·실행 가능한 명령)만 했습니다.";
 /** 감사하는 저장소의 docs/impact-map.json(작업 폴더 = main, 미리 쓴 계획이면 앞 계획의 갈래) — 2.160.0: 읽기는 tool-guide 한 곳. */
 export { readImpactMap };
