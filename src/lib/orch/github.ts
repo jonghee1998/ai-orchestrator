@@ -9,7 +9,7 @@
 //   (화면은 저장소 소유자가 쓴 '[idea]' Issue만 보여 준다).
 // Reads fall back to GITHUB_READ_TOKEN / GITHUB_TOKEN; writes never do.
 import type { PatchNote } from "@/lib/patchnotes";
-import { ARCH_MAX_BYTES, USAGE_RETRY_MS, appFromEnv, parseAppLink, type RoadmapApp, type DeployMode, parseArchitecture, type Architecture, deployEveryFromVars, isSelfRepo, parseRoadmap, parseRun, parseUsage, parseRetro, type RetroView, sortRuns, switchesFromVars, usageStale, type Idea, type OrchRun, type BrokenPlan, type PendingPlan, type RepoView, type Roadmap, type UsageRefresh, type UsageView, parsePatchNotes, parseAiJobs, plannerRuns, plannerAgentOf, PLANNER_JOBS, type AiJob } from "./model";
+import { ARCH_MAX_BYTES, USAGE_RETRY_MS, appFromEnv, parseAppLink, type RoadmapApp, type DeployMode, parseArchitecture, type Architecture, deployEveryFromVars, isSelfRepo, parseRoadmap, parseRun, parseUsage, parseRetro, type RetroView, sortRuns, switchesFromVars, usageStale, type Idea, type OrchRun, type BrokenPlan, type PendingPlan, type RepoView, type Roadmap, type UsageRefresh, type UsageView, parsePatchNotes, parseAiJobs, plannerRuns, plannerAgentOf, PLANNER_JOBS, type AiJob, HOLD_LABEL, personHeld } from "./model";
 import { isPlanCandidate, parseBrokenPlan, parsePendingPlan, type PlanComment, type PlanIssue } from "./plans";
 import { HUB_REPO, SANDBOX_REPO, WEEKLY_CAP_LABEL, WEEKLY_MEMO_LABEL, parseWeekMemo, weekMemo, type WeekReading } from "./weeklyLock";
 import { IDEA_PREFIX, MAX_MINE, isIdeaCandidate, parseIdea, type IdeaComment, type IdeaIssue } from "./ideas";
@@ -622,7 +622,8 @@ export type ApproveResult = { ok: true; issue: number } | { ok: false; error: "n
 /**
  * Approve a pending plan: re-read the Issue + comments, check it with the same rule as the dashboard
  * (parsePendingPlan: owner-authored, open, '[plan]', no orch:* label, valid plan JSON) and that its hash
- * still matches what the admin saw, then add the 'orch:go' label once. Throws GitHubError (503 = no write token).
+ * still matches what the admin saw, then add the 'orch:go' label once. 사람이 멈춰 둔 계획(orch:human)이면 그 라벨을 먼저 뗀다 —
+ * 승인 버튼은 사람이 다시 시킨 것이고, 엔진은 이 라벨이 있으면 시작하지 않는다(2.265.0). Throws GitHubError (503 = no write token).
  */
 export async function approvePlan(repo: string, issue: number, hash: string, env: Env, f: Fetch = fetch): Promise<ApproveResult> {
   const token = writeToken(env);
@@ -634,6 +635,7 @@ export async function approvePlan(repo: string, issue: number, hash: string, env
   const plan = i && i.number === issue ? parsePendingPlan(repo, i, Array.isArray(comments) ? comments : []) : null;
   if (!plan) return { ok: false, error: "not_pending" };
   if (plan.hash !== hash) return { ok: false, error: "plan_changed" };
+  if (personHeld(i)) await call(f, token, "DELETE", `/repos/${repo}/issues/${issue}/labels/${encodeURIComponent(HOLD_LABEL)}`);
   await call(f, token, "POST", `/repos/${repo}/issues/${issue}/labels`, { labels: ["orch:go"] });
   return { ok: true, issue };
 }

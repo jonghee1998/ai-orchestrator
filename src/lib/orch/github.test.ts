@@ -42,6 +42,7 @@ function fakeGitHub(i: PlanIssue, comments: PlanComment[] = [], opts: FakeOpts =
     if (method === "GET" && u.pathname === `/repos/${REPO}/issues/${i.number}`) return json(200, i);
     if (method === "GET" && u.pathname === `/repos/${REPO}/issues/${i.number}/comments`) return json(200, comments);
     if (method === "POST" && u.pathname === `/repos/${REPO}/issues/${i.number}/labels`) return json(opts.labelStatus ?? 200, [{ name: "orch:go" }]);
+    if (method === "DELETE" && u.pathname === `/repos/${REPO}/issues/${i.number}/labels/orch%3Ahuman`) return json(200, []);
     if (method === "POST" && u.pathname === `/repos/${REPO}/issues`) return json(opts.issueStatus ?? 201, { number: 42, html_url: `https://github.com/${REPO}/issues/42` });
     // Switch writes for any repo: PATCH variable (saveFail[repo] = status) then orchestrator.yml dispatch (wakeFail).
     const sw = /^\/repos\/([^/]+\/[^/]+)\/actions\/(variables\/ORCH_[A-Z]+|workflows\/orchestrator\.yml\/dispatches)$/.exec(u.pathname);
@@ -69,6 +70,12 @@ test("approvePlan: a pending plan with the same hash gets exactly one orch:go la
   assert.deepEqual(await approvePlan(REPO, 7, H, ENV, g.f), { ok: true, issue: 7 });
   assert.deepEqual(g.labelPosts(), [{ method: "POST", path: `/repos/${REPO}/issues/7/labels`, body: { labels: ["orch:go"] } }]);
   assert.equal(g.writes().length, 1, "no other writes");
+});
+
+test("approvePlan: 사람이 멈춰 둔 계획(orch:human)을 승인하면 멈춤 표시를 먼저 떼고 orch:go를 붙인다(2.265.0)", async () => {
+  const g = fakeGitHub(issue({ labels: [{ name: "orch:human" }] }));
+  assert.deepEqual(await approvePlan(REPO, 7, H, ENV, g.f), { ok: true, issue: 7 });
+  assert.deepEqual(g.writes().map((c) => `${c.method} ${c.path}`), [`DELETE /repos/${REPO}/issues/7/labels/orch%3Ahuman`, `POST /repos/${REPO}/issues/7/labels`]);
 });
 
 test("approvePlan: an Issue already running (orch:run) is not_pending and gets no label", async () => {

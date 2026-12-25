@@ -3589,6 +3589,98 @@ test("R15: blocked while paused -> no PM diagnosis; patrol calls pm-unblock once
   for (const k of [n, i2.number]) db.issues[k].state = "closed";
 });
 
+/** 2.265.0 사람이 멈춰 둔 계획(orch:human). */
+const holdPlan = (n) => { db.issues[n].labels.push({ name: "orch:human" }); }, dropLabelBy = (n, l) => { db.issues[n].labels = db.issues[n].labels.filter((x) => x.name !== l); };
+const goBy = (n) => { db.issues[n].labels.push({ name: "orch:go" }); return fire("issues", { action: "labeled", label: { name: "orch:go" }, sender: { login: "o" }, issue: db.issues[n] }); };
+const planTraces = (n) => ({ body: db.issues[n].body, open: db.issues[n].state, labels: labels(n), work: db.dispatches.length, unblocks: (db.unblocks ?? []).length, reviews: db.reviews.length, merges: db.merges.length });
+
+test("2.265.0 [재발 방지] 퀀트 #748: 사람이 멈춰 둔 계획은 한도·일시정지가 풀려도 PM 진단을 부르지 않고, 엔진 AI가 붙인 orch:go로도 시작하지 않으며, 사람이 라벨을 떼고 다시 시키면 이어진다. 엔진 스스로 멈춘 것은 전처럼 저절로 풀림", async () => {
+  for (const held of [false, true]) {
+    db.labels.delete(C.CLAUDE_LIMIT_LABEL); db.labels.delete(C.CODEX_LIMIT_LABEL); closeOthers();
+    const issue = db.newIssue(plan(1), OWNER, { title: "[plan] 멈춤" }), n = issue.number;
+    await goBy(n);
+    await withSwitches({ ORCH_AUTO: "on", ORCH_PAUSED: "on" }, () => publish(n, "implement", 1, { WORK_RESULT: "cancelled" }));
+    assert.equal(state(n).status, "blocked");
+    if (held) holdPlan(n);
+    await withSwitches({ ORCH_AUTO: "on" }, async () => {
+      const before = planTraces(n);
+      await fire("schedule", {}); await fire("schedule", {});
+      if (!held) return assert.equal((db.unblocks ?? []).length, before.unblocks + 1, "엔진이 멈춘 것은 관문이 열리면 진단");
+      assert.deepEqual(planTraces(n), before, "순찰이 아무것도 바꾸지 않음");
+      for (let i = 0; i < 2; i++) await goBy(n);
+      assert.equal(state(n).status, "blocked"); assert.equal(db.dispatches.length, before.work);
+      assert.deepEqual(labels(n), ["orch:blocked", "orch:human", "orch:run"], "멈춤 표시는 엔진이 떼지 않고, 붙은 시작 라벨만 뗀다");
+      assert.match(db.comments[n].at(-1).body, /사람이 멈춰 둔 계획.*시작하지 않았어요.*orch:human` 라벨을 뗀 뒤 `orch:go/s);
+      dropLabelBy(n, "orch:human"); await goBy(n);
+      assert.equal(state(n).status, "implementing"); assert.equal(db.dispatches.length, before.work + 1); assert.deepEqual(labels(n), ["orch:run"]);
+    });
+    issue.state = "closed";
+  }
+});
+
+test("2.265.0 [경로] 계획이 어느 자리에 있든 멈춰 두면 순찰·이벤트가 움직이지 않고(맡기기·검수·합치기·대기 차례·끊긴 시작·놓친 시작), 라벨을 떼면 다음 순찰이 이어 간다", async () => {
+  const old = (min = 31) => new Date(Date.now() - min * 60_000).toISOString();
+  const started = async () => { const i = db.newIssue(plan(1), OWNER, { title: "[plan] 자리" }); await go(i); return i.number; };
+  const kinds = {
+    // 실행이 결과 없이 끝난 구현 → 떼면 다시 맡김
+    lost: async () => { const n = await started(); db.workRuns = []; rewind(n, 20); return { n, on: () => db.dispatches.length }; },
+    // 한도 대기가 끝난 구현 → 떼면 다시 맡김
+    limit: async () => { const n = await started(); setState(n, { held: { mode: "implement", reason: "Claude 사용량 한도", since: old(60), until: old(1) } }); return { n, on: () => db.dispatches.length }; },
+    // 멈춘 뒤 AI가 결과를 올림: PR까지만 열고 검수는 부르지 않음 → 떼면 검수 요청
+    publish: async () => { const n = await started(); holdPlan(n); db.refs[C.stepBranch(n, 1)] = H("b1"); await publish(n, "implement", 1); assert.ok(state(n).pr); return { n, on: () => db.reviews.length }; },
+    // 검수 통과가 이미 와 있는 스텝 PR → 떼면 합침
+    pass: async () => { const n = await started(), h = H("b2"); db.refs[C.stepBranch(n, 1)] = h; await publish(n, "implement", 1); ciPass(h); holdPlan(n); await codexSays(state(n).pr, h, "completed", false); await ciDone(state(n).pr); return { n, on: () => db.merges.length }; },
+    // CI까지 통과한 최종 PR → 떼면 main에 합침
+    final: async () => { const { n, final } = await finalizingRun("9"); holdPlan(n); ciPass(final.head.sha); await ciDone(final.number); return { n, on: () => db.merges.length }; },
+    // 차례를 기다리던 계획, 처리 못 한 orch:go → 떼면 시작
+    wait: async () => ({ n: db.newIssue(plan(1), OWNER, { title: "[plan] 차례", labels: [{ name: "orch:wait" }] }).number, on: () => db.dispatches.length }),
+    cut: async () => { const n = db.newIssue(plan(1), OWNER, { title: "[plan] 끊김", labels: [{ name: "orch:starting" }] }).number; cutPlan(n, ["orch:go", "orch:starting"]); return { n, clears: true }; },
+    missed: async () => { const n = db.newIssue(plan(1), OWNER, { title: "[plan] 놓침", labels: [{ name: "orch:go" }] }).number; cutPlan(n, ["orch:go"]); return { n, clears: true }; },
+  };
+  for (const [k, make] of Object.entries(kinds)) await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    closeAll(); db.labels.delete(C.CLAUDE_LIMIT_LABEL); db.labels.delete(C.CODEX_LIMIT_LABEL);
+    const { n, on, clears } = await make();
+    if (!labels(n).includes("orch:human")) holdPlan(n);
+    const before = planTraces(n);
+    await fire("schedule", {}); await fire("schedule", {});
+    const after = planTraces(n);
+    if (clears) { assert.deepEqual(labels(n), ["orch:human"], `${k}: 남은 시작 표시만 뗌`); assert.deepEqual({ ...after, labels: 0 }, { ...before, labels: 0 }, k); return; }
+    assert.deepEqual(after, before, `${k}: 멈춰 둔 동안 그대로`);
+    dropLabelBy(n, "orch:human"); const was = on();
+    await fire("schedule", {});
+    assert.ok(on() > was, `${k}: 라벨을 떼면 이어 감`);
+  });
+  closeAll();
+});
+
+test("2.265.0 [경로] 검수 중에 멈춘 계획을 라벨을 떼고 orch:go로 다시 시키면 순찰을 기다리지 않고 바로 이어 간다", async () => {
+  closeAll(); const i = db.newIssue(plan(1), OWNER, { title: "[plan] 다시" }), n = i.number; await go(i);
+  holdPlan(n); db.refs[C.stepBranch(n, 1)] = H("b3"); await publish(n, "implement", 1);
+  const was = db.reviews.length; dropLabelBy(n, "orch:human"); await goBy(n);
+  assert.equal(db.reviews.length, was + 1); assert.equal(state(n).status, "reviewing"); closeAll();
+});
+
+test("2.265.0 [겹침] 최종 PR을 판정하는 사이 멈춰 두면 main에 합치지 않는다. 멈춰 둔 계획의 최종 PR을 사람이 직접 합치면 완료로 적는다", async () => {
+  await withSwitches({ ORCH_AUTO: "on" }, async () => {
+    const { n, final } = await finalizingRun("8"), was = db.merges.length;
+    ciPass(final.head.sha); let once = false;
+    db.outage = { left: 1e9, hit: (m, p) => { if (!once && m === "GET" && p === `/issues/${final.number}/comments`) { once = true; holdPlan(n); } return false; } };
+    await ciDone(final.number); db.outage = null;
+    assert.ok(once); assert.equal(db.merges.length, was); assert.equal(state(n).status, "finalizing");
+    Object.assign(final, { state: "closed", merged_at: new Date().toISOString() });
+    await fire("schedule", {});
+    assert.equal(state(n).status, "done"); assert.ok(labels(n).includes("orch:human"));
+  });
+  closeAll();
+});
+
+test("2.265.0 [경로] 맡긴 실행이 뜨기 전에 멈춰 두면 AI를 쓰지 않고 대기로 적는다", async () => {
+  for (const held of [false, true]) {
+    let n = 0; const r = await prepareModel(plan(1), {}, { before: (x) => { n = x.n; if (held) holdPlan(n); } });
+    assert.equal(r.skip, held ? "true" : "false"); assert.equal(state(n).held?.reason ?? null, held ? C.HELD_WHY : null);
+  }
+});
+
 test("2.214.0 [경로] 직접 Codex가 못 도는 저장소(열쇠 없음)에서 Claude 검수가 한도에 걸려도 120분 뒤 멈추지 않고, PM 진단도 Claude 풀림까지 미룸(#919 검수)", async () => {
   const saved = process.env.ORCH_HAS_CODEX_KEY;
   const setState = (n, patch) => { db.issues[n].body = db.issues[n].body.replace(C.stateMarker(state(n)), C.stateMarker({ ...state(n), ...patch })); };

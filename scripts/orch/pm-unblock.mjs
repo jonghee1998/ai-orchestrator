@@ -13,6 +13,7 @@ import { codexOpen } from "./codex-memo.mjs";
 import * as C from "./core.mjs";
 import { client } from "./github.mjs";
 import { replacePlan } from "./plan-revise.mjs";
+import { giveGo } from "./work-source.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { HUB_REPO } from "./test-switches.mjs"; export { HUB_REPO };
 import { outputWriter } from "./gh-output.mjs";
@@ -66,6 +67,7 @@ export function humanAnswer(comments, blockedAt) {
 export function decideUnblock({ issue, comments, owner, auto, codex, opus = false, gate = null }) {
   comments = C.trustedOnly(comments, owner);   // 2.30.0: 남이 단 '처리함'·'재개' 표시로 멈추게 할 수 없게
   if (!auto) return { skip: true, reason: "자동 모드 꺼짐" };
+  if (C.personHeld(issue)) return { skip: true, reason: C.HELD_WHY };   // 2.265.0: publish도 이 판단을 다시 한다(진단하는 사이 사람이 멈춘 것)
   // 상황판 관문(전체 일시정지·주간 사용량 잠금)은 엔진의 다른 AI 호출과 똑같이 PM 진단에도 적용 — 닫혀 있으면 사람 몫.
   if (gate) return { skip: true, reason: `관문 닫힘: ${gate}` };
   if (!codex && !opus) return { skip: true, reason: "Codex·Opus 모두 꺼짐" };
@@ -214,7 +216,7 @@ async function publish() {
     const body = replacePlan(issue.body, r.plan);
     if (body) await gh.patch(`/issues/${n}`, { body });
     await gh.post(`/issues/${n}/comments`, { body: `${RESUME_MARK}\n${tag}\n### 🤖 ${who} PM 자동 재개\n${r.cause}\n\n계획에 [PM 지시] ${r.applied}건을 붙이고 재개합니다.` });
-    await gh.post(`/issues/${n}/labels`, { labels: [C.LABELS.go] });
+    if (!(await giveGo(gh, n))) return;
     return console.log(`[pm-unblock] #${n} resumed with ${r.applied} note(s)`);
   }
   const why = r.ok ? r.cause : `자동으로 풀지 못함: ${r.error}`;

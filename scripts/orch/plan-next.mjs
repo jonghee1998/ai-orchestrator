@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import * as C from "./core.mjs";
 import { writerGate } from "./models.mjs";
 import { client } from "./github.mjs";
+import { HUMAN_LABEL, humanTodoIssue } from "./reconcile.mjs";
 import { openAlert } from "./repeat-guard.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { codexOpen } from "./codex-memo.mjs";
@@ -31,7 +32,7 @@ import { PM_LABEL } from "./outside-work.mjs";
 import { nextAsk, beginAsk, askPrompt, fileAsk, askOn, holdAsk, planOf, ASK_ONE_STEP } from "./ask.mjs";   // 2.250.0 시킨 일의 계획 쓰기
 import { SCREEN_ONLY_MARK } from "./screen-gate.mjs";
 
-export const HUMAN_LABEL = "orch:human";
+export { HUMAN_LABEL };
 export { PLAN_MARK };
 export const DEFAULT_DAILY_CAP = 8;
 
@@ -57,7 +58,7 @@ export function gate({ auto, issues, human, mainSha, nowMs = Date.now(), dailyCa
   const open = real.filter((i) => !["closed", "cancelled"].includes(state(i)));
   const alert = openAlert(open);   // 2.25.0: 같은 이유 반복 중단 알림 — 닫힐 때까지 새 계획을 쓰지 않는다
   if (alert) return { skip: true, reason: `같은 이유로 반복해서 멈춘 알림이 열려 있음 (#${alert.number}) — 원인을 고치고 닫으면 다시` };
-  const parked = open.filter((i) => state(i) === "parked");   // 사람 판단 대기 run은 막지 않고, 계획 AI에게 피하라고 알려 준다
+  const parked = open.filter((i) => state(i) === "parked" || state(i) === "held");   // 사람 판단 대기·사람이 멈춰 둔(2.265.0) run은 막지 않고, 계획 AI에게 피하라고 알려 준다
   // 2.221.0: 막는 것이 끝나는 중인 계획 하나뿐이면 미리 쓴다(prewrite.mjs)
   const blockers = open.filter((i) => C.blocksNextPlan(i, nowMs)), blocker = blockers[0], base = blockers.length === 1 ? nearlyDone(blocker, nowMs) : null;
   if (blocker && !base) {
@@ -470,7 +471,7 @@ async function context() {
   let ok = true;
   try { const have = new Set(issues.map((i) => i?.number)); issues.push(...(await gh.get("/issues?state=closed&sort=updated&direction=desc&per_page=100")).filter((i) => !have.has(i?.number))); } catch (e) { ok = false; console.log(`[plan-next] 최근 닫힌 목록 읽기 실패 (${e?.status ?? "오류"})`); }
   const failures = await readFailures(gh, issues);
-  const human = (await gh.all(`/issues?labels=${encodeURIComponent(HUMAN_LABEL)}&state=open`)).find((i) => !i.pull_request) ?? null;
+  const human = humanTodoIssue(await gh.all(`/issues?labels=${encodeURIComponent(HUMAN_LABEL)}&state=open`));
   const main = await gh.get("/git/ref/heads/main");
   const mainSha = main.object.sha;
   let source = null;   // 못 읽으면 null → 예전처럼 main이 바뀌면 다시 본다

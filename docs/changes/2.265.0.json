@@ -1,0 +1,16 @@
+{
+  "version": "2.265.0",
+  "date": "2026-12-25",
+  "engine": true,
+  "title": "사람이 멈춰 둔 계획은 저절로 다시 시작하지 않아요",
+  "items": [
+    "계기: 멈춰 두신 퀀트 계획 #748이 사용량 한도가 풀리자 혼자 다시 시작해 main까지 들어갔어요. 계획에 붙인 '사람 확인' 표시를 엔진이 보지 않았어요.",
+    "계획에 orch:human을 붙이면 한도가 풀려도, 엔진의 AI가 시작 표시를 붙여도 움직이지 않아요. 떼고 orch:go를 붙이면 멈춘 자리부터 이어 가요.",
+    "한도나 오류로 엔진이 스스로 멈춘 계획은 전처럼 저절로 이어 가요.",
+    "재발 방지: 시작·재개·순찰·원인 진단·감사·검수·합치기가 모두 멈춤 표시를 보는지, 엔진이 그 표시를 떼지 않는지 테스트가 확인해요."
+  ],
+  "dev": "reconcile.personHeld·HUMAN_LABEL 한 곳. core.runState 'held'(다른 계획을 막지 않음), reconcile({personHeld})는 finish·cancelFinal만, main start·watchOne·evaluatePR·evaluateFinal·evaluateRecheck·landOnMain·workDecision·prepare·block·startWaiting·stalePlans, pm-unblock decideUnblock, planStopLabel(감사·고치기·G7). orch:go를 붙이는 곳은 work-source.giveGo 하나. '사람 할 일' 찾기는 humanTodoIssue(계획은 뺌). 진행 중 계획에 orch:go를 붙이면 watchOne으로 바로 이어 감. 상황판 approvePlan은 orch:human을 먼저 뗌. 시험: person-hold.test, flow.test 2.265.0.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}
