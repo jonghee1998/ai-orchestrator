@@ -30,9 +30,9 @@ import { startPlan, giveGo, selfWritten, readAuto, closeHeld, asPicked, readFoun
 import { nearlyDone, prewritten, baseLost } from "./prewrite.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
 import { draftBranch, draftOn, takeDraft, startDraft, firstStep, isDraftTitle, DRAFT_STEP, DRAFT_RULE } from "./draft.mjs";   // 2.253.0 감사받는 동안 쓴 초안
-import { shortText, askText, dangerText, addSaid, DANGER_AGAIN, askAnswer, saidBlock } from "./short-path.mjs";   // 2.263.0 짧은 길
+import { shortOn, shortText, askText, dangerText, addSaid, DANGER_AGAIN, askAnswer, saidBlock } from "./short-path.mjs";   // 2.263.0 짧은 길
 import { joinOn, joinBody, joinedText } from "./join-steps.mjs";   // 2.249.0 이어지는 스텝을 한 번에
-import { previousReviews, planHash, autoNext, capAfter, goesShort, MAX_ROUNDS } from "./plan-review.mjs";
+import { previousReviews, planHash, autoNext, capAfter, goesShort, judgedShort, MAX_ROUNDS } from "./plan-review.mjs";
 import { readTestSwitches, withTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES, tellHub } from "./pm-unblock.mjs";
@@ -600,7 +600,7 @@ async function workRunsSince(n, step, since) {
 }
 /** 2.263.0: 그사이 계획 글이 바뀌어 짧은 길로 만들면 안 되면(위험한 일·경로 모름·단계가 늘어남) 표시를 지운다. 만들기를 맡기는 자리는 모두 dispatchWork를 거치므로 여기 한 곳에서 본다. 하던 고치기는 하던 길로 마친다. */
 async function leaveShort(run) {
-  const why = !run.state?.short ? null : run.plan.steps.length > 1 ? "단계가 둘 이상으로 바뀜" : C.shortBlocked(run.plan);
+  const why = !run.state?.short ? null : run.plan.steps.length > 1 ? "단계가 둘 이상으로 바뀜" : C.shortBlocked(run.plan) ?? (planHash(C.parsePlan(run.issue.body).plan) === run.state.shortHash ? null : "시작한 뒤 계획 글이 바뀜");
   if (!why) return;
   delete run.plan.short;
   await save(run, { short: null }, `▶️ Step ${run.state.step}: 이제 짧은 길로 만들 수 없는 계획이라(${why}) 보통 방법으로 만듭니다.`);
@@ -1220,8 +1220,10 @@ async function freshStart(run) {
     if (probs.length) return block(run, `화면 시안 계획 규칙에 맞지 않아 시작하지 않습니다: ${probs.map((p) => p.body.replace(/^\[자동 검사\]\s*/, "")).join(" / ")}`, null, "plan", { step: null });
   }
   // 2.249.0 [시간]: 한 줄로 이어지는 작은 스텝은 한 번에 만든다. 본문의 계획도 같은 저장에서 바뀐다(save).
-  const wasSteps = run.plan.steps.length, short = goesShort(run.issue, env);   // 2.263.0 짧은 길. 감사(plan-review)와 같은 판단
-  const joined = short ?? (joinOn(env) ? joinBody(run.issue.body) : null);
+  const wasSteps = run.plan.steps.length;
+  // 2.263.0 짧은 길. 감사(plan-review)와 같은 판단. 위험한 일이 아니라는 답은 감사 때 이 본문으로 받은 것만 쓴다(2.268.0).
+  const short = shortOn(env) && goesShort(run.issue, env, judgedShort(await gh().all(`/issues/${run.n}/comments?per_page=100`), run.plan, run.state));
+  const joined = short || (joinOn(env) ? joinBody(run.issue.body) : null);
   if (joined) {
     run.plan = short ? { ...joined.plan, short: true } : joined.plan;
     run.issue = { ...run.issue, body: joined.body };
@@ -1242,7 +1244,7 @@ async function freshStart(run) {
   await save(
     run,
     { v: 1, status: "implementing", step: 1, attempt: 1, retries: 0, pr: null, finalPr: null, passed: {}, stepInfo: {}, startedAt: now(), requestedAt: now(), reason: null, engineSha: engineSha(),
-      parallel: parallel ? cap : null, lanes: parallel ? {} : null, joined: run.joined ?? null, short: short ? true : null, askedFor: null, askSaid: null, askFix: null, askDanger: null, askHead: null, dangerOk: null, ...SCREEN_ASK_RESET },   // 2.189.0 검수 #885: 취소 뒤 재시작에 옛 화면 확인 부탁을 쓰지 않게
+      parallel: parallel ? cap : null, lanes: parallel ? {} : null, joined: run.joined ?? null, short: short ? true : null, shortHash: short ? planHash(short.plan) : null, askedFor: null, askSaid: null, askFix: null, askDanger: null, askHead: null, dangerOk: null, ...SCREEN_ASK_RESET },   // 2.189.0 검수 #885: 취소 뒤 재시작에 옛 화면 확인 부탁을 쓰지 않게
     parallel
       ? `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. 경로가 겹치지 않는 스텝은 최대 ${cap}개까지 동시에 진행합니다.${joinNote}`
       : `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. ${C.startWhoLine(first)}${C.parallelWhyNot(run.plan, cap) ? `\n\n↪ 동시 실행 안 됨: ${C.parallelWhyNot(run.plan, cap)}.` : ""}${joinNote}`,
