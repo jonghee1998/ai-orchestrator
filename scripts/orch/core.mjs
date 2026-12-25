@@ -9,7 +9,7 @@
 import { changedPaths } from "./changed-paths.mjs";
 export { changedPaths };
 import { WORDING_IMPL, WORDING_REVIEW } from "./wording.mjs";   // 2.142.0 문구 규칙
-import { shortRules, SHORT_CHECK, shortWhyNot } from "./short-path.mjs";   // 2.263.0 짧은 길
+import { shortRules, SHORT_CHECK, shortWhyNot, saidBlock } from "./short-path.mjs";   // 2.263.0 짧은 길
 import { MOCKUP_KIND, MOCKUP_PLAN_RULE, mockupProblems, mockupRules } from "./mockup.mjs";   // 2.143.0 화면 시안
 import { TIMERS, parkedSince, minutesSince, cancelledState, isPlanIssue, PLAN_STOP_LABELS, labelNames, planStopLabel } from "./reconcile.mjs";
 import { withTestSwitches, mapModelArgs } from "./test-switches.mjs";
@@ -216,7 +216,6 @@ export function validatePlan(p) {
       try: isStr(p.try) ? p.try.trim() : "",
       // 비어 있으면 넣지 않는다: 정규화 결과는 계획 해시(감사 통과 표시)에 쓰이므로, after 없는 기존 계획의 해시를 바꾸지 않는다.
       ...(p.after?.length ? { after: [...new Set(p.after)] } : {}),
-      ...(p.short === true ? { short: true } : {}),   // 2.263.0 짧은 길(엔진이 적음)
       ...(p.kind ? { kind: p.kind } : {}),   // 2.143.0: 시안만(없는 기존 계획의 해시는 그대로)
       steps: p.steps.map((s) => ({
         id: s.id,
@@ -927,7 +926,7 @@ export function reviewSeat({ sw, hasKey = true, st, memo = null, head, nowMs = D
   if (st?.codexReviewFor === head && !why && !both && sw?.codex && !(st.impl === "codex" && claudeCan)) return { route: "codex", appOnly: false, waitUntil: null, cu };
   const fell = !!why && !(why === "limit" && cu.ok && !claudeCan);
   const codexDown = hasKey === false || cu.why === "login" || why === "login";
-  const appOnly = !!sw?.codex && codexDown && !claudeCan && st?.impl !== "codex";
+  const appOnly = !!sw?.codex && codexDown && !claudeCan && st?.impl !== "codex" && !st?.short;   // 2.263.0 짧은 길은 부탁 대조를 받은 검수(직접 Codex나 Claude)만 쓴다. 앱은 우리 지시를 안 본다
   // Codex wrote this step: Claude reviews it when Claude is available (independent reviewer); while Claude is usage-limited
   // the Codex review (a separate session) reviews it so the night does not stop.
   const route = appOnly ? "codex" : st?.impl === "codex" && claudeCan ? "claude" : reviewRoute(sw ?? {}, fell || !cu.ok);
@@ -2626,7 +2625,7 @@ export function reviewPrompt(plan, stepId, baseRef, { reviewer = "claude", previ
     reviewer === "codex" ? "" : bashRule(pre ? PREREVIEW_BASH : STEP_REVIEW_BASH),   // Codex는 권한 방식이 달라 받지 않는다
     ...reviewResult(reviewer),
     plan.short ? SHORT_CHECK : "",
-    said ? `## 사용자의 답 (부탁 글과 다르면 이 답이 맞다, 다시 묻지 않는다)\n${said}` : "",   // 2.263.0
+    said ? saidBlock(said) : "",   // 2.263.0
   ].filter(Boolean).join("\n\n");
 }
 

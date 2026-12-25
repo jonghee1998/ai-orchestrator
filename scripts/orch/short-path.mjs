@@ -5,14 +5,19 @@
 //   건너뛰는 것: 계획 감사·고치기, 단계 나누기, 경우 표 채우기, 미리 검수.
 //   그대로인 것: 승인(orch:go)·취소·일시정지·한도 이어 가기·계획끼리 겹침 차례·경로와 명령 막기·독립 검수·CI·화면 사진 확인·반영.
 // 계획 감사가 없으니 검수가 부탁 글에서 요구를 직접 뽑아 맞춰 보고(SHORT_CHECK), 뜻이 정말 갈리면 사용자에게 묻고 멈춘다(asks).
-// 계획 본문의 "short": true가 표시다(엔진이 적음). 그 뒤 만들기·고치기·검수 지시는 이 표시만 본다 — 도중에 스위치를 바꿔도 하던 계획은 그대로.
+// 표시는 엔진 상태(orch-state)의 short: true이고 시작할 때마다 새로 정한다(plan-review.goesShort). 계획 글에 적혀 있어도 안 믿는다.
+// 그 뒤 만들기·고치기·검수 지시는 이 표시만 본다 — 도중에 스위치를 바꿔도 하던 계획은 그대로.
 import { onlyOn } from "./test-switches.mjs";
 
 export const shortOn = (e = {}) => onlyOn(e, "ORCH_SHORT");
 
-/** 틀리면 되돌리기 어려운 일: 돈·주문, 로그인·권한, 배포, DB 모양(목표·제목에 있으면) / 자료 지우기(지시 어디에든). 모르면 지금 길. */
-const RISKY = /주문|매매|매수|매도|체결|결제|송금|입금|출금|잔고|계좌|마이그레이션|스키마|데이터베이스|로그인|인증|비밀번호|비밀값|권한|보안|배포|삭제|초기화|(?<![\w./-])(?:orders?|trad(?:e|ing)|payments?|billing|migrations?|schema|sql|supabase|database|auth\w*|login|password|secrets?|permissions?|security|deploy\w*|delete|reset)(?![\w-])/i;
-const WIPES = /(?:데이터|자료|기록|이력|시세|테이블|행|DB|사용자|계정|파일|백업|저장된 값)[^\n.]{0,12}(?:삭제|지운다|지우고|지워|비운다|비우고|초기화)|\b(?:delete\s+from|drop\s+table|truncate)\b/i;
+/** 틀리면 되돌리기 어려운 일. 모르면 지금 길이라 넓게 잡는다(돈과 상관없는 '주문'도 걸린다). RISKY는 목표·제목, SHAPE·WIPES는 맥락·지시·완료 기준까지, RISKY_PATH는 바꿀 경로. 중단 조건은 '하지 말 일'이라 안 본다. */
+const RISKY = /주문|매매|매수|매도|체결|거래|결제|송금|입금|출금|잔고|계좌|마이그레이션|스키마|데이터베이스|테이블|컬럼|칼럼|로그인|로그아웃|회원|가입|세션|쿠키|토큰|인증|비밀번호|비밀값|권한|보안|배포|삭제|초기화|(?<![\w./-])(?:orders?|trad(?:e|ing)|payments?|billing|migrations?|schema|sql|supabase|prisma|database|db|tables?|columns?|auth\w*|log-?in|sign-?(?:in|up)|sessions?|cookies?|tokens?|password|secrets?|permissions?|security|deploy\w*|delete|reset)(?![\w-])/i;
+const SHAPE = /(?:주문|매수|매도|결제|송금|잔고)[^\n.]{0,8}(?:수량|금액|가격|크기|비율|넣|내는|낸|보내|취소|계산)|\b(?:alter|create|drop|truncate)\s+table\b|\b(?:add|drop)\s+column\b|\bdelete\s+from\b|\bdelete(?:Many|All)\b|\.delete\(\)/i;
+const WIPES = /(?:데이터|자료|기록|이력|시세|테이블|행|DB|사용자|계정|파일|백업|저장된 값)[^\n.]{0,12}(?:삭제|초기화|지우|지운|지울|지워|지웁|비우|비운|비울|비워|없애|없앤|없앨|제거|버리|버린)/i;
+const RISKY_PATH = /(?:^|[/_.-])(?:auth\w*|log-?in|sessions?|orders?|trad(?:e|es|ing)|payments?|billing|migrations?|schemas?|secrets?|deploy)(?=$|[/_.-])|\.sql$/i;
+/** 무엇을 바꾸는지 모를 만큼 넓은 경로: 저장소 전체나 코드 폴더 하나 통째. */
+const WIDE_PATH = /^(?:\.?\/?|\*\*?(?:\/\*+)?|(?:\.\/)?(?:src|app|lib|scripts|quant|supabase|packages)(?:\/(?:\*+(?:\/\*+)?)?)?)$/;
 
 /** 짧은 길로 가면 안 되는 이유. null이면 짧은 길. unwritable: 구현 AI가 못 고치는 경로인가. */
 export function shortWhyNot(plan, { riskOf, unwritable = () => false } = {}) {
@@ -20,12 +25,15 @@ export function shortWhyNot(plan, { riskOf, unwritable = () => false } = {}) {
   if (plan.kind) return "화면 시안";
   for (const s of plan.steps) {
     if (!s.paths?.length) return `스텝 ${s.id}에 바꿀 경로가 없어 위험한 일인지 모름`;
-    const bad = s.paths.find(unwritable);
+    const bad = s.paths.find(unwritable), wide = s.paths.find((p) => WIDE_PATH.test(p)), risky = s.paths.find((p) => RISKY_PATH.test(p));
     if (bad) return `구현 AI가 고칠 수 없는 경로 ${bad}`;
+    if (wide !== undefined) return `경로 '${wide}'가 너무 넓어 위험한 일인지 모름`;
+    if (risky) return `위험한 일일 수 있는 경로 ${risky}`;
     const risk = riskOf(s);
     if (risk) return risk;
   }
-  const hit = RISKY.exec([plan.goal, ...plan.steps.map((s) => s.title)].join("\n")) ?? WIPES.exec([plan.goal, ...plan.steps.flatMap((s) => [s.title, s.task, ...s.done_when])].join("\n"));
+  const all = [plan.goal, plan.context, ...plan.steps.flatMap((s) => [s.title, s.task, ...s.done_when])].join("\n");
+  const hit = RISKY.exec([plan.goal, ...plan.steps.map((s) => s.title)].join("\n")) ?? SHAPE.exec(all) ?? WIPES.exec(all);
   return hit ? `위험한 일일 수 있는 말 '${hit[0]}'` : null;
 }
 
@@ -57,6 +65,8 @@ export const SHORT_CHECK = `## 부탁 대조 (이 검수에서 가장 먼저, �
 - 드문 입력, 말투·이름·모양 차이, 한쪽이 더 자연스러운 해석, 부탁이 분명히 시킨 것은 asks가 아니다. summary 끝에 '참고:'로만 적는다.
 결과 JSON에 "asks":["…"]를 더한다(없으면 빈 배열).`;
 
+/** 사용자의 답. 그 뒤의 고치기·다시 만들기·검수 지시에 모두 들어간다. */
+export const saidBlock = (said) => `## 사용자의 답 (부탁 글과 다르면 이 답이 맞다, 다시 묻지 않는다)\n${said}`;
 export const askText = (asks) => `부탁이 두 가지로 읽혀 확인이 필요합니다. 코드는 검수와 CI를 통과했습니다.\n${asks.map((a) => `- ${a}`).join("\n")}\n\n지금대로 좋으면 그냥 이어 가면 되고, 바꾸려면 이 Issue에 어느 쪽인지 댓글로 적은 뒤 이어 가면 그대로 고칩니다.`;
 /** 멈춘 뒤 소유자가 단 댓글(엔진 글·표시 글은 뺌). 없으면 "". */
 export const askAnswer = (comments, { owner, since, logMark }) => (comments ?? [])

@@ -120,7 +120,7 @@ export function joinBody(body, { short = false } = {}) {
   if (!j) return null;
   // 빈 칸(model null, stop_if [])은 적지 않는다 — 계획 형식 검사가 model: null을 받지 않는다. needs는 []도 뜻이 있어 남긴다.
   const steps = j.plan.steps.map(({ model, stop_if, ...s }) => ({ ...s, ...(stop_if?.length ? { stop_if } : {}), ...(model ? { model } : {}) }));
-  const out = body.replace(C.planBlockRe(), () => "```json\n" + JSON.stringify({ ...raw, join: false, ...(short ? { short: true } : {}), context: j.plan.context, steps }, null, 2) + "\n```");
+  const out = body.replace(C.planBlockRe(), () => "```json\n" + JSON.stringify({ ...raw, join: false, context: j.plan.context, steps }, null, 2) + "\n```");
   if (out.length > JOIN_MAX_BODY) return null;
   const back = C.parsePlan(out);
   return back.ok && back.plan.steps.length === steps.length ? { body: out, plan: back.plan, groups: j.groups } : null;

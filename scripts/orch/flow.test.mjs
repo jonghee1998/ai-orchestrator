@@ -9879,7 +9879,7 @@ const onShort = (fn, o = {}) => onGather(async (t) => {
 test("2.263.0 [순서] 짧은 길: 단계 셋을 상한과 상관없이 하나로 합쳐 큰 모델 하나가 만들고, 검수 한 번·CI 한 번으로 main에 바로 들어간다", async () => {
   await onShort(async ({ n, write, say, landed, headOf }) => {
     const p = C.parsePlan(db.issues[n].body).plan;
-    assert.deepEqual([p.short, p.steps.length, p.steps[0].model, p.steps[0].paths], [true, 1, C.MODEL_HEAVY, ["src/s1/", "src/s2/", "src/s3/"]]);
+    assert.deepEqual([state(n).short, p.steps.length, p.steps[0].model, p.steps[0].paths], [true, 1, C.MODEL_HEAVY, ["src/s1/", "src/s2/", "src/s3/"]]);
     assert.ok(saidOn(n, /⚡ 짧은 길[^\n]*단계 3개를 하나로/));
     await write(1); assert.equal(db.issues[state(n).pr].base.ref, "main");
     await say(headOf(1));
@@ -9888,9 +9888,20 @@ test("2.263.0 [순서] 짧은 길: 단계 셋을 상한과 상관없이 하나�
 });
 
 test("2.263.0 [설정·경로] 끄거나, 돈·자료 지우기·권한 일이거나, 바꿀 경로를 모르면 지금 길 그대로다", async () => {
-  for (const [body, vars] of [[shortPlan(), { ORCH_SHORT: "" }], [shortPlan(), { ORCH_SHORT: "maybe" }], [shortPlan({ goal: "주문 수량 고치기" }), {}], [shortPlan({ goal: "오래된 시세 자료를 지운다" }), {}], [plan(3), {}]]) await onShort(async ({ n }) => {
-    const p = C.parsePlan(db.issues[n].body).plan; assert.equal(p.short, undefined); assert.equal(p.steps.length, 3);
-  }, { body, vars });
+  for (const [body, vars] of [[shortPlan(), { ORCH_SHORT: "" }], [shortPlan(), { ORCH_SHORT: "maybe" }], [shortPlan({ goal: "주문 수량 고치기" }), {}], [shortPlan({ goal: "오래된 시세 자료를 지운다" }), {}], [plan(3), {}], [`${AUTO_PLAN}\n${shortPlan()}`, {}],
+    [shortPlan({ short: true }), { ORCH_SHORT: "" }], [shortPlan({ short: true, goal: "주문 취소" }), {}]]) { db.roadmap = body.startsWith(AUTO_PLAN) ? [{ id: "1", title: "t", status: "doing" }] : null; await onShort(async ({ n }) => {
+    assert.ok(!state(n).short, `${JSON.stringify(vars)} ${body.slice(0, 200)}`); assert.equal(C.parsePlan(db.issues[n].body).plan.steps.length, 3);
+  }, { body, vars }); db.roadmap = null; }
+});
+
+test("2.263.0 [되풀이] 짧은 길로 시작했다 취소하고, 스위치를 끄거나 위험한 일·경로 모르는 일로 고쳐 다시 시작하면 지금 길로 간다", async () => {
+  for (const [vars, edit] of [[{ ORCH_SHORT: "off" }, (p) => p], [{}, (p) => ({ ...p, goal: "주문 취소를 고친다" })], [{}, (p) => ({ ...p, steps: p.steps.map(({ paths, ...s }) => s) })]]) await onShort(async ({ n }) => {
+    const issue = db.issues[n]; assert.equal(state(n).short, true);
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue }); assert.equal(state(n).status, "cancelled");
+    issue.body = issue.body.replace(C.planBlockRe(), (_, j) => "```json\n" + JSON.stringify(edit(JSON.parse(j))) + "\n```");
+    await withSwitches({ ORCH_SHORT: "on", ...vars }, () => go(issue));
+    assert.deepEqual([state(n).status, !!state(n).short], ["implementing", false]);
+  });
 });
 
 test("2.263.0 [경우] 뜻이 갈리면 합치지 않고 멈춰 묻는다: PM AI를 부르지 않고, 답 없이 이어 가면 그대로 통과, 답하면 그 답으로 고치고 다시 묻지 않는다", async () => {
@@ -9907,6 +9918,22 @@ test("2.263.0 [경우] 뜻이 갈리면 합치지 않고 멈춰 묻는다: PM AI
     await say(H("b7f1"), { asks });
     assert.equal(state(n).status, "done", "한 계획에 한 번만 묻는다");
   });
+  // 고칠 횟수가 남지 않았어도 사용자의 답은 고친다(실패로 세지 않음)
+  await onShort(async ({ n, write, say, headOf }) => {
+    await write(1); await say(headOf(1), { asks }); db.addComment(n, "MK로 해 줘", { login: "o" }); await go(db.issues[n]);
+    assert.deepEqual([state(n).status, state(n).retries], ["fixing", 0]); assert.ok(saidOn(n, /사용자가 다른 쪽을 골랐습니다/)); assert.ok(!saidOn(n, /검증 실패/));
+  }, { body: shortPlan({ max_retries: 0 }) });
+});
+
+test("2.263.0 [경로] 짧은 길은 Codex 앱만의 통과로 합치지 않는다: 직접 Codex의 부탁 대조를 기다리고, 그것이 실패하면 Claude가 본다", async () => {
+  for (const ok of [true, false]) await onShort(async ({ n, write, say, landed, headOf }) => {
+    await write(1); await appOnlySays(n, headOf(1));
+    assert.deepEqual([landed().length, state(n).codexReviewFor], [0, headOf(1)], "앱이 먼저 통과시켜도 직접 검수를 부르고 기다린다");
+    if (ok) await codexSays(state(n).pr, headOf(1), "completed", false); else { await say(headOf(1), { verdict: "ERROR", summary: "runner failed", reviewer: "codex" }); assert.deepEqual([landed().length, state(n).claudeReviewFor], [0, headOf(1)]); await say(headOf(1)); }
+    assert.equal(state(n).status, "done"); assert.equal(landed().length, 1);
+  }, { vars: { ORCH_CODEX: "on" } });
+  const seat = (st) => C.reviewSeat({ sw: { codex: true, opus: true }, hasKey: false, head: "h", st: { claudeLimitedUntil: new Date(Date.now() + 3600_000).toISOString(), ...st } });
+  assert.equal(seat({}).appOnly, true); assert.deepEqual([seat({ short: true }).appOnly, seat({ short: true }).route, !!seat({ short: true }).waitUntil], [false, "claude", true], "Claude 한도면 풀릴 때까지 기다린다");
 });
 
 test("2.263.0 [순서] 짧은 길 + 사진 확인: 화면이 바뀌면 소유자가 사진을 확인한 뒤에만 main에 들어간다", async () => {
@@ -9928,6 +9955,11 @@ test("2.263.0 [순서] 짧은 길 + 사진 확인: 화면이 바뀌면 소유자
 test("2.263.0 [경로] 구현 준비: 짧은 길이면 지시가 짧고, 경우 표·미리 검수를 건너뛰는 표시가 남고, 미리 검수 지시는 없다. 끄면 지시에 짧은 길 말이 없다", async () => {
   const on = await prepareModel(shortPlan(), { ORCH_SHORT: "on", ORCH_CODEX: "off" }), off = await prepareModel(shortPlan(), { ORCH_CODEX: "off" });
   assert.match(on.prompt, /이 대화 하나에서 끝까지[\s\S]*### 3부[\s\S]*## 부탁 대조/); assert.doesNotMatch(on.prompt, /CASES\.md/);
-  assert.equal(on.file("orch-mockup"), ""); assert.equal(on.file("review-base.md"), null); assert.match(on.model, /opus/);
+  assert.equal(on.file("orch-mockup"), "짧은 길"); assert.equal(on.file("review-base.md"), null); assert.match(on.model, /opus/);
   assert.match(on.prompt, /`\.github\/`·`scripts\/orch\/`/); assert.doesNotMatch(off.prompt, /짧은 길|부탁 대조/); assert.equal(off.file("orch-mockup"), null); assert.ok(off.file("review-base.md"));
+  // 나눠 쓰기를 함께 켜도 짧은 길에는 붙지 않고, 답을 받은 뒤 다시 만들 때 그 답이 지시에 들어간다
+  const big = JSON.parse(/```json\n([\s\S]*?)```/.exec(shortPlan())[1]); big.steps[0].task = "가".repeat(5000); const body = "```json\n" + JSON.stringify(big) + "\n```", split = { ORCH_SPLIT_WRITE: "on", ORCH_CODEX: "off" };
+  const said = ({ n }) => { const i = db.issues[n]; i.body = i.body.replace('"askSaid":null', '"askSaid":"답: MK"'); };
+  const both = await prepareModel(body, { ORCH_SHORT: "on", ...split }, { before: said }); assert.ok(!both.prompt.includes(SPLIT_RULE)); assert.match(both.prompt, /## 사용자의 답[^\n]*\n답: MK/);
+  assert.ok((await prepareModel(body, split)).prompt.includes(SPLIT_RULE), "짧은 길이 아니면 예전처럼 붙는다");
 });

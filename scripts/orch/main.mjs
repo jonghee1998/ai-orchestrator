@@ -30,9 +30,9 @@ import { startPlan, selfWritten, readAuto, closeHeld, asPicked, readFound, nextU
 import { nearlyDone, prewritten, baseLost } from "./prewrite.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
 import { draftBranch, draftOn, takeDraft, startDraft, firstStep, isDraftTitle, DRAFT_STEP, DRAFT_RULE } from "./draft.mjs";   // 2.253.0 감사받는 동안 쓴 초안
-import { shortOn, shortText, askText, askAnswer } from "./short-path.mjs";   // 2.263.0 짧은 길
+import { shortText, askText, askAnswer, saidBlock } from "./short-path.mjs";   // 2.263.0 짧은 길
 import { joinOn, joinBody, joinedText } from "./join-steps.mjs";   // 2.249.0 이어지는 스텝을 한 번에
-import { previousReviews, planHash, autoNext, capAfter, MAX_ROUNDS } from "./plan-review.mjs";
+import { previousReviews, planHash, autoNext, capAfter, goesShort, MAX_ROUNDS } from "./plan-review.mjs";
 import { readTestSwitches, withTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES, tellHub } from "./pm-unblock.mjs";
@@ -116,7 +116,7 @@ async function loadRun(n, c = gh()) {
   return {
     n: Number(n),
     issue,
-    plan: parsed.ok ? groupView(parsed.plan, state) : null,
+    plan: parsed.ok ? { ...groupView(parsed.plan, state), ...(state?.short === true ? { short: true } : {}) } : null,   // 2.263.0 짧은 길 표시는 엔진 상태에만 있다(계획 글에 적혀 있어도 안 믿음)
     wholePlan: parsed.ok ? parsed.plan : null,   // 2.259.0: 모아 검수하는 동안 plan의 지금 스텝은 모은 스텝을 더한 보기. 저장·보고는 원래 계획으로
     planError: parsed.ok ? null : parsed.error,
     state,
@@ -1064,7 +1064,7 @@ async function startRun(run, sender) {
       const said = askAnswer(await gh().all(`/issues/${run.n}/comments`), { owner: OWNER, since: st.blockedAt, logMark: C.LOG_MARK });
       await save(run, { status: "reviewing", reason: null, askSaid: said ? `${st.reason}\n\n답: ${said}`.slice(0, 4000) : null, ...pinNow() }, said ? "▶️ 재개: 답해 주신 대로 고칩니다." : "▶️ 재개: 지금 만든 그대로 이어 갑니다.");
       await markRunning(run);
-      if (said) return onFail(await loadRun(run.n), pr, "사용자가 다른 쪽을 골랐습니다", { note: `사용자의 답(이대로 고친다):\n${said}` });
+      if (said) return onFail(await loadRun(run.n), pr, "사용자가 다른 쪽을 골랐습니다", { free: true, note: `사용자의 답(이대로 고친다):\n${said}` });
       return evaluatePR(pr.number);
     } else if (st.blockKind === "review" && pr?.state === "open") {
       await save(run, { status: "reviewing", reason: null, reviewRequestedAt: now(), nudged: [], claudeReviewFor: null, codexReviewFor: null, codexFallbackFor: null, codexFallbackWhy: null, claudeRetried: [], ...pinNow() },
@@ -1200,14 +1200,14 @@ async function freshStart(run) {
     if (probs.length) return block(run, `화면 시안 계획 규칙에 맞지 않아 시작하지 않습니다: ${probs.map((p) => p.body.replace(/^\[자동 검사\]\s*/, "")).join(" / ")}`, null, "plan", { step: null });
   }
   // 2.249.0 [시간]: 한 줄로 이어지는 작은 스텝은 한 번에 만든다. 본문의 계획도 같은 저장에서 바뀐다(save).
-  const wasSteps = run.plan.steps.length, notShort = shortOn(env) ? C.shortBlocked(run.plan) : "꺼짐";   // 2.263.0 짧은 길
-  const joined = !notShort ? joinBody(run.issue.body, { short: true }) : joinOn(env) ? joinBody(run.issue.body) : null;
+  const wasSteps = run.plan.steps.length, short = goesShort(run.issue, env);   // 2.263.0 짧은 길. 감사(plan-review)와 같은 판단
+  const joined = short ?? (joinOn(env) ? joinBody(run.issue.body) : null);
   if (joined) {
-    run.plan = joined.plan;
+    run.plan = short ? { ...joined.plan, short: true } : joined.plan;
     run.issue = { ...run.issue, body: joined.body };
     run.joined = joined.groups;
   }
-  const joinNote = !joined ? "" : `\n\n${joined.plan.short ? shortText(wasSteps) : joinedText(joined.groups)}`;
+  const joinNote = !joined ? "" : `\n\n${short ? shortText(wasSteps) : joinedText(joined.groups)}`;
   const main = await gh().get("/git/ref/heads/main");
   try {
     await gh().post("/git/refs", { ref: `refs/heads/${C.runBranch(run.n)}`, sha: main.object.sha }, { retry: true });
@@ -1222,7 +1222,7 @@ async function freshStart(run) {
   await save(
     run,
     { v: 1, status: "implementing", step: 1, attempt: 1, retries: 0, pr: null, finalPr: null, passed: {}, stepInfo: {}, startedAt: now(), requestedAt: now(), reason: null, engineSha: engineSha(),
-      parallel: parallel ? cap : null, lanes: parallel ? {} : null, joined: run.joined ?? null, ...SCREEN_ASK_RESET },   // 2.189.0 검수 #885: 취소 뒤 재시작에 옛 화면 확인 부탁을 쓰지 않게
+      parallel: parallel ? cap : null, lanes: parallel ? {} : null, joined: run.joined ?? null, short: short ? true : null, askedFor: null, askSaid: null, ...SCREEN_ASK_RESET },   // 2.189.0 검수 #885: 취소 뒤 재시작에 옛 화면 확인 부탁을 쓰지 않게
     parallel
       ? `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. 경로가 겹치지 않는 스텝은 최대 ${cap}개까지 동시에 진행합니다.${joinNote}`
       : `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. ${C.startWhoLine(first)}${C.parallelWhyNot(run.plan, cap) ? `\n\n↪ 동시 실행 안 됨: ${C.parallelWhyNot(run.plan, cap)}.` : ""}${joinNote}`,
@@ -1448,7 +1448,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
         return { run, pr, codex: dv, fallback: false };
       }
     }
-  } else if (route === "codex" && (st.codexReviewFor === pr.head.sha || (codex.result === "pass" && (st.nudged ?? []).includes(pr.head.sha)))) {
+  } else if (route === "codex" && (st.codexReviewFor === pr.head.sha || (codex.result === "pass" && (st.short || (st.nudged ?? []).includes(pr.head.sha))))) {
     // 2.93.0: 엔진이 이 head에 Codex 직접 검수를 요청했으면 그 판정도 본다. 전에는 Codex 앱이 '지적 없음'을 먼저 내면
     // 직접 검수의 FAIL(실제 지적)을 버리고 합쳤다(Quant #487·#482, ai-teaching #297, 대시보드 #180·#169).
     // 둘 중 하나라도 FAIL이면 수정 라운드. 직접 검수가 아직이면 기다린다 — 40분 무응답이면 순찰 R3이 한 번 더 요청하고,
@@ -1530,6 +1530,10 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
   if (d.action === "wait") return { run, pr, codex: review.source === "codex" ? review : codex, fallback: review.source === "claude" };
   if (d.action === "block") return block(run, d.reason, codex.url ?? pr.html_url, "review");
   // 2.106.0: Codex 앱이 사용량 한도로 이 head를 검수하지 못했으면(codexVerdict status usage_limit) 통과 기록에 따로 남긴다.
+  if (d.action === "pass" && run.plan.short && review === codex) {   // 2.263.0: 앱만의 통과는 부탁 대조를 안 한 것 → Claude가 본다
+    await save(run, { codexFallbackFor: pr.head.sha, codexFallbackWhy: "error" }, "🔁 Codex 직접 검수가 판정을 내지 못했습니다. 짧은 길은 부탁과 맞춰 본 검수가 있어야 해서 Claude(Opus) 검수로 넘깁니다.");
+    return evaluatePR(prNumber);
+  }
   if (d.action === "pass" && run.plan.short && review.asks?.length && !st.askedFor) return block(run, askText(review.asks), pr.html_url, "ask", { askedFor: pr.head.sha });   // 2.263.0 한 계획에 한 번만
   if (d.action === "pass") return onPass(run, pr, review.source === "claude" ? "claude" : "codex", { appLimit: codex.status === "usage_limit", appOnly: review === codex });
   // 2.164.0: 검수는 통과·대기인데 검사가 시간 초과·취소나 설치 단계 실패로만 끝났으면 고치지 않고 한 번 다시 돌린다(검수 FAIL이면 어차피 고침).
@@ -2973,11 +2977,11 @@ async function postCiLog(prNumber, head, checkRuns) {
   }
 }
 
-async function onFail(run, pr, reason, { redesign = null, note = null } = {}) {
+async function onFail(run, pr, reason, { redesign = null, note = null, free = false } = {}) {   // free(2.263.0): 실패가 아니라 사용자의 답으로 고침 — 횟수에 넣지 않는다
   await clearReviewHold(run);
   const st = run.state;
   const max = run.plan.max_retries;
-  if ((st.retries ?? 0) >= max) {
+  if (!free && (st.retries ?? 0) >= max) {
     return block(run, `검증 ${st.retries + 1}회 연속 실패 (${reason})`, pr.html_url, "work");
   }
   // 2.105.0: PM이 바로 볼 수 있을 때만(자동 모드·PM 모델 켜짐·관문 열림·자동 재개 횟수 남음) 앞당긴다. 아니면 지금처럼 고치기.
@@ -2985,8 +2989,8 @@ async function onFail(run, pr, reason, { redesign = null, note = null } = {}) {
     log(`#${run.n} step ${st.step}: ${redesign.why} -> PM redesign`);
     return block(run, `${C.REDESIGN_PREFIX}: ${reason} — ${redesign.why}. 같은 방식으로 세 번째 고치기 대신 PM이 방식·범위를 다시 정합니다`, pr.html_url, "work");
   }
-  await save(run, { status: "fixing", retries: (st.retries ?? 0) + 1, fixFrom: pr.head.sha, requestedAt: now(), fixNote: note },   // 2.143.0 fixNote: 검수 댓글이 없는 실패(화면 시안)의 이유를 고치기 지시에
-    `${verifyFailText(st.step, reason)}. Claude에게 수정을 맡겼습니다 (${(st.retries ?? 0) + 1}/${max}).`);
+  await save(run, { status: "fixing", retries: (st.retries ?? 0) + (free ? 0 : 1), fixFrom: pr.head.sha, requestedAt: now(), fixNote: note },   // 2.143.0 fixNote: 검수 댓글이 없는 실패(화면 시안)의 이유를 고치기 지시에
+    free ? `✏️ Step ${st.step}: ${reason}. Claude에게 수정을 맡겼습니다.` : `${verifyFailText(st.step, reason)}. Claude에게 수정을 맡겼습니다 (${(st.retries ?? 0) + 1}/${max}).`);
   await dispatchWork(run, "fix");
 }
 
@@ -3490,7 +3494,7 @@ async function prepare() {
       drafted = !!d;
     }
     // 2.262.0 [시간]: 이어 쓸 초안이 없으면 코드와 테스트를 동시에 쓰게 한다(Codex는 하위 AI를 부르지 못해 직접 쓴다 — 지시에 있음)
-    if (!drafted && !isMockup(run.plan) && splitStep(run.plan.steps.find((s) => s.id === step), { on: splitOn(env), attempt: st.attempt ?? 1 })) prompt += `\n\n${SPLIT_RULE}`;
+    if (!drafted && !isMockup(run.plan) && !run.plan.short && splitStep(run.plan.steps.find((s) => s.id === step), { on: splitOn(env), attempt: st.attempt ?? 1 })) prompt += `\n\n${SPLIT_RULE}`;
   } else if (st.mergeMain) {
     // 최종 PR 충돌 해결: run 브랜치에 main을 합쳐 두고(충돌 표시 남김) Claude가 푼다. 패치노트 충돌은 기존 규칙으로 먼저 정리.
     const pr = await gh().get(`/pulls/${st.pr}`);
@@ -3549,6 +3553,7 @@ async function prepare() {
     prompt = withToolGuide(prompt, run.plan, step, "fix", ci.failed);
   }
   if (mode === "implement") prompt = withToolGuide(prompt, run.plan, step, "implement", []);
+  if (st.askSaid) prompt += `\n\n${saidBlock(st.askSaid)}`;   // 2.263.0: 답한 뒤의 모든 고치기·다시 만들기에
 
   setOutput("skip", "false");
   setOutput("branch", branch);
@@ -3557,7 +3562,7 @@ async function prepare() {
   // 정식 검수와 같은 지시를 쓰려고 여기서 만들어 둔다. 변경 범위 기준은 이 작업의 시작 커밋.
   // 2.143.0 화면 시안: 미리 검수(검수 지시 파일이 없으면 건너뜀)·경우 표 검사를 하지 않는다는 표시. 금지 문구·검증 명령 검사는 그대로.
   // 2.263.0 짧은 길도 같다(경우 표·미리 검수 없음).
-  if (isMockup(run.plan) || run.plan.short) { try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", MOCKUP_MARK), ""); } catch (e) { log(`시안 표시 못 남김: ${e.message}`); } }
+  if (isMockup(run.plan) || run.plan.short) { try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", MOCKUP_MARK), run.plan.short ? "짧은 길" : "화면 시안"); } catch (e) { log(`시안 표시 못 남김: ${e.message}`); } }
   // 2.206.0: 다른 스텝이 맡지 않은 문서를 빠뜨렸는지 구현 직후에 보도록(case-check.docMisses) 아직 안 끝난 스텝의 경로를 남긴다.
   else try { fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", C.LATER_PATHS_FILE), JSON.stringify(C.laterPaths(run.plan, step, run.state?.passed ?? st.passed))); } catch (e) { log(`남은 스텝 경로 못 남김: ${e.message}`); }
   if (mode === "implement" && !isMockup(run.plan) && !run.plan.short) {

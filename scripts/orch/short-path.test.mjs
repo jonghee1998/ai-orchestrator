@@ -6,7 +6,7 @@ import fs from "node:fs";
 import * as C from "./core.mjs";
 import { shortOn, askAnswer } from "./short-path.mjs";
 import { PLAN_MARK } from "./prewrite.mjs";
-import { decide } from "./plan-review.mjs";
+import { decide, reviewComment } from "./plan-review.mjs";
 
 const mk = (o = {}, st = {}) => ({ goal: "카드에 날짜를 보인다", context: "", max_retries: 3, steps: [{ id: 1, title: "날짜 줄", task: "날짜를 한 줄 더한다", done_when: ["테스트 통과"], stop_if: [], paths: ["src/a.mjs"], ...st }], ...o });
 
@@ -15,16 +15,25 @@ test("2.263.0 [설정·빈 값] on일 때만 켬, 비었거나 모르는 값이�
   for (const v of [undefined, "", "off", "0", "maybe"]) assert.equal(shortOn({ ORCH_SHORT: v }), false, String(v));
 });
 
-test("2.263.0 [경로·없음] 돈·주문, 자료 지우기, 로그인·권한, 배포, 엔진 파일, 경로 모름, 시안은 지금 길로 간다", () => {
-  assert.equal(C.shortBlocked(mk()), null);
-  for (const p of [mk({ goal: "매수 주문 크기를 바꾼다" }), mk({}, { title: "로그인 화면 고치기" }), mk({}, { task: "오래된 기록을 지우고 새로 쓴다" }), mk({}, { task: "DELETE FROM prices 를 돌린다" }), mk({}, { paths: ["src/lib/auth/x.ts"] }), mk({}, { paths: ["scripts/orch/a.mjs"] }),
-    mk({}, { paths: ["supabase/migrations/1.sql"] }), mk({}, { paths: undefined }), mk({ kind: "mockup" }), mk({ steps: [] }), null]) assert.ok(C.shortBlocked(p), JSON.stringify(p));
+test("2.263.0 [경로·없음] 돈·주문, 자료 지우기, DB 모양, 로그인·권한, 배포, 엔진 파일, 모르거나 넓은 경로, 시안은 지금 길로 간다", () => {
+  for (const p of [mk(), mk({ goal: "기록 표를 접는다", context: "로그인한 뒤 보는 화면" }), mk({}, { stop_if: ["데이터를 지워야 하면 멈춘다"] }), mk({}, { paths: ["src/components/a/", "docs/"] })]) assert.equal(C.shortBlocked(p), null, JSON.stringify(p));
+  for (const goal of ["매수 주문 크기를 바꾼다", "오래된 시세 자료 지우기", "옛 기록을 지웁니다", "prices 테이블에 컬럼 추가", "DB에 열 더하기", "세션 쿠키 기간 늘리기", "토큰 검사 바꾸기", "회원가입 고치기", "로그인 화면 고치기", "운영 배포 고치기", "delete old rows"]) assert.ok(C.shortBlocked(mk({ goal })), goal);
+  for (const task of ["오래된 기록을 지우고 새로 쓴다", "오래된 기록을 지우는 버튼을 넣는다", "30일 지난 행을 모두 없앤다", "사용자 데이터를 제거한다", "prisma.record.deleteMany 를 부른다", "DELETE FROM prices 를 돌린다", "ALTER TABLE prices ADD COLUMN x", "주문 수량 계산을 두 배로 바꾼다"]) assert.ok(C.shortBlocked(mk({}, { task })), task);
+  for (const p of ["src/lib/auth/x.ts", "src/app/api/_auth.ts", "src/lib/order.ts", "src/trading/x.ts", "scripts/orch/a.mjs", "supabase/migrations/1.sql", ".", "./", "src/", "src/**", "**"]) assert.ok(C.shortBlocked(mk({}, { paths: [p] })), p);
+  for (const p of [mk({ context: "운영 데이터를 삭제한다" }), mk({}, { paths: undefined }), mk({ kind: "mockup" }), mk({ steps: [] }), null]) assert.ok(C.shortBlocked(p), JSON.stringify(p));
 });
 
 test("2.263.0 [순서] 켜면 시킨 계획은 AI 감사 없이 바로 넘어가고, 끄거나 위험한 일이거나 엔진이 스스로 찾은 일이면 지금처럼 감사한다", () => {
   const issue = (p, o = {}) => ({ number: 1, state: "open", title: "[plan] x", labels: [], body: "```json\n" + JSON.stringify(p) + "\n```", ...o }), who = (i, env) => decide({ issue: i, comments: [], env, hasCodexKey: false }).reviewer;
   assert.equal(who(issue(mk()), { ORCH_SHORT: "on" }), "mechanical"); assert.equal(who(issue(mk()), {}), "claude"); assert.equal(who(issue(mk({ goal: "주문 취소" })), { ORCH_SHORT: "on" }), "claude");
   assert.equal(who(issue(mk(), { body: `${PLAN_MARK}\n${issue(mk()).body}` }), { ORCH_SHORT: "on" }), "claude");
+  // 합칠 수 없는 계획(경로 20개 넘음, 본문이 너무 김)은 처음부터 AI 감사를 받는다
+  const wide = (k, task = "한다") => mk({ steps: Array.from({ length: 2 }, (_, i) => ({ ...mk().steps[0], id: i + 1, task, paths: Array.from({ length: k }, (_, j) => `src/s${i}/f${j}.mjs`) })) });
+  assert.equal(who(issue(wide(10)), { ORCH_SHORT: "on" }), "mechanical"); for (const p of [wide(11), wide(1, "가".repeat(30_000))]) assert.equal(who(issue(p), { ORCH_SHORT: "on" }), "claude");
+  // 자동 검사만 한 라운드는 감사로 세지 않는다: 위험한 일로 고친 계획은 AI 감사를 받는다
+  const round = (reviewer) => [{ user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, body: reviewComment({ round: 1, hash: "x", reviewer, review: { verdict: "OK", summary: "s", findings: [] }, runUrl: "u" }) }];
+  const next = (reviewer) => decide({ issue: issue(mk({ goal: "주문 취소를 고친다" })), comments: round(reviewer), env: { ORCH_SHORT: "on" }, hasCodexKey: false });
+  assert.deepEqual([next("mechanical").reviewer, next("mechanical").round, next("claude").skip], ["claude", 2, true]);
 });
 
 test("2.263.0 [없음·잘림] 검수 답의 asks만 받아 판정 댓글로 오가고, 짧은 길이 아니면 검수 지시와 답 모양이 그대로다", () => {

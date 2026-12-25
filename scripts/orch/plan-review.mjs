@@ -18,6 +18,7 @@ import { readImpactMap } from "./tool-guide.mjs";
 import { reviseNote } from "./reconcile.mjs";
 import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { planBase, baseNote } from "./prewrite.mjs";
+import { joinBody } from "./join-steps.mjs";
 import { auditFixOn, auditFixReady, auditFixText, rememberPlain } from "./plan-revise.mjs";
 import { shortOn, shortWhyNot } from "./short-path.mjs";   // 2.263.0
 import { selfWritten, readPhases, roadmapCheck, startPlan } from "./work-source.mjs";
@@ -68,14 +69,15 @@ export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = 
   const hash = planHash(parsed.plan);
   const prev = previousReviews(comments);
   if (prev.at(-1)?.hash === hash) return { skip: true, reason: "이 계획은 이미 감사함 (본문 변경 없음)" };
-  if (prev.length >= MAX_ROUNDS) return { skip: true, reason: `감사 ${MAX_ROUNDS}라운드를 모두 사용함` };
-  if (prev.length && prev.length >= capAfter(parsed.plan, prev.at(-1))) return { skip: true, reason: "작은 계획(스텝 2개 이하, 큰 지적 없음)이라 감사는 1회만" };
+  const audited = prev.filter((r) => r.reviewer !== "mechanical");   // 2.263.0: 자동 검사만 한 라운드는 감사로 세지 않는다(짧은 길로 가려다 위험한 일로 고친 계획도 AI 감사를 받게)
+  if (audited.length >= MAX_ROUNDS) return { skip: true, reason: `감사 ${MAX_ROUNDS}라운드를 모두 사용함` };
+  if (audited.length && audited.length >= capAfter(parsed.plan, audited.at(-1))) return { skip: true, reason: "작은 계획(스텝 2개 이하, 큰 지적 없음)이라 감사는 1회만" };
   const sw = C.readSwitches(env);
   if (sw.paused) return { skip: true, reason: "전체 일시정지 중" };
   if (sw.lock) return { skip: true, reason: sw.lock };   // 2.103.0 주간 사용량 잠금
   // 2.143.0 화면 시안: AI 감사 없이 자동 검사(lintPlan: 한 단계·화면 파일만)로만 판정한다 — 사진까지 빨리 가게.
   // 2.263.0 짧은 길: 감사 없이 바로(시킨 일만 — 스스로 찾은 일은 로드맵 일인지 감사가 봐야 한다).
-  if (parsed.plan.kind === "mockup" || goesShort(issue, parsed.plan, env)) return { skip: false, round: prev.length + 1, reviewer: "mechanical", hash, plan: parsed.plan, previous: prev.at(-1) ?? null };
+  if (parsed.plan.kind === "mockup" || goesShort(issue, env)) return { skip: false, round: prev.length + 1, reviewer: "mechanical", hash, plan: parsed.plan, previous: prev.at(-1) ?? null };
   // 2.36.0: 저장소 Codex 한도 메모가 아직 유효하면 Codex를 시도하지 않고 바로 Claude가 감사한다.
   // 2.150.0: "지금 Codex를 쓸 수 있나"는 core.codexUsable 한 곳 판단.
   const codexOk = C.codexUsable({ sw, hasKey: !!hasCodexKey, memoUntil: codexLimitedUntil, nowMs }).ok;
@@ -87,7 +89,11 @@ export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = 
   return { skip: false, round: prev.length + 1, reviewer, hash, plan: parsed.plan, previous: last ? { ...last, ...(notes ? { notes } : {}), ...(prev.length >= 2 && prev.slice(-2).every(auditedBefore) ? { twice: true } : {}) } : null };
 }
 
-export const goesShort = (issue, plan, e) => shortOn(e) && !selfWritten(issue) && !C.shortBlocked(plan);
+/** 2.263.0 짧은 길로 갈 계획이면 하나로 합친 것, 아니면 null. 감사를 건너뛸지와 시작할 때 합칠지를 이 한 곳이 정한다 — 못 합치면 처음부터 AI 감사를 거치는 지금 길. */
+export function goesShort(issue, e) {
+  const p = shortOn(e) && !selfWritten(issue) ? C.parsePlan(issue?.body) : null;
+  return p?.ok && !C.shortBlocked(p.plan) ? joinBody(issue.body, { short: true }) : null;
+}
 
 export const REVIEW_SCHEMA = {
   type: "object",
