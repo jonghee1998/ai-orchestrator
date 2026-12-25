@@ -319,7 +319,7 @@ async function publish() {
     plan = parsed.ok ? parsed.plan : null;
     const lint = plan ? C.lintPlan(plan, readImpactMap()) : [];
     linted = lint.length > 0;
-    // 2.263.0 짧은 길: 지적을 적어만 두고 바로 시작한다. AI 없이 감사한 것이 시안인지 짧은 길인지는 감사할 때의 그 본문으로만 가른다 — 감사하는 사이 본문이 바뀌거나 깨졌으면 판정하지 않는다(2.266.0 changed).
+    // 2.263.0 짧은 길: 지적을 적어만 두고 바로 시작한다. AI 없이 감사한 것이 시안인지 짧은 길인지는 감사할 때의 그 본문으로만 가른다 — 감사하는 사이 보통 계획으로 바뀌거나 깨졌으면 판정하지 않고(2.266.0 changed), 바뀐 본문이 시안이면 예전처럼 시안으로 판정한다(지적이 있으면 수정 필요).
     const short = mechanical && !!plan && !plan.kind && planHash(plan) === env.HASH;
     if (short) review.summary = SHORT_SUMMARY;
     // 2.266.0: AI 없이 넘기려던 사이 보통 계획으로 바뀌거나 본문이 깨졌으면 판정하지 않는다 — 본문을 고친 이벤트가 새 본문을 처음부터 다시 감사한다(짧은 길에서 위험한 일로 바뀐 계획이 감사 없이 시작되지 않게).
