@@ -59,8 +59,8 @@ export const DENIED_WARN = 10;
 /** 2.96.0: 멈춘 계획을 사람에게 알리는 시각(시간). PM 자동 재개는 멈춘 뒤 30분 안(parkMin)에 끝나므로 그 뒤는 사람 몫. 점검 간격(3시간)과 같게. */
 export const WAIT_TELL_H = 3;
 /** 2.193.0: 사람 몫인 중단 종류(reconcile HUMAN_BLOCK_KINDS)마다 알림에 적는 이유. 새 종류가 생기면 여기에도 넣는다(health.test가 목록과 맞는지 확인). */
-export const HUMAN_KIND_WHY = { final: "최종 PR 문제(사람 판단)", branch: "지워진 통합 브랜치(사람 판단)", plan: "계획 형식 문제(사람 판단)", start: "시작이 세 번 끊김(사람 판단)", ask: "부탁이 두 가지로 읽힘(사용자 답)" };
-/** 2.193.0: 사람 몫이 처음부터 분명한 중단 종류(최종 PR 문제·지워진 통합 브랜치·시작이 하루 세 번 끊김·계획 형식 문제·부탁이 두 가지로 읽힘)면 그 이유, 아니면 null. PM 결론은 댓글을 읽어야 해 checkRepo가 본다. */
+export const HUMAN_KIND_WHY = { final: "최종 PR 문제(사람 판단)", branch: "지워진 통합 브랜치(사람 판단)", plan: "계획 형식 문제(사람 판단)", start: "시작이 세 번 끊김(사람 판단)", ask: "합치기 전에 사용자에게 물음(두 가지로 읽히거나 위험한 일)" };
+/** 2.193.0: 사람 몫이 처음부터 분명한 중단 종류(최종 PR 문제·지워진 통합 브랜치·시작이 하루 세 번 끊김·계획 형식 문제·합치기 전에 사용자에게 물음)면 그 이유, 아니면 null. PM 결론은 댓글을 읽어야 해 checkRepo가 본다. */
 export function humanNow(issue) {
   const st = runStateOf(issue?.body, issue?.number);
   return st && HUMAN_BLOCK_KINDS.includes(st.blockKind) ? (HUMAN_KIND_WHY[st.blockKind] ?? "사람 판단") : null;

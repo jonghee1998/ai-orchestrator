@@ -20,8 +20,8 @@ const MONEY = "주문|매매|매수|매도|체결|거래|결제|송금|입금|�
 const RISKY = new RegExp(`${MONEY}|${ACCESS}|${SHAPE}|배포|삭제|초기화|(?<![\\w./-])(?:orders?|trad(?:e|ing)|payments?|billing|migrations?|schema|sql|supabase|prisma|database|db|tables?|columns?|o?auth\\w*|log-?(?:in|out)|sign-?(?:in|up|out)|sessions?|cookies?|tokens?|password|secrets?|permissions?|security|deploy\\w*|delete|remove|purge|wipe|truncate|reset)(?![\\w-])`, "i");
 const near = (nouns, n, verbs) => `(?:${nouns})[^\\n.]{0,${n}}(?:${verbs})`;
 // 동사는 줄기만: '지우는·지운다·지운 뒤·지울·지워'가 다 걸리고 '지우지 않는다'만 뺀다
-const WIPE = "삭제(?!하지|된)|초기화(?!하지)|지우(?!지)|지운|지울|지웁|지워(?!지)|비우(?!지)|비운|비울|비워|없애(?!지)|없앤|없앨|제거(?!하지|된)|버리(?!지)|버린|버릴|버려";
-const CHANGE = "추가(?!하지)|더하(?!지)|더한|더해|넣(?!지)|빼(?!지)|뺀|뺄|바꾸(?!지)|바꾼|바꿔|바꿀|만들(?!지)|만든|늘리(?!지)|늘린|늘려|줄이(?!지)|줄인|줄여|고치(?!지)|고친|고쳐|옮기(?!지)|옮긴";
+const WIPE = "삭제(?!하지(?!만)|된)|초기화(?!하지(?!만))|지우(?!지)|지운|지울|지웁|지워(?!지)|비우(?!지)|비운|비울|비워|없애(?!지)|없앤|없앨|제거(?!하지(?!만)|된)|버리(?!지)|버린|버릴|버려";
+const CHANGE = "추가(?!하지(?!만))|더하(?!지)|더한|더해|넣(?!지)|빼(?!지)|뺀|뺄|바꾸(?!지)|바꾼|바꿔|바꿀|만들(?!지)|만든|늘리(?!지)|늘린|늘려|줄이(?!지)|줄인|줄여|고치(?!지)|고친|고쳐|옮기(?!지)|옮긴";
 const ACTS = new RegExp([
   near(MONEY, 12, `수량|금액|가격|크기|비율|주소|한도|번호|두 번|번 한다|배(?![가-힣])|배로|취소|계산|보내(?!지)|보낸|내는|낸다|한다|${CHANGE}|${WIPE}`),
   near(SHAPE, 14, CHANGE), near("(?<![가-힣])열[을를도]", 8, CHANGE), "마이그레이션", "\\bmigrat(?:e|ions?)\\b",
@@ -29,8 +29,9 @@ const ACTS = new RegExp([
   near("데이터|자료|기록|이력|시세|테이블|행|DB|사용자|계정|파일|백업|저장된 값|로그(?!인|아웃)|메모|댓글|사진|(?:모든|열린|지난|옛) 계획|계획을 (?:모두|전부|다)", 12, WIPE), near("오래된|\\d+일 (?:지난|넘은|된)", 14, WIPE),
   "\\bdelete\\s+from\\b", "\\bdelete(?:Many|All)\\b", "\\.delete\\(\\)", "\\bflush(?:all|db)\\b", "\\b(?:purge|wipe)\\b",
   "\\b(?:delete|remove|drop|clear)\\s+(?:the\\s+)?(?:all|old|stale|expired|every|data|records?|rows?|users?|files?)\\b",
-  near(ACCESS, 3, "없이"), near(ACCESS, 12, `부여|허용|보인다|보여|건너뛰(?!지)|건너뛴|끄(?!지)|끈|푼|풀(?!지)|열어|넓히(?!지)|넓힌|${CHANGE}|${WIPE}`),
-  near("배포", 10, `배포한다|돌리(?!지)|돌린|${CHANGE}`), "배포(?:한다|하고|하는|해서)",
+  near(ACCESS, 3, "없이"), near(ACCESS, 12, `부여|허용|보인다|보여|건너뛰(?!지)|건너뛴|끄(?!지)|끈|푼|풀(?!지)|열어|우회|준다|주기|주석 처리|평문|넓히(?!지)|넓힌|${CHANGE}|${WIPE}`),
+  "\\b(?:remove|disable|skip|bypass|drop)\\s+(?:the\\s+)?(?:auth\\w*|log-?in|permission|token|session)", "\\bplace\\s+(?:an?\\s+|the\\s+)?orders?\\b",
+  near("배포", 10, `배포한다|켜(?!지)|켠|끄(?!지)|끈|돌리(?!지)|돌린|${CHANGE}`), "배포(?:한다|하고|하는|해서)",
 ].join("|"), "i");
 const RISKY_WORDS = new Set("login logout signin signup signout session sessions cookie cookies token tokens jwt csrf acl role roles password passwords permission permissions secret secrets security credential credentials order orders trade trades trading trader broker payment payments billing checkout migration migrations schema schemas sql deploy deploys deployer deployment deployments admin".split(" "));
 /** 경로의 낱말: 폴더·점·밑줄·붙임표·숫자와 대소문자가 바뀌는 자리에서 자른다(useAuth.ts → use·auth·ts, oauth2 → oauth). */
@@ -89,13 +90,15 @@ export const SHORT_CHECK = `## 부탁 대조 (이 검수에서 가장 먼저, �
 ### 판정
 - FAIL: 부탁한 것이 빠졌거나 다르게 됐거나, 부탁에 없는 동작이 바뀌었거나, 자료·대상·오류가 조용히 버려져 화면·결과에서 정상처럼 보인다(실제로 들어올 수 있는 입력일 때). 이미 있는 테스트가 까닭 없이 지워지거나 약해진 것도. 부탁에 없는데 아래 위험한 일이 바뀐 것은 작아 보여도 FAIL이다.
 - PASS + asks: 부탁 글이 두 가지로 읽히고, **흔한 입력에서 사용자가 보는 결과가 달라지며**, 저장소나 부탁의 다른 말로도 어느 쪽인지 정할 수 없을 때만. "asks"에 사용자가 바로 고를 수 있는 물음 하나를 쉬운 말로, 두 경우의 결과 예와 함께 적고, 끝에 '지금은 ○○로 만들었습니다'라고 지금 코드가 어느 쪽인지 밝힌다.
-- **위험한 일**: 로그인·권한 검사, 실제 주문·돈, 저장된 자료 지우기, DB 모양, 배포 방법을 실제로 바꾸는 변경은 부탁에 적혀 있어도 이 길로 오면 안 되는 일이다(계획의 말만 보고 거르다 샜다). 다른 문제가 없으면 PASS + asks로 "이 변경은 ○○을 바꿉니다(무엇이 어떻게). 이대로 넣을까요?"를 적는다. 그런 말이 화면 글이나 이름에만 나오면 아니다.
 - 드문 입력, 말투·이름·모양 차이, 한쪽이 더 자연스러운 해석, 부탁이 분명히 시킨 것은 asks가 아니다. summary 끝에 '참고:'로만 적는다.
-결과 JSON에 "asks":["…"]를 더한다(없으면 빈 배열).`;
+### 위험한 일 (asks와 따로, 판정과도 따로)
+이 길에는 원래 로그인·권한 검사, 실제 주문·돈, 저장된 자료 지우기, DB 모양, 배포 방법을 **실제로 바꾸는** 일이 오지 않는다. 계획의 말만 보고 거르므로 샐 수 있어, 여기서 뜻으로 한 번 더 본다. 그런 변경이 들어 있으면 "danger"에 무엇이 어떻게 바뀌는지 쉬운 말로 한 줄씩 적는다. **부탁이 분명히 시킨 일이어도, 앞에서 사용자가 다른 물음에 답했어도 적는다.** 그런 말이 화면 글이나 이름에만 나오면 적지 않는다.
+결과 JSON에 "asks":["…"]와 "danger":["…"]를 더한다(없으면 빈 배열).`;
 
 /** 사용자의 답. 그 뒤의 고치기·다시 만들기·검수 지시에 모두 들어간다. */
-export const saidBlock = (said) => `## 사용자의 답 (부탁 글과 다르면 이 답이 맞다, 다시 묻지 않는다)\n${said}`;
+export const saidBlock = (said) => `## 사용자의 답 (부탁 글과 다르면 이 답이 맞다. 같은 것을 asks로 다시 묻지 않는다)\n${said}`;
 export const askText = (asks) => `부탁이 두 가지로 읽혀 확인이 필요합니다. 코드는 검수와 CI를 통과했습니다.\n${asks.map((a) => `- ${a}`).join("\n")}\n\n지금대로 좋으면 그냥 이어 가면 되고, 바꾸려면 이 Issue에 어느 쪽인지 댓글로 적은 뒤 이어 가면 그대로 고칩니다.`;
+export const dangerText = (danger) => `되돌리기 어려운 일이 들어 있어 합치기 전에 확인이 필요합니다. 코드는 검수와 CI를 통과했습니다.\n${danger.map((a) => `- ${a}`).join("\n")}\n\n이대로 넣어도 되면 그냥 이어 가면 되고, 넣지 않으려면 \`orch:cancel\`을 붙여 주세요. 고쳐서 넣으려면 어떻게 고칠지 이 Issue에 댓글로 적은 뒤 이어 가면 그대로 고치고 다시 봅니다.`;
 /** 멈춘 뒤 소유자가 단 댓글(엔진 글·표시 글은 뺌). 없으면 "". */
 export const askAnswer = (comments, { owner, since, logMark }) => (comments ?? [])
   .filter((c) => c.user?.login === owner && Date.parse(c.created_at) >= Date.parse(since) && !String(c.body).startsWith(logMark) && !/^\s*<!--/.test(String(c.body)))

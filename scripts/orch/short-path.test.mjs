@@ -21,7 +21,8 @@ test("2.263.0 [경로·없음] 돈·주문, 자료 지우기, DB 모양, 로그�
   for (const task of ["오래된 기록을 지우고 새로 쓴다", "오래된 기록을 지우는 버튼을 넣는다", "30일 지난 행을 모두 없앤다", "사용자 데이터를 제거한다", "prisma.record.deleteMany 를 부른다", "DELETE FROM prices 를 돌린다",
     "prices에 컬럼을 추가한다", "prices 테이블에 열을 더한다", "새 마이그레이션 파일을 쓴다", "prisma schema를 바꾼다", "TRUNCATE prices", "오래된 로그를 지운다", "30일 지난 메모를 지운다", "계획을 모두 삭제한다", "redis.flushall()",
     "매매 수량을 바꾼다", "매수를 두 번 한다", "주문 두 배", "주문을 두 배로 낸다", "잔고를 0으로 한다", "출금 주소를 바꾼다", "로그인 검사를 뺀다", "권한 확인을 없앤다", "인증을 건너뛴다", "운영에 배포한다",
-    "오래된 기록을 지운 뒤 새로 쓴다", "자료를 비운 다음 다시 넣는다", "파일을 버린 뒤 새로 쓴다", "이력을 없앤 뒤 다시 만든다", "DROP DATABASE x", "delete the old rows", "remove records older than 30 days",
+    "오래된 기록을 지운 뒤 새로 쓴다", "자료를 비운 다음 다시 넣는다", "파일을 버린 뒤 새로 쓴다", "이력을 없앤 뒤 다시 만든다", "DROP DATABASE x", "오래된 기록을 삭제하지만 최근 것은 남긴다", "캐시 데이터를 초기화하지만 설정은 둔다", "사용자 데이터를 제거하지만 이름은 둔다", "주문을 추가하지만 보내지는 않는다",
+    "인증을 우회한다", "권한을 준다", "인증 검사를 주석 처리한다", "비밀번호를 평문으로 저장한다", "자동 배포를 켠다", "remove the login check", "disable auth", "place an order", "delete the old rows", "remove records older than 30 days",
     "권한 검사를 제거한다", "인증 확인을 삭제한다", "토큰 검사를 뺀다", "토큰 만료 시간을 늘린다", "회원가입을 고친다", "비밀값을 화면에 보인다", "인증 없이 부를 수 있게 한다", "관리자 권한을 부여한다", "배포 설정을 바꾼다", "배포 스크립트를 고친다", "거래 수량을 바꾼다", "계좌 번호를 바꾼다", "ALTER TABLE prices ADD COLUMN x", "주문 수량 계산을 두 배로 바꾼다"]) assert.ok(C.shortBlocked(mk({}, { task })), task);
   for (const p of ["src/lib/auth/x.ts", "src/app/api/_auth.ts", "src/lib/order.ts", "src/trading/x.ts", "scripts/orch/a.mjs", "supabase/migrations/1.sql", ".", "./", "src/", "src/**", "**", "src/**/*.ts", "src/*.ts", "**/*.ts", "app/**/*.tsx", "src/{app,lib}/**", "src//", "backend/", "web/", "apps/", "src/lib/", "src/app", "src/app/**",
     "src/components/LoginForm.tsx", "src/lib/orderService.ts", "src/lib/placeOrder.ts", "src/lib/useAuth.ts", "src/lib/sessionStore.ts", "src/lib/paymentClient.ts", "src/lib/oauth.ts", "src/OAuthClient.ts", "src/lib/tokens.ts", "src/lib/permissions.ts", "src/lib/password.ts", "src/app/signup/page.tsx", "src/app/sign-in/page.tsx", "quant/broker.py", "src/lib/authorize.ts", "src/lib/authenticate.ts", "src/lib/auth2.ts", "src/lib/authguard.ts", "src/lib/oauth2.ts", "src/OAuth2Client.ts", "src/lib/nextauth.ts", "src/lib/jwt.ts", "src/lib/deployer.ts"]) assert.ok(C.shortBlocked(mk({}, { paths: [p] })), p);
@@ -58,7 +59,10 @@ test("2.263.0 [없음·잘림] 검수 답의 asks만 받아 판정 댓글로 오
   for (const asks of [undefined, [], "x", [""]]) assert.ok(!("asks" in C.parseReviewFile(JSON.stringify({ verdict: "PASS", summary: "s", findings: [], asks }))));
   const sha = "a".repeat(40), body = C.claudeReviewComment({ sha, verdict: "PASS", summary: "s", findings: [], asks: r.asks, runUrl: "u" }); assert.deepEqual(C.parseClaudeReview(body).asks, r.asks); assert.match(body, /사용자에게 물을 것\*\*\n- 어느 쪽\?/);
   const long = C.reviewPrompt(mk(), 1, "origin/main"), short = C.reviewPrompt(mk({ short: true }), 1, "origin/main", { said: "답: MK" });
-  assert.doesNotMatch(long, /asks|부탁 대조/); assert.match(short, /## 부탁 대조[\s\S]*asks[\s\S]*답: MK/); assert.match(short, /위험한 일[\s\S]*이대로 넣을까요/); assert.match(short, /독립 검수자/); assert.equal(C.reviewSchema(mk()), C.REVIEW_SCHEMA); assert.ok(C.reviewSchema({ short: true }).required.includes("asks"));
+  assert.doesNotMatch(long, /asks|부탁 대조/); assert.match(short, /## 부탁 대조[\s\S]*asks[\s\S]*답: MK/); assert.match(short, /위험한 일[\s\S]*부탁이 분명히 시킨 일이어도[\s\S]*"danger":/); assert.doesNotMatch(long, /danger/); assert.ok(C.reviewSchema({ short: true }).required.includes("danger"));
+  const d = C.parseReviewFile(JSON.stringify({ verdict: "PASS", summary: "s", findings: [], danger: [" 로그인 검사를 뺍니다 ", ""] })); assert.deepEqual([d.danger, "asks" in d], [["로그인 검사를 뺍니다"], false]);
+  const db = C.claudeReviewComment({ sha, verdict: "PASS", summary: "s", findings: [], danger: d.danger, runUrl: "u" }); assert.deepEqual(C.parseClaudeReview(db).danger, d.danger); assert.match(db, /위험한 일[^\n]*\n- 로그인 검사를 뺍니다/);
+  assert.match(short, /독립 검수자/); assert.equal(C.reviewSchema(mk()), C.REVIEW_SCHEMA); assert.ok(C.reviewSchema({ short: true }).required.includes("asks"));
 });
 
 test("2.263.0 [이름] 답은 멈춘 뒤 주인이 직접 쓴 댓글만 본다(다른 사람·엔진 글·멈추기 전 글은 아님)", () => {

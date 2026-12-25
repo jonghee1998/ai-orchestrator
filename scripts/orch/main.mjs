@@ -30,7 +30,7 @@ import { startPlan, selfWritten, readAuto, closeHeld, asPicked, readFound, nextU
 import { nearlyDone, prewritten, baseLost } from "./prewrite.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
 import { draftBranch, draftOn, takeDraft, startDraft, firstStep, isDraftTitle, DRAFT_STEP, DRAFT_RULE } from "./draft.mjs";   // 2.253.0 감사받는 동안 쓴 초안
-import { shortText, askText, askAnswer, saidBlock } from "./short-path.mjs";   // 2.263.0 짧은 길
+import { shortText, askText, dangerText, askAnswer, saidBlock } from "./short-path.mjs";   // 2.263.0 짧은 길
 import { joinOn, joinBody, joinedText } from "./join-steps.mjs";   // 2.249.0 이어지는 스텝을 한 번에
 import { previousReviews, planHash, autoNext, capAfter, goesShort, MAX_ROUNDS } from "./plan-review.mjs";
 import { readTestSwitches, withTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
@@ -598,7 +598,18 @@ async function workRunsSince(n, step, since) {
   return (await ro().all(`/actions/workflows/claude-work.yml/runs?created=${encodeURIComponent(`>=${from}`)}`))
     .filter((w) => workTitle(n, step).test(w.display_title ?? "") && Date.parse(w.created_at) >= Date.parse(from));
 }
+/** 2.263.0: 그사이 계획 글이 바뀌어 짧은 길로 만들면 안 되면(위험한 일·경로 모름·단계가 늘어남) 표시를 지운다. 만들기를 맡기는 자리는 모두 dispatchWork를 거치므로 여기 한 곳에서 본다. 하던 고치기는 하던 길로 마친다. */
+async function leaveShort(run) {
+  const why = !run.state?.short ? null : run.plan.steps.length > 1 ? "단계가 둘 이상으로 바뀜" : C.shortBlocked(run.plan);
+  if (!why) return;
+  delete run.plan.short;
+  await save(run, { short: null }, `▶️ Step ${run.state.step}: 이제 짧은 길로 만들 수 없는 계획이라(${why}) 보통 방법으로 만듭니다.`);
+}
+/** 2.263.0: 지금 고치기가 사용자의 답을 따르는 것인가("ask"·"danger", 아니면 null). 그 답을 받은 커밋을 고치는 동안만이라, 뒤에 다른 까닭으로 맡긴 고치기에는 묻어가지 않는다. */
+const answering = (st) => (st?.askFix && st.askFix.head === st.fixFrom && !st.mergeMain && !st.ciFix && !st.recheck?.length ? st.askFix.kind : null);
+
 async function dispatchWork(run, mode) {
+  if (mode === "implement") await leaveShort(run);
   const { impl, limitWait, hold } = await workDecision(run, mode);
   if (limitWait) {
     await noteLimitHold(run, mode, `⏸️ 대기 (Step ${run.state?.step ?? "-"}): Claude 사용량 한도. ${C.kst(C.limitPair(run.state).until)}에 한도가 풀리면 바로 이어갑니다.`);
@@ -786,7 +797,8 @@ async function block(run, reason, url, kind = "work", extra = {}) {
   const labelled = await setLabels(run.n, [C.LABELS.blocked], []).then(() => true, (e) => { log(`block label on #${run.n} failed: ${e.message}`); return false; });
   await tell(run.n, why);
   // 2.25.0: 같은 이유로 24시간 안에 두 번째 중단이면 orch:alert Issue(주인 알림) — 열려 있는 동안 자동 새 계획·대기 계획 시작을 멈춘다.
-  await noteBlock({ gh: gh(), repo: REPO, owner: OWNER, n: run.n, reason, blocks, nowMs: Date.parse(at), log }).catch((e) => log(`repeat guard failed: ${e.message}`));
+  // 2.263.0: 사용자에게 묻고 기다리는 것(ask)은 고장이 되풀이된 것이 아니라 세지 않는다.
+  if (kind !== "ask") await noteBlock({ gh: gh(), repo: REPO, owner: OWNER, n: run.n, reason, blocks, nowMs: Date.parse(at), log }).catch((e) => log(`repeat guard failed: ${e.message}`));
   // Auto mode: a PM AI looks at it right away (pm-unblock.yml: Codex, or Claude Opus when Codex is OFF/limited — 2.14.0).
   // 관문이 닫혀 있거나 디스패치가 실패하면 unblockAt이 없어 순찰 R15가 관문이 열린 뒤 한 번 부른다(2.22.0).
   // 멈춤 라벨이 없으면 PM이 재개(orch:go)해도 '이미 재개됨'으로 건너뛰므로 부르지 않는다(unblockAt이 비어 G12가 라벨을 맞춘 뒤 R15가 부른다).
@@ -802,7 +814,7 @@ async function block(run, reason, url, kind = "work", extra = {}) {
       log(`pm-unblock dispatch failed: ${e.message}`);
     }
   }
-  // 2.196.0: 처음부터 사람 몫인 중단(최종 PR·지워진 통합 브랜치·시작이 세 번 끊김·계획 형식·부탁이 두 가지로 읽힘(ask, 2.263.0))은 PM 진단을 거치지 않으므로 여기서 바로 허브 건강검진을 불러 주인에게 알린다.
+  // 2.196.0: 처음부터 사람 몫인 중단(최종 PR·지워진 통합 브랜치·시작이 세 번 끊김·계획 형식·합치기 전에 사용자에게 물음(ask, 2.263.0))은 PM 진단을 거치지 않으므로 여기서 바로 허브 건강검진을 불러 주인에게 알린다.
   // 전에는 PM이 '사람 판단 필요'로 결론 낸 중단만 바로 불렀고(2.193.0), 이 종류는 다음 정기 점검까지 최대 3시간을 기다렸다. 실패해도 정기 점검이 알림.
   if (C.HUMAN_BLOCK_KINDS.includes(kind)) await tellHub(env.BOT_PAT, log);
 }
@@ -814,14 +826,6 @@ async function haltBrokenPlan(run, keep = {}) {
   const from = run.state.status;
   await block(run, why, run.issue.html_url, "plan", { planFrom: from, ...keep });   // 2.196.0: 한 번에 저장(허브 호출이 늦거나 잡이 끊겨도 돌아갈 자리가 남음)
   return true;
-}
-
-/** 2.263.0: 멈춘 사이 계획 글이 바뀌어 짧은 길로 만들면 안 되면(위험한 일·경로 모름·단계가 늘어남) 표시를 지우고 댓글에 붙일 까닭을 준다. 처음부터 다시 만들게 맡기는 자리마다 부른다. */
-function leaveShort(run) {
-  const why = !run.state.short ? null : run.plan.steps.length > 1 ? "단계가 둘 이상으로 바뀜" : C.shortBlocked(run.plan);
-  if (!why) return "";
-  delete run.plan.short;
-  return ` 이제 짧은 길로 만들 수 없는 계획이라(${why}) 보통 방법으로 만듭니다.`;
 }
 
 /** 2.100.9: 한 스텝(또는 레인)을 멈춘 자리에서 다시 움직인다 — 열린 구현 PR은 검수부터, 아니면 구현·수정을 다시 맡긴다. */
@@ -852,8 +856,7 @@ async function continueAt(view) {
         return evaluatePR(pr.number);
       }
     }
-    const why = st.status === "implementing" ? leaveShort(view) : "";
-    await save(view, { requestedAt: now(), redispatchedAt: null, ...(why ? { short: null } : {}) }, ...(why ? [`▶️ Step ${st.step}:${why}`] : []));
+    await save(view, { requestedAt: now(), redispatchedAt: null });
     return dispatchWork(view, st.status === "fixing" ? "fix" : "implement");
   }
 }
@@ -1071,9 +1074,9 @@ async function startRun(run, sender) {
       return evaluateRecheck(await loadRun(run.n), pr);
     } else if (st.blockKind === "ask" && pr?.state === "open") {   // 2.263.0: 사용자가 답했으면 그대로 고치고, 답 없이 이어 가면 지금대로 통과
       const said = await userAnswer(run);
-      await save(run, { status: "reviewing", reason: null, askSaid: said ? askedAndSaid(st, said) : null, ...pinNow() }, said ? "▶️ 재개: 답해 주신 대로 고칩니다." : "▶️ 재개: 지금 만든 그대로 이어 갑니다.");
+      await save(run, { status: "reviewing", reason: null, askSaid: said ? askedAndSaid(st, said) : (st.askSaid ?? null), ...(st.askDanger && !said ? { dangerOk: pr.head.sha } : {}), ...pinNow() }, said ? "▶️ 재개: 답해 주신 대로 고칩니다." : "▶️ 재개: 지금 만든 그대로 이어 갑니다.");
       await markRunning(run);
-      if (said) return onFail(await loadRun(run.n), pr, "사용자가 답했습니다", { free: true, note: `사용자의 답(이대로 맞춘다. 지금 코드가 이미 이 답대로면 아무것도 바꾸지 말고 SUMMARY에 그렇게 적는다):\n${said}` });
+      if (said) return onFail(await loadRun(run.n), pr, "사용자가 답했습니다", { free: st.askDanger ? "danger" : "ask", note: `사용자의 답(이대로 맞춘다. 지금 코드가 이미 이 답대로면 아무것도 바꾸지 말고 SUMMARY에 그렇게 적는다):\n${said}` });
       return evaluatePR(pr.number);
     } else if (st.blockKind === "review" && pr?.state === "open") {
       await save(run, { status: "reviewing", reason: null, reviewRequestedAt: now(), nudged: [], claudeReviewFor: null, codexReviewFor: null, codexFallbackFor: null, codexFallbackWhy: null, claudeRetried: [], ...pinNow() },
@@ -1103,10 +1106,10 @@ async function startRun(run, sender) {
         await gh().post(`/issues/${pr.number}/comments`, { body: `${C.LOG_MARK}\n재개로 이 스텝을 처음부터 다시 구현하므로 PR을 닫습니다.` });
         await gh().patch(`/pulls/${pr.number}`, { state: "closed" });
       }
-      // 2.263.0: 멈춘 사이 계획 글을 고쳤을 수 있어 짧은 길로 만들어도 되는지 다시 본다. 묻고 멈춘 사이 PR이 닫혔으면 답은 새로 만드는 지시에 싣는다.
-      const why = leaveShort(run), said = st.blockKind === "ask" ? await userAnswer(run) : "";
-      await save(run, { status: "implementing", attempt: (st.attempt ?? 1) + 1, retries: 0, pr: null, reason: null, requestedAt: now(), redispatchedAt: null, ...(why ? { short: null } : {}), askFix: null, ...(said ? { askSaid: askedAndSaid(st, said) } : st.blockKind === "ask" ? { askedFor: null } : {}), ...pinNow() },
-        `▶️ 재개: Step ${st.step}을 새로 구현합니다 (시도 ${(st.attempt ?? 1) + 1}).${why}`);
+      // 2.263.0: 묻고 멈춘 사이 PR이 닫혔으면 답은 새로 만드는 지시에 싣는다.
+      const said = st.blockKind === "ask" ? await userAnswer(run) : "";
+      await save(run, { status: "implementing", attempt: (st.attempt ?? 1) + 1, retries: 0, pr: null, reason: null, requestedAt: now(), redispatchedAt: null, ...(said ? { askSaid: askedAndSaid(st, said) } : st.blockKind === "ask" ? { askedFor: null } : {}), ...pinNow() },
+        `▶️ 재개: Step ${st.step}을 새로 구현합니다 (시도 ${(st.attempt ?? 1) + 1}).`);
       await markRunning(run);   // 2.238.0: 맡기기 전에(freshStart와 같은 순서) — 맡기는 사이 취소돼도 그 뒤에 orch:run을 붙이지 않게
       await dispatchWork(run, "implement");
     }
@@ -1233,7 +1236,7 @@ async function freshStart(run) {
   await save(
     run,
     { v: 1, status: "implementing", step: 1, attempt: 1, retries: 0, pr: null, finalPr: null, passed: {}, stepInfo: {}, startedAt: now(), requestedAt: now(), reason: null, engineSha: engineSha(),
-      parallel: parallel ? cap : null, lanes: parallel ? {} : null, joined: run.joined ?? null, short: short ? true : null, askedFor: null, askSaid: null, ...SCREEN_ASK_RESET },   // 2.189.0 검수 #885: 취소 뒤 재시작에 옛 화면 확인 부탁을 쓰지 않게
+      parallel: parallel ? cap : null, lanes: parallel ? {} : null, joined: run.joined ?? null, short: short ? true : null, askedFor: null, askSaid: null, askFix: null, askDanger: null, dangerOk: null, ...SCREEN_ASK_RESET },   // 2.189.0 검수 #885: 취소 뒤 재시작에 옛 화면 확인 부탁을 쓰지 않게
     parallel
       ? `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. 경로가 겹치지 않는 스텝은 최대 ${cap}개까지 동시에 진행합니다.${joinNote}`
       : `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. ${C.startWhoLine(first)}${C.parallelWhyNot(run.plan, cap) ? `\n\n↪ 동시 실행 안 됨: ${C.parallelWhyNot(run.plan, cap)}.` : ""}${joinNote}`,
@@ -1545,7 +1548,9 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
     await save(run, { codexFallbackFor: pr.head.sha, codexFallbackWhy: "error" }, "🔁 Codex 직접 검수가 판정을 내지 못했습니다. 짧은 길은 부탁과 맞춰 본 검수가 있어야 해서 Claude(Opus) 검수로 넘깁니다.");
     return evaluatePR(prNumber);
   }
-  if (d.action === "pass" && run.plan.short && review.asks?.length && !st.askedFor) return block(run, askText(review.asks), pr.html_url, "ask", { askedFor: pr.head.sha });   // 2.263.0 한 계획에 한 번만
+  // 2.263.0: 위험한 일은 사용자가 이 커밋을 이대로 넣으라고 할 때까지(dangerOk) 앞에서 무엇을 물었든 멈춘다. 갈림 물음은 한 계획에 한 번만.
+  if (d.action === "pass" && run.plan.short && review.danger?.length && st.dangerOk !== pr.head.sha) return block(run, dangerText(review.danger), pr.html_url, "ask", { askDanger: true });
+  if (d.action === "pass" && run.plan.short && review.asks?.length && !st.askedFor) return block(run, askText(review.asks), pr.html_url, "ask", { askedFor: pr.head.sha, askDanger: null });
   if (d.action === "pass") return onPass(run, pr, review.source === "claude" ? "claude" : "codex", { appLimit: codex.status === "usage_limit", appOnly: review === codex });
   // 2.164.0: 검수는 통과·대기인데 검사가 시간 초과·취소나 설치 단계 실패로만 끝났으면 고치지 않고 한 번 다시 돌린다(검수 FAIL이면 어차피 고침).
   if (review.result !== "fail" && ci.result === "failure" && (await rerunInfraChecks(run, pr, stepChecks, "스텝"))) return { run, pr, codex: review.source === "codex" ? review : codex, fallback: review.source === "claude" };
@@ -3004,7 +3009,7 @@ async function onFail(run, pr, reason, { redesign = null, note = null, free = fa
     log(`#${run.n} step ${st.step}: ${redesign.why} -> PM redesign`);
     return block(run, `${C.REDESIGN_PREFIX}: ${reason} — ${redesign.why}. 같은 방식으로 세 번째 고치기 대신 PM이 방식·범위를 다시 정합니다`, pr.html_url, "work");
   }
-  await save(run, { status: "fixing", retries: (st.retries ?? 0) + (free ? 0 : 1), fixFrom: pr.head.sha, requestedAt: now(), fixNote: note, askFix: free || null },   // 2.143.0 fixNote: 검수 댓글이 없는 실패(화면 시안)의 이유를 고치기 지시에
+  await save(run, { status: "fixing", retries: (st.retries ?? 0) + (free ? 0 : 1), fixFrom: pr.head.sha, requestedAt: now(), fixNote: note, askFix: free ? { head: pr.head.sha, kind: free } : null },   // 2.143.0 fixNote: 검수 댓글이 없는 실패(화면 시안)의 이유를 고치기 지시에
     free ? `✏️ Step ${st.step}: ${reason}. Claude에게 수정을 맡겼습니다.` : `${verifyFailText(st.step, reason)}. Claude에게 수정을 맡겼습니다 (${(st.retries ?? 0) + 1}/${max}).`);
   await dispatchWork(run, "fix");
 }
@@ -3561,7 +3566,7 @@ async function prepare() {
     const { inline, reviews } = await reviewFindingsFor(pr.number, head);
     const ci = C.ciVerdict(await ro().all(`/commits/${head}/check-runs`), SELF_CHECKS);
     prompt = C.fixPrompt(run.plan, step, {
-      round: st.retries, maxRetries: run.plan.max_retries, answer: !!st.askFix, findings: inline, reviewBodies: [...reviews, ...(st.fixNote ? [st.fixNote] : [])], ciFailed: ci.failed,
+      round: st.retries, maxRetries: run.plan.max_retries, answer: !!answering(st), findings: inline, reviewBodies: [...reviews, ...(st.fixNote ? [st.fixNote] : [])], ciFailed: ci.failed,
       prior: await priorFindingsFor(n, step, st.attempt ?? 1, pr, run.state?.startedAt),   // 2.190.0 앞 회차·앞 시도 지적
       ciLog: ci.failed.length ? C.ciLogFrom(await gh().all(`/issues/${pr.number}/comments`), head, OWNER) : null,   // 2.165.0
     });
@@ -4042,7 +4047,7 @@ async function publish() {
   if (env.IMPL !== "codex") await noteClaudeAuth(gh(), REPO, false, log);   // 성공한 Claude 실행 → 열쇠 줄이 있으면 지움
   if (env.BLOCKED) return block(run, `Claude 중단 보고: ${C.oneLine(env.BLOCKED, 600)}`, RUN_URL, "work");
   if (env.CHANGED !== "true") {
-    if (mode === "fix" && st.askFix) {   // 2.263.0: 사용자의 답이 지금 만든 그대로였다 → 검수와 CI를 통과한 PR을 그대로 이어 간다
+    if (mode === "fix" && answering(st) === "ask") {   // 2.263.0: 사용자의 답이 지금 만든 그대로였다(위험한 일에 단 답이면 거절일 수 있어 아래처럼 멈춘다) → 검수와 CI를 통과한 PR을 그대로 이어 간다
       await save(run, { status: "reviewing", askFix: null }, `✅ Step ${st.step}: 답해 주신 대로 이미 만들어져 있어 바꾼 것 없이 이어 갑니다.`);
       return evaluatePR(st.pr);
     }
@@ -4135,7 +4140,7 @@ async function reviewPublish() {
   const why = reviewer === "codex" ? `Codex: ${C.oneLine(env.CODEX_NOTE || (env.CODEX_OK === "true" ? "결과 형식 오류" : "실행 실패"), 200)}` : `Claude 실행 결과: ${env.CLAUDE_OUTCOME}`;
   const summary = parsed?.summary ?? `검수 결과 파일이 없거나 형식이 잘못되었습니다 (${why}).`;
   await ro().post(`/issues/${env.PR}/comments`, {
-    body: C.claudeReviewComment({ sha, verdict, summary, findings: parsed?.findings ?? [], asks: parsed?.asks ?? [], runUrl: RUN_URL, tools: env.TOOLS ?? "", reviewer,
+    body: C.claudeReviewComment({ sha, verdict, summary, findings: parsed?.findings ?? [], asks: parsed?.asks ?? [], danger: parsed?.danger ?? [], runUrl: RUN_URL, tools: env.TOOLS ?? "", reviewer,
       limitUntil: verdict === "ERROR" ? C.validLimitUntil(reviewer === "codex" ? env.CODEX_LIMIT_UNTIL : env.CLAUDE_LIMIT_UNTIL) : null }),
   });
   log(`${reviewer} review ${verdict} for ${sha.slice(0, 7)}`);

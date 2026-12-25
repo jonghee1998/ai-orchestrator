@@ -9916,7 +9916,7 @@ test("2.263.0 [경우] 뜻이 갈리면 합치지 않고 멈춰 묻는다: PM AI
     assert.equal(state(n).status, "fixing"); assert.match(state(n).fixNote, /MK로 해 줘/); assert.match(state(n).askSaid, /ML인가요[\s\S]*답: MK로 해 줘/);
     db.issues[state(n).pr].head.sha = db.refs[C.stepBranch(n, 1)] = H("b7f1"); await publish(n, "fix", 1); ciPass(H("b7f1"));
     await say(H("b7f1"), { asks });
-    assert.equal(state(n).status, "done", "한 계획에 한 번만 묻는다"); assert.equal(state(n).askFix, null);
+    assert.equal(state(n).status, "done", "한 계획에 한 번만 묻는다"); 
   });
   // 고칠 횟수가 남지 않았어도 사용자의 답은 고친다(실패로 세지 않음)
   await onShort(async ({ n, write, say, headOf }) => {
@@ -9933,6 +9933,35 @@ test("2.263.0 [경우] 뜻이 갈리면 합치지 않고 멈춰 묻는다: PM AI
   for (const answer of ["MK로 해 줘", null]) await onShort(async ({ n, write, say, headOf }) => {
     await write(1); await say(headOf(1), { asks }); db.issues[state(n).pr].state = "closed"; if (answer) db.addComment(n, answer, { login: "o" }); await go(db.issues[n]);
     assert.deepEqual([state(n).status, state(n).attempt, /답: MK/.test(state(n).askSaid ?? ""), !!state(n).askedFor], ["implementing", 2, !!answer, !!answer]);
+  });
+});
+
+test("2.263.0 [경우·순서] 위험한 일은 앞에서 무엇을 물었든 허락 전까지 합치지 않는다: 그냥 이어 가면 허락, 댓글이면 고치고 다시 묻고, 거절에 바뀐 것이 없으면 통과가 아니라 멈춤", async () => {
+  const danger = ["이 변경은 저장된 기록을 지웁니다."], fixed = async (n, say, sha, o) => { db.issues[state(n).pr].head.sha = db.refs[C.stepBranch(n, 1)] = H(sha); await publish(n, "fix", 1); ciPass(H(sha)); await say(H(sha), o); };
+  await onShort(async ({ n, write, say, landed, headOf }) => {   // 갈림 물음에 답한 뒤에도 위험한 일이면 다시 멈춘다
+    await write(1); await say(headOf(1), { asks: ["ML인가요, MK인가요?"] }); db.addComment(n, "MK로 해 줘", { login: "o" }); await go(db.issues[n]);
+    await fixed(n, say, "b7f1", { danger }); assert.deepEqual([state(n).status, state(n).blockKind, landed().length], ["blocked", "ask", 0]); assert.ok(saidOn(n, /되돌리기 어려운 일[\s\S]*기록을 지웁니다[\s\S]*orch:cancel/));
+    db.addComment(n, "지우지 말고 표시만 해 줘", { login: "o" }); await go(db.issues[n]); assert.equal(state(n).status, "fixing");
+    await fixed(n, say, "b7f2", { danger }); assert.deepEqual([state(n).status, landed().length], ["blocked", 0], "고친 뒤에도 위험하면 다시 묻는다");
+    for (const c of db.comments[n]) c.created_at = new Date(Date.parse(state(n).blockedAt) - 60000).toISOString();   // 앞에 단 댓글
+    assert.ok(!Object.values(db.issues).some((i) => i.state === "open" && (i.labels ?? []).some((l) => (l.name ?? l) === "orch:alert")), "두 번 물어도 고장 알림이 아니다");
+    await go(db.issues[n]); assert.deepEqual([state(n).status, landed().length], ["done", 1], "댓글 없이 이어 가면 허락");
+  });
+  await onShort(async ({ n, write, say, landed, headOf }) => {
+    await write(1); await say(headOf(1), { danger }); db.addComment(n, "아니요, 넣지 마세요", { login: "o" }); await go(db.issues[n]);
+    await publish(n, "fix", 1, { CHANGED: "false" }); assert.deepEqual([state(n).status, landed().length], ["blocked", 0]);
+  });
+});
+
+test("2.263.0 [되풀이] 짧은 길로 만드는 사이 계획에 단계를 더하면 더한 단계는 보통 방법으로 만들고, 취소하고 다시 시작하면 앞 답의 표시가 남지 않는다", async () => {
+  await onShort(async ({ n, write, say, headOf }) => {
+    await write(1); const issue = db.issues[n]; issue.body = issue.body.replace(C.planBlockRe(), (_, j) => { const p = JSON.parse(j); return "```json\n" + JSON.stringify({ ...p, steps: [...p.steps, { ...p.steps[0], id: 2, title: "주문 취소 고치기", paths: ["src/lib/order.ts"] }] }) + "\n```"; });
+    await say(headOf(1)); assert.deepEqual([state(n).step, !!state(n).short, workDispatches(n).at(-1)], [2, false, "implement:2"]);
+  });
+  await onShort(async ({ n, write, say, headOf }) => {
+    await write(1); await say(headOf(1), { asks: ["ML인가요, MK인가요?"] }); db.addComment(n, "MK", { login: "o" }); await go(db.issues[n]); assert.equal(state(n).askFix.kind, "ask");
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue: db.issues[n] }); await withSwitches({ ORCH_SHORT: "on" }, () => go(db.issues[n]));
+    assert.deepEqual([state(n).status, state(n).askFix, state(n).askSaid], ["implementing", null, null]);
   });
 });
 

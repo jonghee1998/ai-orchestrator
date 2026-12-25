@@ -2045,7 +2045,7 @@ export function fixPrompt(plan, stepId, { round, maxRetries, findings, reviewBod
   const r = (reviewBodies ?? []).map((b) => b.trim()).filter(Boolean);
   const ci = (ciFailed ?? []).map((x) => `- ${x.name}: ${x.url}`);
   return [
-    answer ? `너는 이 저장소의 개발자다. Step ${step.id} PR은 검수를 통과했고, 부탁이 두 가지로 읽혀 사용자에게 물었다. 사용자의 답대로 맞춘다.`
+    answer ? `너는 이 저장소의 개발자다. Step ${step.id} PR은 검수를 통과했고, 합치기 전에 사용자에게 물었다. 사용자의 답대로 맞춘다.`
       : `너는 이 저장소의 개발자다. Step ${step.id} PR이 독립 검증에서 실패했다. 지적 사항을 모두 고친다. (수정 ${round}/${maxRetries}회차)`,
     ...stepBlock(plan, step),
     f.length ? `## Codex 지적 (현재 커밋 기준)\n${f.join("\n")}` : "",
@@ -2372,7 +2372,7 @@ export function parseClaudeReview(body) {
   if (!VERDICTS.has(j.verdict)) return null;
   const reviewer = j.reviewer === "codex" ? "codex" : "claude";
   const limitUntil = typeof j.limit_until === "string" ? j.limit_until : null;   // 2.196.0: Claude 검수도(한도로 판정을 못 냈을 때)
-  return { sha: j.commit_sha, verdict: j.verdict, findings: Array.isArray(j.findings) ? j.findings : [], summary: String(j.summary ?? ""), reviewer, ...(cleanAsks(j.asks).length ? { asks: cleanAsks(j.asks) } : {}), ...(limitUntil ? { limitUntil } : {}) };
+  return { sha: j.commit_sha, verdict: j.verdict, findings: Array.isArray(j.findings) ? j.findings : [], summary: String(j.summary ?? ""), reviewer, ...askFields(j), ...(limitUntil ? { limitUntil } : {}) };
 }
 
 /** @returns {{result: "none"|"pass"|"fail"|"error", findings?: object[], summary?: string, url?: string, source: "claude"}} */
@@ -2400,7 +2400,7 @@ export function claudeReviewVerdict(comments, headSha, { since = null, reviewer 
   const result = best.verdict === "PASS" ? "pass" : best.verdict === "FAIL" ? "fail" : "error";
   return {
     result, findings: best.findings, summary: best.summary, url: best.url, status: `${best.reviewer}:${best.verdict}`,
-    source: src(best.reviewer), reviewer: best.reviewer, ...(best.reviewer === "codex" ? { direct: true } : {}), at: best.at, ...(best.asks ? { asks: best.asks } : {}),
+    source: src(best.reviewer), reviewer: best.reviewer, ...(best.reviewer === "codex" ? { direct: true } : {}), at: best.at, ...askFields(best),
     ...(best.limitUntil ? { limitUntil: best.limitUntil } : {}),
   };
 }
@@ -2496,6 +2496,8 @@ export function diffStatNote(stat, base) {
 
 /** Validate the reviewer's .orch/REVIEW.json. Returns null if malformed (treated as ERROR). */
 const cleanAsks = (a) => (Array.isArray(a) ? a : []).map((x) => String(x ?? "").trim().slice(0, 600)).filter(Boolean).slice(0, 3);   // 2.263.0
+/** 짧은 길 검수가 사용자에게 넘기는 것: asks(두 가지로 읽힘), danger(위험한 일이라 허락이 필요함). 없으면 칸도 없다. */
+const askFields = (j) => Object.fromEntries(["asks", "danger"].map((k) => [k, cleanAsks(j?.[k])]).filter(([, v]) => v.length));
 export function parseReviewFile(text) {
   const j = parseAiJson(text);   // 2.147.1: 코드 블록으로 감싸도 읽음(전에는 ERROR → 같은 커밋 재검수)
   if (!j || !["PASS", "FAIL"].includes(j.verdict)) return null;
@@ -2507,7 +2509,7 @@ export function parseReviewFile(text) {
     body: String(f?.body ?? "").slice(0, 2000),
   })).filter((f) => f.body);
   if (j.verdict === "FAIL" && clean.length === 0) return null;
-  return { verdict: j.verdict, summary: String(j.summary ?? "").slice(0, 3000), findings: clean, ...(cleanAsks(j.asks).length ? { asks: cleanAsks(j.asks) } : {}) };
+  return { verdict: j.verdict, summary: String(j.summary ?? "").slice(0, 3000), findings: clean, ...askFields(j) };
 }
 
 /**
@@ -2563,7 +2565,7 @@ const CODEX_REVIEW_RESULT = [
 ];
 
 /** 2.263.0 짧은 길: 검수 답에 사용자에게 물을 것(asks)도 받는다. */
-export const reviewSchema = (plan) => (plan?.short ? { ...REVIEW_SCHEMA, required: [...REVIEW_SCHEMA.required, "asks"], properties: { ...REVIEW_SCHEMA.properties, asks: { type: "array", items: { type: "string" } } } } : REVIEW_SCHEMA);
+export const reviewSchema = (plan) => (plan?.short ? { ...REVIEW_SCHEMA, required: [...REVIEW_SCHEMA.required, "asks", "danger"], properties: { ...REVIEW_SCHEMA.properties, asks: { type: "array", items: { type: "string" } }, danger: { type: "array", items: { type: "string" } } } } : REVIEW_SCHEMA);
 /** JSON schema for the direct Codex review's final answer (codex exec --output-schema; strict: every key required). */
 export const REVIEW_SCHEMA = Object.freeze({
   type: "object",
@@ -2670,12 +2672,12 @@ export function recheckPrompt(plan, stepIds, baseRef, { finalReview = null, reas
   ].join("\n\n");
 }
 
-export function claudeReviewComment({ sha, verdict, summary, findings, asks = [], runUrl, tools = "", reviewer = "claude", limitUntil = null, next = "" }) {
+export function claudeReviewComment({ sha, verdict, summary, findings, asks = [], danger = [], runUrl, tools = "", reviewer = "claude", limitUntil = null, next = "" }) {
   const head = verdict === "PASS" ? "✅ PASS" : verdict === "FAIL" ? "❌ FAIL" : "⚠️ ERROR";
   const list = (findings ?? []).map((f, i) => `${i + 1}. \`${f.path}${f.line ? `:${f.line}` : ""}\` — ${f.body}`);
   const codex = reviewer === "codex";
   return [
-    claudeReviewMarker({ commit_sha: sha, verdict, summary, findings, ...(asks.length ? { asks } : {}), ...(codex ? { reviewer: "codex" } : {}), ...(limitUntil ? { limit_until: limitUntil } : {}) }),
+    claudeReviewMarker({ commit_sha: sha, verdict, summary, findings, ...askFields({ asks, danger }), ...(codex ? { reviewer: "codex" } : {}), ...(limitUntil ? { limit_until: limitUntil } : {}) }),
     codex ? `### Codex 검수 (Actions에서 직접 실행): ${head}` : `### Claude 대체 검수 (Opus, 독립 세션): ${head}`,
     codex ? `커밋 \`${sha.slice(0, 7)}\` · 오케스트레이터가 Codex를 직접 불러 검수했습니다.` : `커밋 \`${sha.slice(0, 7)}\` · Codex 리뷰를 사용할 수 없어 대신 수행했습니다.`,
     "",
@@ -2683,6 +2685,7 @@ export function claudeReviewComment({ sha, verdict, summary, findings, asks = []
     codex && limitUntil ? `\nCodex 사용량 한도: ${kst(limitUntil)}에 풀립니다. 그때까지 이 저장소의 검수는 Claude(Opus)가 합니다.` : "",
     !codex && limitUntil ? `\nClaude 사용량 한도: ${kst(limitUntil)}에 풀립니다. 풀리면 자동으로 다시 검수합니다.` : "",
     list.length ? `\n**지적 사항**\n${list.join("\n")}` : "",
+    danger.length ? `\n**위험한 일 (사용자 확인 필요)**\n${danger.map((a) => `- ${a}`).join("\n")}` : "",
     asks.length ? `\n**사용자에게 물을 것**\n${asks.map((a) => `- ${a}`).join("\n")}` : "",
     ...(next ? ["", next] : []),
     "",

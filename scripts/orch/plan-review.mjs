@@ -20,7 +20,7 @@ import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { planBase, baseNote } from "./prewrite.mjs";
 import { joinBody } from "./join-steps.mjs";
 import { auditFixOn, auditFixReady, auditFixText, rememberPlain } from "./plan-revise.mjs";
-import { shortOn, shortWhyNot } from "./short-path.mjs";   // 2.263.0
+import { shortOn } from "./short-path.mjs";   // 2.263.0
 import { selfWritten, readPhases, roadmapCheck, startPlan } from "./work-source.mjs";
 import { askedBy } from "./ask.mjs";
 import { draftOn, draftWhyNot } from "./draft.mjs";
