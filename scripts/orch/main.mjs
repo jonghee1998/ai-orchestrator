@@ -30,7 +30,7 @@ import { startPlan, giveGo, selfWritten, readAuto, closeHeld, asPicked, readFoun
 import { nearlyDone, prewritten, baseLost } from "./prewrite.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
 import { draftBranch, draftOn, takeDraft, startDraft, firstStep, isDraftTitle, DRAFT_STEP, DRAFT_RULE } from "./draft.mjs";   // 2.253.0 감사받는 동안 쓴 초안
-import { shortText, askText, dangerText, askAnswer, saidBlock } from "./short-path.mjs";   // 2.263.0 짧은 길
+import { shortText, askText, dangerText, addSaid, DANGER_AGAIN, askAnswer, saidBlock } from "./short-path.mjs";   // 2.263.0 짧은 길
 import { joinOn, joinBody, joinedText } from "./join-steps.mjs";   // 2.249.0 이어지는 스텝을 한 번에
 import { previousReviews, planHash, autoNext, capAfter, goesShort, MAX_ROUNDS } from "./plan-review.mjs";
 import { readTestSwitches, withTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
@@ -1080,7 +1080,7 @@ async function startRun(run, sender) {
       return evaluateRecheck(await loadRun(run.n), pr);
     } else if (st.blockKind === "ask" && pr?.state === "open") {   // 2.263.0: 사용자가 답했으면 그대로 고치고, 답 없이 이어 가면 지금대로 통과
       const said = await userAnswer(run);
-      await save(run, { status: "reviewing", reason: null, askSaid: said ? askedAndSaid(st, said) : (st.askSaid ?? null), ...(st.askDanger && !said ? { dangerOk: pr.head.sha } : {}), ...pinNow() }, said ? "▶️ 재개: 답해 주신 대로 고칩니다." : "▶️ 재개: 지금 만든 그대로 이어 갑니다.");
+      await save(run, { status: "reviewing", reason: null, askSaid: said ? addSaid(st.askSaid, st.reason, said) : (st.askSaid ?? null), ...(st.askDanger && !said ? { dangerOk: st.askHead ?? null } : {}), ...pinNow() }, said ? "▶️ 재개: 답해 주신 대로 고칩니다." : "▶️ 재개: 지금 만든 그대로 이어 갑니다.");
       await markRunning(run);
       if (said) return onFail(await loadRun(run.n), pr, "사용자가 답했습니다", { free: st.askDanger ? "danger" : "ask", note: `사용자의 답(이대로 맞춘다. 지금 코드가 이미 이 답대로면 아무것도 바꾸지 말고 SUMMARY에 그렇게 적는다):\n${said}` });
       return evaluatePR(pr.number);
@@ -1114,7 +1114,7 @@ async function startRun(run, sender) {
       }
       // 2.263.0: 묻고 멈춘 사이 PR이 닫혔으면 답은 새로 만드는 지시에 싣는다.
       const said = st.blockKind === "ask" ? await userAnswer(run) : "";
-      await save(run, { status: "implementing", attempt: (st.attempt ?? 1) + 1, retries: 0, pr: null, reason: null, requestedAt: now(), redispatchedAt: null, ...(said ? { askSaid: askedAndSaid(st, said) } : st.blockKind === "ask" ? { askedFor: null } : {}), ...pinNow() },
+      await save(run, { status: "implementing", attempt: (st.attempt ?? 1) + 1, retries: 0, pr: null, reason: null, requestedAt: now(), redispatchedAt: null, ...(said ? { askSaid: addSaid(st.askSaid, st.reason, said) } : st.blockKind === "ask" ? { askedFor: null } : {}), ...pinNow() },
         `▶️ 재개: Step ${st.step}을 새로 구현합니다 (시도 ${(st.attempt ?? 1) + 1}).`);
       await markRunning(run);   // 2.238.0: 맡기기 전에(freshStart와 같은 순서) — 맡기는 사이 취소돼도 그 뒤에 orch:run을 붙이지 않게
       await dispatchWork(run, "implement");
@@ -1242,7 +1242,7 @@ async function freshStart(run) {
   await save(
     run,
     { v: 1, status: "implementing", step: 1, attempt: 1, retries: 0, pr: null, finalPr: null, passed: {}, stepInfo: {}, startedAt: now(), requestedAt: now(), reason: null, engineSha: engineSha(),
-      parallel: parallel ? cap : null, lanes: parallel ? {} : null, joined: run.joined ?? null, short: short ? true : null, askedFor: null, askSaid: null, askFix: null, askDanger: null, dangerOk: null, ...SCREEN_ASK_RESET },   // 2.189.0 검수 #885: 취소 뒤 재시작에 옛 화면 확인 부탁을 쓰지 않게
+      parallel: parallel ? cap : null, lanes: parallel ? {} : null, joined: run.joined ?? null, short: short ? true : null, askedFor: null, askSaid: null, askFix: null, askDanger: null, askHead: null, dangerOk: null, ...SCREEN_ASK_RESET },   // 2.189.0 검수 #885: 취소 뒤 재시작에 옛 화면 확인 부탁을 쓰지 않게
     parallel
       ? `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. 경로가 겹치지 않는 스텝은 최대 ${cap}개까지 동시에 진행합니다.${joinNote}`
       : `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. ${C.startWhoLine(first)}${C.parallelWhyNot(run.plan, cap) ? `\n\n↪ 동시 실행 안 됨: ${C.parallelWhyNot(run.plan, cap)}.` : ""}${joinNote}`,
@@ -1563,7 +1563,7 @@ async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = nul
     return evaluatePR(prNumber);
   }
   // 2.263.0: 위험한 일은 사용자가 이 커밋을 이대로 넣으라고 할 때까지(dangerOk) 앞에서 무엇을 물었든 멈춘다. 갈림 물음은 한 계획에 한 번만.
-  if (d.action === "pass" && run.plan.short && review.danger?.length && st.dangerOk !== pr.head.sha) return block(run, dangerText(review.danger), pr.html_url, "ask", { askDanger: true });
+  if (d.action === "pass" && run.plan.short && review.danger?.length && st.dangerOk !== pr.head.sha) return block(run, dangerText(review.danger), pr.html_url, "ask", { askDanger: true, askHead: pr.head.sha });
   if (d.action === "pass" && run.plan.short && review.asks?.length && !st.askedFor) return block(run, askText(review.asks), pr.html_url, "ask", { askedFor: pr.head.sha, askDanger: null });
   if (d.action === "pass") return onPass(run, pr, review.source === "claude" ? "claude" : "codex", { appLimit: codex.status === "usage_limit", appOnly: review === codex });
   // 2.164.0: 검수는 통과·대기인데 검사가 시간 초과·취소나 설치 단계 실패로만 끝났으면 고치지 않고 한 번 다시 돌린다(검수 FAIL이면 어차피 고침).
@@ -3014,9 +3014,8 @@ async function postCiLog(prNumber, head, checkRuns) {
   }
 }
 
-/** 2.263.0: 물음에 사용자가 단 답(없으면 "")과, 지시에 넣을 물음+답. */
+/** 2.263.0: 물음에 사용자가 단 답(없으면 ""). */
 const userAnswer = async (run) => askAnswer(await gh().all(`/issues/${run.n}/comments`), { owner: OWNER, since: run.state.blockedAt, logMark: C.LOG_MARK });
-const askedAndSaid = (st, said) => `${st.reason}\n\n답: ${said}`.slice(0, 4000);
 
 async function onFail(run, pr, reason, { redesign = null, note = null, free = false } = {}) {   // free(2.263.0): 실패가 아니라 사용자의 답으로 고침 — 횟수에 넣지 않는다
   await clearReviewHold(run);
@@ -4083,10 +4082,11 @@ async function publish() {
   if (env.IMPL !== "codex") await noteClaudeAuth(gh(), REPO, false, log);   // 성공한 Claude 실행 → 열쇠 줄이 있으면 지움
   if (env.BLOCKED) return block(run, `Claude 중단 보고: ${C.oneLine(env.BLOCKED, 600)}`, RUN_URL, "work");
   if (env.CHANGED !== "true") {
-    if (mode === "fix" && answering(st) === "ask") {   // 2.263.0: 사용자의 답이 지금 만든 그대로였다(위험한 일에 단 답이면 거절일 수 있어 아래처럼 멈춘다) → 검수와 CI를 통과한 PR을 그대로 이어 간다
+    if (mode === "fix" && answering(st) === "ask") {   // 2.263.0: 사용자의 답이 지금 만든 그대로였다(위험한 일에 단 답이면 거절일 수 있어 아래에서 다시 묻는다) → 검수와 CI를 통과한 PR을 그대로 이어 간다
       await save(run, { status: "reviewing", askFix: null }, `✅ Step ${st.step}: 답해 주신 대로 이미 만들어져 있어 바꾼 것 없이 이어 갑니다.`);
       return evaluatePR(st.pr);
     }
+    if (mode === "fix" && answering(st) === "danger") return block(run, DANGER_AGAIN, null, "ask", { askDanger: true, askHead: st.fixFrom });   // 2.266.0: PR은 그대로 두고, PM AI가 이어받지 않는다
     return block(run, mode === "fix" ? "수정 요청을 받았지만 새 커밋이 없습니다." : "변경 사항 없이 끝났습니다.", RUN_URL, "work");
   }
 
@@ -4138,6 +4138,7 @@ async function reviewPrepare() {
     return;
   }
   setOutput("skip", "false");
+  if (run.plan.short && !recheck) setOutput("short", "true");   // 2.266.0: 판정을 올릴 때 위험한 일 칸이 있는지 본다
   const base = `origin/${st.group && !recheck ? "main" : pr.base.ref}`;   // 2.259.0: 모아 검수는 앞 스텝이 이미 통합 갈래에 있어 main과 견줘야 모두 보인다
   // 2.92.0: 검수 기억 — 이 PR 앞선 커밋의 FAIL 지적을 검수자에게 넘긴다(읽기 실패면 없이 검수).
   const previous = recheck ? [] : C.previousFailFindings(await ro().all(`/issues/${prNumber}/comments`).catch((e) => (log(`previous findings read failed: ${e.message}`), [])), sha);
@@ -4151,6 +4152,14 @@ async function reviewPrepare() {
   // 2.93.0: 최종 PR 검수 지적 수정 뒤 재검수는 고친 지적(그 커밋의 Codex 앱 인라인 지적 + 앞 커밋 엔진 FAIL 지적)을 먼저 확인한다.
   const finalReview = recheck && st.finalReviewFix ? await finalReviewFindings(prNumber, st.fixFrom, sha).catch((e) => (log(`final review findings read failed: ${e.message}`), [])) : null;
   const reasons = Object.fromEntries((st.recheck ?? []).map((id) => [id, C.provisionalReason(st.stepInfo?.[id])]).filter(([, r]) => r));
+  // 2.266.0 짧은 길: 첫 검수는 둘이 동시에(부탁과 맞춰 보기 + 옛 코드와 견주기). 지적을 고친 뒤 다시 볼 때는 하나만.
+  if (!recheck && run.plan.short && !previous.length) {
+    const s = run.plan.steps.find((x) => x.id === st.step);
+    fs.mkdirSync(".orch", { recursive: true });
+    fs.writeFileSync(".orch/request.md", [run.plan.goal, run.plan.context, s.task, ...s.done_when, st.askSaid ? saidBlock(st.askSaid) : ""].filter(Boolean).join("\n\n"));
+    fs.writeFileSync(path.join(env.RUNNER_TEMP ?? ".", "second-prompt.md"), pytestRule(C.secondReviewPrompt(run.plan, st.step, base), splitsPytest("."), C.PYTEST_TEXTS));
+    setOutput("second", "true");
+  }
   setOutput("prompt", pytestRule(recheck ? C.recheckPrompt(run.plan, st.recheck ?? [], base, { finalReview, reasons }) : C.reviewPrompt(run.plan, st.step, base, { previous, said: st.askSaid }), splitsPytest("."), C.PYTEST_TEXTS));
 }
 
@@ -4168,8 +4177,13 @@ async function reviewPublish() {
   const ran = reviewer === "codex" ? env.CODEX_OK === "true" : env.CLAUDE_OUTCOME === "success";
   let parsed = null;
   try {
-    parsed = ran ? C.parseReviewFile(fs.readFileSync(".orch/REVIEW.json", "utf8")) : null;
+    parsed = ran ? C.parseReviewFile(fs.readFileSync(".orch/REVIEW.json", "utf8"), { short: env.SHORT === "true" }) : null;
   } catch { parsed = null; }
+  if (env.SECOND === "true") {   // 2.266.0
+    let second = null;
+    try { second = C.parseReviewFile(fs.readFileSync(C.SECOND_REVIEW_FILE, "utf8")); } catch { /* 판정 없음 */ }
+    parsed = C.mergeReviews(parsed, second, `Claude 실행 결과: ${env.CLAUDE_OUTCOME}`);
+  }
   // 2.99.0: 임시 판정이 그대로면 끝나기 전에 멈춘 것 — FAIL이 아니라 판정 없음(ERROR)으로 올린다(같은 커밋 재검수).
   if (C.unfinishedReview(parsed)) parsed = { verdict: "ERROR", summary: C.REVIEW_UNFINISHED_ERROR, findings: [] };
   const verdict = parsed?.verdict ?? "ERROR";

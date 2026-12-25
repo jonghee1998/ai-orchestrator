@@ -48,7 +48,7 @@ export const planHash = (plan) => crypto.createHash("sha256").update(JSON.string
  * hash(2.263.0): 지금 계획의 지문. 주면 옛 본문이 받은 짧은 길 라운드(AI 감사가 아님)는 없던 것으로 친다 — 그 뒤 위험한 일로 고친 계획이 AI 감사를 1라운드부터 제 횟수만큼 받게.
  */
 export function previousReviews(comments, hash = null) {
-  return commentMarkers(comments, "plan-review", { trust: C.isActionsBot, accept: (j) => Number.isInteger(j.round) && typeof j.hash === "string" })
+  return commentMarkers(comments, "plan-review", { trust: C.isActionsBot, accept: (j) => Number.isInteger(j.round) && typeof j.hash === "string" && j.changed !== true })   // changed(2.266.0): 감사하는 사이 본문이 바뀌어 판정하지 않은 것 — 라운드로도, 이미 감사한 것으로도 세지 않는다
     .map(({ data: j }) => ({ round: j.round, hash: j.hash, verdict: j.verdict, reviewer: j.reviewer, findings: Array.isArray(j.findings) ? j.findings : [], ...(typeof j.inRoadmap === "boolean" ? { inRoadmap: j.inRoadmap } : {}), ...(j.parts ? { parts: j.parts } : {}), ...(j.short === true ? { short: true } : {}) }))
     .filter((r) => !(hash && r.short && r.hash !== hash))
     .sort((a, b) => a.round - b.round);
@@ -200,7 +200,15 @@ export const MECHANICAL_SUMMARY = "화면 시안 계획이라 AI 감사 없이 �
 /** 감사하는 저장소의 docs/impact-map.json(작업 폴더 = main, 미리 쓴 계획이면 앞 계획의 갈래) — 2.160.0: 읽기는 tool-guide 한 곳. */
 export { readImpactMap };
 
-export function reviewComment({ round, hash, reviewer, review, runUrl, note = "", auto = false, cap = MAX_ROUNDS, parts = null, cancelled = false }) {
+export function reviewComment({ round, hash, reviewer, review, runUrl, note = "", auto = false, cap = MAX_ROUNDS, parts = null, cancelled = false, changed = null }) {
+  if (changed) return [   // 2.266.0 판정하지 않은 라운드: 본문이 다른 계획이 됐는지, 읽을 수 없게 됐는지(changed.error), 취소됐는지 사실대로 적는다
+    writeMarker("plan-review", { round, hash, verdict: "ERROR", reviewer, findings: [], changed: true }),
+    `### 계획 감사 · ${changed.error ? "⚠️ 계획을 읽을 수 없음" : cancelled ? "판정하지 않음" : "🔁 본문이 바뀌어 다시 감사"}`,
+    `\n자동 검사만 하고 넘기려던 사이 계획 본문이 ${changed.error ? `읽을 수 없게 바뀌었습니다: ${changed.error}` : "바뀌어 판정하지 않았습니다."}`,
+    cancelled ? "그사이 취소됐거나 닫힌 계획이라 이어 가지 않습니다. 다시 하려면 (닫혔으면 다시 열고) `orch:go`를 붙여 주세요."
+      : changed.error ? "본문을 고치면 처음부터 감사합니다(이번 것은 감사 횟수에 넣지 않습니다)." : "바뀐 본문을 처음부터 감사합니다(이번 것은 감사 횟수에 넣지 않습니다).",
+    `\n[실행 로그](${runUrl})`,
+  ].join("\n");
   const who = reviewer === "codex" ? "Codex" : reviewer === "mechanical" ? `자동 검사 (${review?.summary === SHORT_SUMMARY ? "짧은 길" : "화면 시안"})` : "Claude Opus (Codex 대신)";
   const v = review?.verdict, short = review?.summary === SHORT_SUMMARY;
   const head = v === "OK" ? "✅ OK — 승인(`orch:go`) 가능" : v === "REVISE" ? "✏️ 수정 필요" : "⚠️ 감사 실패";
@@ -298,7 +306,7 @@ async function publish() {
   const reviewer = mechanical ? "mechanical" : usedClaude ? "claude" : "codex";
   const auto = C.readSwitches(env).auto;
   // 결정적 검사(실행 불가 명령)는 감사자 판단과 상관없이 지적으로 붙이고 REVISE로 만든다.
-  let plan = null, cancelled = false, linted = false, note = env.NOTE ?? "";
+  let plan = null, cancelled = false, linted = false, changed = null, note = env.NOTE ?? "";
   if (review) {
     const issue = await gh.get(`/issues/${env.ISSUE}`);
     if (selfWritten(issue) && !mechanical && typeof review.inRoadmap !== "boolean") { review = null; note = "로드맵 일인지(in_roadmap) 답하지 않음"; }
@@ -314,11 +322,13 @@ async function publish() {
     // 2.263.0 짧은 길: 지적을 적어만 두고 바로 시작한다. AI 없이 감사한 것이 시안인지 짧은 길인지는 감사할 때의 그 본문으로만 가른다 — 감사하는 사이 본문이 바뀌거나 깨졌으면 예전처럼(시안 글, 지적이 있으면 수정 필요).
     const short = mechanical && !!plan && !plan.kind && planHash(plan) === env.HASH;
     if (short) review.summary = SHORT_SUMMARY;
-    if (lint.length) { review.findings = [...review.findings, ...lint]; if (!short) review.verdict = "REVISE"; }
+    // 2.266.0: AI 없이 넘기려던 사이 보통 계획으로 바뀌거나 본문이 깨졌으면 판정하지 않는다 — 본문을 고친 이벤트가 새 본문을 처음부터 다시 감사한다(짧은 길에서 위험한 일로 바뀐 계획이 감사 없이 시작되지 않게).
+    if (mechanical && !plan?.kind && !short) { review = null; changed = { error: parsed.ok ? "" : C.oneLine(parsed.error, 300) }; }
+    if (review && lint.length) { review.findings = [...review.findings, ...lint]; if (!short) review.verdict = "REVISE"; }
   }
   const parts = plan && planHash(plan) === env.HASH ? planParts(plan) : null;   // 2.200.0: 감사하는 사이 본문이 바뀌었으면 남기지 않음(모름)
   const cap = review && plan ? roundCap(plan, review.findings, review.verdict) : MAX_ROUNDS;
-  const body = reviewComment({ round: Number(env.ROUND), hash: env.HASH, reviewer, review, runUrl: env.RUN_URL, note, auto: auto && !cancelled, cap, parts, cancelled });
+  const body = reviewComment({ round: Number(env.ROUND), hash: env.HASH, reviewer, review, runUrl: env.RUN_URL, note, auto: auto && !cancelled, cap, parts, cancelled, changed });
   await gh.post(`/issues/${env.ISSUE}/comments`, { body });
   const nx = autoNext({ review, round: Number(env.ROUND), auto: auto && !cancelled, plan });
   // 2.252.0: 감사한 AI가 고친 것이 있으면 이 잡이 바로 넣는다(plan-revise.mjs publish). AI가 못 본 자동 검사 지적이 붙었거나 그사이 본문이 바뀌었으면 따로 고친다.

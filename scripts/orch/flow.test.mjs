@@ -10059,7 +10059,7 @@ test("2.263.0 [경우·순서] 위험한 일은 앞에서 무엇을 물었든 �
   await onShort(async ({ n, write, say, landed, headOf }) => {   // 갈림 물음에 답한 뒤에도 위험한 일이면 다시 멈춘다
     await write(1); await say(headOf(1), { asks: ["ML인가요, MK인가요?"] }); db.addComment(n, "MK로 해 줘", { login: "o" }); await go(db.issues[n]);
     await fixed(n, say, "b7f1", { danger }); assert.deepEqual([state(n).status, state(n).blockKind, landed().length], ["blocked", "ask", 0]); assert.ok(saidOn(n, /되돌리기 어려운 일[\s\S]*기록을 지웁니다[\s\S]*orch:cancel/));
-    db.addComment(n, "지우지 말고 표시만 해 줘", { login: "o" }); await go(db.issues[n]); assert.equal(state(n).status, "fixing");
+    db.addComment(n, "지우지 말고 표시만 해 줘", { login: "o" }); await go(db.issues[n]); assert.equal(state(n).status, "fixing"); assert.match(state(n).askSaid, /ML인가요[\s\S]*답: MK로 해 줘[\s\S]*기록을 지웁니다[\s\S]*답: [\s\S]*표시만 해 줘/, "앞의 답도 남는다");
     await fixed(n, say, "b7f2", { danger }); assert.deepEqual([state(n).status, landed().length], ["blocked", 0], "고친 뒤에도 위험하면 다시 묻는다");
     for (const c of db.comments[n]) c.created_at = new Date(Date.parse(state(n).blockedAt) - 60000).toISOString();   // 앞에 단 댓글
     assert.ok(!Object.values(db.issues).some((i) => i.state === "open" && (i.labels ?? []).some((l) => (l.name ?? l) === "orch:alert")), "두 번 물어도 고장 알림이 아니다");
@@ -10067,7 +10067,14 @@ test("2.263.0 [경우·순서] 위험한 일은 앞에서 무엇을 물었든 �
   });
   await onShort(async ({ n, write, say, landed, headOf }) => {
     await write(1); await say(headOf(1), { danger }); db.addComment(n, "아니요, 넣지 마세요", { login: "o" }); await go(db.issues[n]);
-    await publish(n, "fix", 1, { CHANGED: "false" }); assert.deepEqual([state(n).status, landed().length], ["blocked", 0]);
+    const pr = state(n).pr; await withSwitches({ ORCH_AUTO: "on" }, () => publish(n, "fix", 1, { CHANGED: "false" }));
+    assert.deepEqual([state(n).status, state(n).blockKind, landed().length, db.issues[pr].state, !!state(n).unblockAt], ["blocked", "ask", 0, "open", false], "PM AI가 이어받지 않고 PR도 그대로"); assert.ok(saidOn(n, /바꿀 것이 없었습니다[\s\S]*댓글 없이/));
+    for (const c of db.comments[n]) c.created_at = new Date(Date.parse(state(n).blockedAt) - 60000).toISOString();
+    await go(db.issues[n]); assert.deepEqual([state(n).status, state(n).pr, state(n).attempt, landed().length], ["done", pr, 1, 1], "댓글 없이 이어 가면 만든 것을 그대로 넣는다");
+  });
+  await onShort(async ({ n, write, say, landed, headOf }) => {   // 멈춘 사이 올라온 커밋은 허락받은 것이 아니다
+    await write(1); await say(headOf(1), { danger }); db.issues[state(n).pr].head.sha = H("b7f3"); ciPass(H("b7f3")); await go(db.issues[n]);
+    await say(H("b7f3"), { danger: ["로그인 검사를 뺍니다."] }); assert.deepEqual([state(n).status, state(n).blockKind, landed().length], ["blocked", "ask", 0]);
   });
 });
 
@@ -10115,6 +10122,41 @@ test("2.263.0 [경로] 짧은 길은 Codex 앱만의 통과로 합치지 않는�
   }, { vars: { ORCH_CODEX: "on" } });
   const seat = (st) => C.reviewSeat({ sw: { codex: true, opus: true }, hasKey: false, head: "h", st: { claudeLimitedUntil: new Date(Date.now() + 3600_000).toISOString(), ...st } });
   assert.equal(seat({}).appOnly, true); assert.deepEqual([seat({ short: true }).appOnly, seat({ short: true }).route, !!seat({ short: true }).waitUntil], [false, "claude", true], "Claude 한도면 풀릴 때까지 기다린다");
+});
+
+test("2.266.0 [순서·없음] 짧은 길의 첫 검수는 둘이 동시에 보고 판정을 하나로 모은다: 하나라도 막으면 FAIL, 하나가 판정을 못 내면 통과시키지 않고, 고친 뒤와 보통 길은 하나만", async () => {
+  const back = process.cwd(), P = { verdict: "PASS", summary: "맞음", findings: [], danger: [] }, NO = { verdict: "PASS", summary: "맞음", findings: [] }, F = (b) => ({ verdict: "FAIL", summary: "틀림", findings: [{ path: "a.mjs", line: 1, body: b }] }), CUT = { verdict: "FAIL", summary: C.REVIEW_UNFINISHED, findings: [{ path: "", line: null, body: "임시" }] };
+  const prep = async (n) => { const dir = fs.mkdtempSync(path.join(tmp, "two-")), out = path.join(dir, "out"), pr = state(n).pr; process.chdir(dir);
+    Object.assign(process.env, { GITHUB_OUTPUT: out, RUNNER_TEMP: dir, ISSUE: String(n), PR: String(pr), SHA: db.issues[pr].head.sha, REVIEWER: "" }); fs.writeFileSync(out, "");
+    await commands["review-prepare"](); delete process.env.GITHUB_OUTPUT; const o = fs.readFileSync(out, "utf8"); return { dir, two: /^second(?:=|<<\S+\n)true/m.test(o), first: o, second: fs.existsSync("second-prompt.md") ? fs.readFileSync("second-prompt.md", "utf8") : null }; };
+  const keep = { RUNNER_TEMP: process.env.RUNNER_TEMP, SECOND: process.env.SECOND, SHORT: process.env.SHORT, CLAUDE_OUTCOME: process.env.CLAUDE_OUTCOME };
+  try {
+    for (const [a, b, verdict, bodies] of [[P, P, "PASS", []], [P, NO, "PASS", []], [NO, P, "ERROR", []], [P, F("둘째"), "FAIL", ["둘째"]], [F("첫째"), F("둘째"), "FAIL", ["첫째", "둘째"]], [F("첫째"), null, "FAIL", ["첫째"]], [P, null, "ERROR", []], [null, P, "ERROR", []], [CUT, CUT, "ERROR", []], [P, CUT, "ERROR", []], [CUT, F("둘째"), "FAIL", ["둘째"]]]) await onShort(async ({ n, write, headOf }) => {
+      await write(1); const r = await prep(n), pr = state(n).pr; assert.equal(r.two, true); assert.match(r.first, /^short(?:=|<<\S+\n)true/m);
+      assert.match(r.first, /## 부탁 대조/); assert.doesNotMatch(r.second, /## 부탁 대조|스텝1/, "둘째는 부탁을 모른 채 본다"); assert.match(r.second, /옛 코드와 새 코드만[\s\S]*origin\/main\.\.\.HEAD[\s\S]*REVIEW-2\.json/); assert.doesNotMatch(r.second, /REVIEW\.json|check\.mjs/, "둘이 같은 파일을 쓰지 않는다"); assert.match(fs.readFileSync(".orch/request.md", "utf8"), /맥락/);
+      if (a) fs.writeFileSync(".orch/REVIEW.json", JSON.stringify(a)); if (b) fs.writeFileSync(".orch/REVIEW-2.json", JSON.stringify(b));
+      Object.assign(process.env, { SECOND: "true", SHORT: "true", CLAUDE_OUTCOME: "success" }); await commands["review-publish"]();
+      const v = C.parseClaudeReview(db.comments[pr].at(-1).body); assert.deepEqual([v.verdict, v.findings.map((f) => f.body)], [verdict, bodies]);
+      if (verdict === "ERROR") { assert.match(v.summary, /부탁과 맞춰 봄:[\s\S]*옛 코드와 견줌:/, "어느 쪽이 왜 못 냈는지 적는다"); assert.equal(v.summary.startsWith(C.REVIEW_UNFINISHED_ERROR), [a, b].includes(CUT), "끝나기 전에 멈춘 것이면 검수가 하나일 때와 같은 말로 시작한다"); if (a === P) assert.match(v.summary, /맞음/); }
+      if (a === P && b === P) { db.issues[n].body = db.issues[n].body.replace('"askSaid":null', '"askSaid":"물음: ML, MK\\n답: MK로 해 줘"'); const again = await prep(n); assert.equal(again.two, true); assert.match(fs.readFileSync(".orch/request.md", "utf8"), /사용자의 답[\s\S]*MK로 해 줘/, "둘째도 사용자의 답을 본다"); }
+      if (verdict !== "FAIL") return;
+      db.comments[pr].at(-1).user = ACTIONS; db.issues[pr].head.sha = H("c9d2"); assert.equal((await prep(n)).two, false, "고친 뒤에는 하나만");
+    });
+    await onShort(async ({ n, write }) => { await write(1); assert.equal((await prep(n)).two, false); }, { vars: { ORCH_SHORT: "" }, body: plan(1) });
+  } finally { process.chdir(back); for (const [k, v] of Object.entries(keep)) if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+});
+
+test("2.266.0 [경로] 짧은 길도 사람이 멈춰 두면(orch:human) 만들기·검수 통과·묻고 멈춘 자리 어디서든 저절로 이어지지 않고, 엔진이 붙인 orch:go로도 안 되며, 표시를 떼고 다시 시키면 이어진다", async () => {
+  const old = (m) => new Date(Date.now() - m * 60_000).toISOString();
+  for (const where of ["limit", "pass", "ask"]) await onShort(async ({ n, write, say, landed, headOf }) => {
+    if (where === "limit") setState(n, { held: { mode: "implement", reason: "Claude 사용량 한도", since: old(60), until: old(1) } }); else await write(1);
+    if (where === "ask") { await say(headOf(1), { asks: ["ML, MK?"] }); assert.equal(state(n).blockKind, "ask"); }
+    holdPlan(n); if (where === "pass") await say(headOf(1));
+    const before = planTraces(n); await fire("schedule", {}); await fire("schedule", {}); assert.deepEqual(planTraces(n), before, where);
+    await goBy(n); assert.deepEqual([planTraces(n).work, planTraces(n).merges, landed().length, state(n).short], [before.work, before.merges, 0, true], where);
+    dropLabelBy(n, "orch:human"); await goBy(n);
+    if (where === "limit") assert.equal(db.dispatches.length, before.work + 1); else assert.equal(state(n).status, "done", where);
+  });
 });
 
 test("2.263.0 [순서] 짧은 길 + 사진 확인: 화면이 바뀌면 소유자가 사진을 확인한 뒤에만 main에 들어간다", async () => {

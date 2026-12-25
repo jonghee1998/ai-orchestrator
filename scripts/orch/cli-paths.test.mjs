@@ -10,7 +10,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as C from "./core.mjs";
-import { planHash } from "./plan-review.mjs";
+import { planHash, decide, previousReviews } from "./plan-review.mjs";
 import { humanBody, HUMAN_LABEL, PLAN_MARK, readNextState } from "./plan-next.mjs";
 import { writeMarker } from "./markers.mjs";
 import { askedMark } from "./ask.mjs";
@@ -185,17 +185,23 @@ test("2.245.0 plan-next 실제 실행: 로드맵이 끝났으면 AI가 계획을
   assert.deepEqual(titles(runCli("plan-next.mjs", ["publish"], routes(null, blind), { files: wrote, env })), []);
 });
 
-test("2.263.0 [순서·잘림] plan-review publish 실제 실행: AI 없는 감사 도중 본문이 보통 계획으로 바뀌거나 깨져도 짧은 길로 읽지 않는다(예전처럼 지적이 있으면 수정 필요)", () => {
+test("2.263.0 [순서·잘림] plan-review publish 실제 실행: AI 없는 감사 도중 본문이 보통 계획으로 바뀌거나 깨져도 짧은 길로 읽지 않는다(2.266.0: 바뀐 본문은 판정하지 않고 다시 감사)", () => {
   const bad = planBody(1, { steps: [{ id: 1, title: "t", task: "고친다", done_when: ["ok"], stop_if: [], paths: [".github/workflows/x.yml"] }] });
-  const run = (body, hash) => {
+  const run = (body, hash, labels = []) => {
     const temp = fs.mkdtempSync(path.join(tmp, "audit-")), out = path.join(temp, "out.txt"); fs.writeFileSync(out, "");
-    const r = runCli("plan-review.mjs", ["publish"], [{ method: "GET", path: "^/issues/5$", body: { number: 5, title: "[plan] 일", state: "open", user: { login: "o" }, labels: [], body } }, { method: "GET", path: "^/issues/5/comments$", body: [] }, { method: "POST", path: "^/issues/5/", status: 201 }],
+    const r = runCli("plan-review.mjs", ["publish"], [{ method: "GET", path: "^/issues/5$", body: { number: 5, title: "[plan] 일", state: "open", user: { login: "o" }, labels, body } }, { method: "GET", path: "^/issues/5/comments$", body: [] }, { method: "POST", path: "^/issues/5/", status: 201 }],
       { env: { ORCH_AUTO: "on", ISSUE: "5", GITHUB_TOKEN: "t", RUNNER_TEMP: temp, GITHUB_OUTPUT: out, ROUND: "1", HASH: hash, REVIEWER: "mechanical", CLAUDE_RAN: "false" } });
     return { text: sent(r.calls, "POST", /comments$/)[0].body.body, next: /next<<(\S+)\n(\w+)\n\1/.exec(fs.readFileSync(out, "utf8"))?.[2] };
   };
   const changed = run(bad, "감사할 때의 지문"), broken = run("```json\n{,\n```", "x"), short = run(bad, planHash(C.parsePlan(bad).plan));
-  assert.deepEqual([changed.next, /화면 시안/.test(changed.text), /짧은 길|"short"/.test(changed.text)], ["revise", true, false]);
-  assert.deepEqual([/화면 시안/.test(broken.text), /짧은 길|"short"/.test(broken.text)], [true, false]);
+  assert.deepEqual([changed.next, /본문이 바뀌어 다시 감사/.test(changed.text), /짧은 길|"short"/.test(changed.text)], ["none", true, false]);
+  // 판정하지 않은 라운드는 횟수로도 '이미 감사함'으로도 세지 않는다: 바뀐 본문도, 되돌린 본문도 1라운드부터 본다
+  const back = run(bad, planHash(C.parsePlan(planBody(1)).plan)), said = [{ user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, body: back.text }];
+  assert.deepEqual(previousReviews(said), []); assert.doesNotMatch(back.text, /화면 시안|감사 실패/);
+  assert.deepEqual(previousReviews([{ ...said[0], body: broken.text }]), [], "본문이 깨진 때도");
+  for (const body of [bad, planBody(1)]) { const d = decide({ issue: { number: 5, title: "[plan] 일", state: "open", user: { login: "o" }, labels: [], body }, comments: said, env: { ORCH_OPUS: "on" }, hasCodexKey: false }); assert.deepEqual([d.skip, d.round, d.reviewer], [false, 1, "claude"], d.reason); }
+  assert.deepEqual([broken.next, /읽을 수 없게 바뀌었습니다: 계획 JSON[\s\S]*고치면 처음부터 감사/.test(broken.text), /짧은 길|"short"|바뀐 본문을 처음부터/.test(broken.text)], ["none", true, false], "읽을 수 없으면 오류를 알려 준다");
+  const off = run(bad, "x", [{ name: "orch:cancel" }]); assert.deepEqual([off.next, /취소됐거나 닫힌/.test(off.text), /처음부터 감사/.test(off.text)], ["none", true, false]);
   assert.deepEqual([short.next, /"short":true/.test(short.text)], ["go", true]);
 });
 

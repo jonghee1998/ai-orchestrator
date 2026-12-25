@@ -106,7 +106,7 @@ jobs:
           ORCH_PARALLEL: ${{ (env.ORCH_GATE_PARALLEL || vars.ORCH_PARALLEL) }}   # 2.23.0: 경로가 안 겹치는 스텝 동시 진행(2.23.3부터 기본 2, 1이면 끔, 최대 4)
           ORCH_JOIN_STEPS: ${{ (env.ORCH_GATE_JOIN_STEPS || vars.ORCH_JOIN_STEPS) }}   # 2.249.0: 한 줄로 이어지는 작은 스텝을 한 번에(기본 켬, off면 끔)
           ORCH_ONE_PR: ${{ (env.ORCH_GATE_ONE_PR || vars.ORCH_ONE_PR) }}   # 2.258.0: 한 단계 계획은 처음부터 main으로(기본 켬, off면 끔)
-          ORCH_SHORT: ${{ env.ORCH_GATE_SHORT }}   # 2.263.0 아직 시험장의 시험 스위치로만 켜진다(저장소 변수를 읽지 않음): on이면 AI 하나가 끝까지 만들고 검수·CI 한 번(기본 끔)
+          ORCH_SHORT: ${{ (env.ORCH_GATE_SHORT || vars.ORCH_SHORT) }}   # 2.263.0: on이면 AI 하나가 끝까지 만들고 검수·CI 한 번(기본 끔)
           ORCH_GATHER: ${{ (env.ORCH_GATE_GATHER || vars.ORCH_GATHER) }}   # 2.259.0: 단계는 나눠 쓰고 검수·CI는 모아서 한 번(기본 켬, off면 끔)
           ORCH_ASK: ${{ (env.ORCH_GATE_ASK || vars.ORCH_ASK) }}   # 2.250.0: 부탁(orch:ask)으로 계획 쓰기(기본 켬, off면 끔)
 

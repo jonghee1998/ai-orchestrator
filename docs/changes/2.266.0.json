@@ -1,0 +1,18 @@
+{
+  "version": "2.266.0",
+  "date": "2026-12-25",
+  "engine": true,
+  "title": "짧은 길의 검수를 서로 다른 데를 보는 둘로 늘렸어요 (짧은 길은 아직 꺼 둠)",
+  "items": [
+    "계기: 예전에 실제로 나온 지적 22개를 다시 보니, 검수 하나는 지금 방식이든 짧은 길이든 7개씩만 다시 막았어요.",
+    "이제 하나는 부탁과 맞춰 보고, 하나는 옛 코드와 새 코드만 견줘요. 동시에 돌고 지적은 모아서 한 번에 고쳐요.",
+    "예전에 실제로 나온 지적 22개를 다시 보게 했더니 지금 검수는 7개, 새 방식은 12개를 막았어요. 시간은 2.3분에서 약 2.5분으로 거의 같아요(한 번씩 잰 값).",
+    "사용자가 틀린 값을 보거나 실패가 정상처럼 보이는 것은 작은 일로 적고 넘기지 못해요.",
+    "위험한 일을 묻고 답하는 길을 고쳤어요: 앞의 답이 사라지지 않고, 허락은 본 커밋에만 통하고, 댓글로 허락해도 만든 것을 버리지 않아요.",
+    "재발 방지: 하나라도 막으면 합치지 않는지, 하나가 판정을 못 내면 통과시키지 않는지, 위험한 일이 하나도 조용히 빠지지 않는지 테스트가 확인해요."
+  ],
+  "dev": "short-path.COMPARE·NOT_MINOR·addSaid·DANGER_AGAIN, core.secondReviewPrompt·mergeReviews·SECOND_REVIEW_FILE·cleanAsked·parseReviewFile({short}), main reviewPrepare(second·short)·reviewPublish(SECOND·SHORT)·askHead, engine-claude-review.yml Second reviewer·second-review.mjs(start·wait: 토큰을 받는 단계 앞에서 남김없이 끔), plan-review의 changed 표시(본문이 바뀌어 판정하지 않은 라운드는 안 셈). 워크플로가 저장소 변수 ORCH_SHORT를 읽기 시작(기본 끔). 짧은 길의 첫 Claude 검수에만 둘. 자료: 시험장 갈래 orch/oneshot-real. 시험: flow.test·short-path.test 2.266.0.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}

@@ -137,7 +137,7 @@ function latestReview(comments: PlanComment[]) {
     if (!m) continue;
     try {
       const j = JSON.parse(m[1]);
-      if (!Number.isInteger(j.round) || typeof j.hash !== "string") continue;
+      if (!Number.isInteger(j.round) || typeof j.hash !== "string" || j.changed === true) continue; // changed(엔진 2.266.0): 감사하는 사이 본문이 바뀌어 판정하지 않은 것
       found.push({
         round: j.round,
         hash: j.hash,

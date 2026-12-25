@@ -92,7 +92,7 @@ test("2.249.0 어디에 글을 썼나: 종류별 글자 수와 한 번에 하나
 });
 
 test("2.249.0 어디에 글을 썼나: 파일 종류", () => {
-  for (const [f, k] of [[".orch/CASES.md", "경우 표"], ["/w/.orch/SUMMARY.md", "요약"], ["C:\\w\\.orch\\REVIEW.json", "검수 결과"], [".orch/PREREVIEW.json", "검수 결과"], [".orch/x.py", "기타 .orch"],
+  for (const [f, k] of [[".orch/CASES.md", "경우 표"], ["/w/.orch/SUMMARY.md", "요약"], ["C:\\w\\.orch\\REVIEW.json", "검수 결과"], [".orch/REVIEW-2.json", "검수 결과"], [".orch/PREREVIEW.json", "검수 결과"], [".orch/x.py", "기타 .orch"],
     ["tests/a.py", "테스트"], ["src/a.test.ts", "테스트"], ["tests/data/a.json", "테스트"], ["docs/A.md", "문서"], ["README.md", "문서"], ["src/a.ts", "코드"], ["", "기타"], [undefined, "기타"]]) {
     assert.equal(writeKind(f), k, String(f));
     assert.ok(WRITE_KINDS.includes(writeKind(f)));
