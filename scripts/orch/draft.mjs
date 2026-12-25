@@ -13,12 +13,10 @@ import * as C from "./core.mjs";
 import { readMarker, writeMarker } from "./markers.mjs";
 import { TIMERS } from "./reconcile.mjs";
 import { joinBody, joinOn } from "./join-steps.mjs";
-import { withTestSwitches } from "./test-switches.mjs";
+import { onlyOn } from "./test-switches.mjs";
 import { selfWritten } from "./work-source.mjs";
 
-export function draftOn(e = {}) {
-  return /^(on|true|1)$/i.test(String(withTestSwitches(e).ORCH_DRAFT ?? "").trim());
-}
+export const draftOn = (e = {}) => onlyOn(e, "ORCH_DRAFT");
 /** 구현 워크플로에 넘기는 스텝 이름. 숫자가 아니라서 진짜 스텝의 실행과 섞이지 않는다. */
 export const DRAFT_STEP = "draft";
 export const isDraftTitle = (title) => /^claude-work #\d+ implement step draft\b/.test(title ?? "");

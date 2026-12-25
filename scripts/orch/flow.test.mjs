@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import * as C from "./core.mjs";
+import { SPLIT_RULE, SPLIT_CHARS } from "./split-write.mjs";
 import { planHash } from "./plan-review.mjs";
 import { PLAN_MARK as AUTO_PLAN } from "./plan-next.mjs";
 import { PYTEST_SPLIT_RULE } from "./ci-shape.mjs";
@@ -1355,7 +1356,7 @@ test("stale publish after cancel is a no-op; forged Codex marker is ignored", as
 // ---------------------------------------------------------------- ON/OFF switches
 
 const withSwitches = async (vars, fn) => {
-  const keys = ["ORCH_SONNET", "ORCH_OPUS", "ORCH_CODEX", "ORCH_PAUSED", "ORCH_AUTO", "ORCH_CODEX_DEV", "ORCH_PARALLEL", "ORCH_CLAUDE_LOCK", "ORCH_JOIN_STEPS", "ORCH_ONE_PR", "ORCH_GATHER", "ORCH_ASK", "ORCH_HAS_CODEX_KEY"];
+  const keys = [...new Set([...Object.keys(vars), "ORCH_SONNET", "ORCH_OPUS", "ORCH_CODEX", "ORCH_PAUSED", "ORCH_AUTO", "ORCH_CODEX_DEV", "ORCH_PARALLEL", "ORCH_CLAUDE_LOCK", "ORCH_JOIN_STEPS", "ORCH_ONE_PR", "ORCH_GATHER", "ORCH_ASK", "ORCH_HAS_CODEX_KEY"])];   // 2.262.0: 넘겨받은 것은 모두 되돌린다(목록에 없는 스위치가 다음 시험까지 켜져 있었다)
   const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
   Object.assign(process.env, vars);
   try { await fn(); } finally { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } }
@@ -5896,7 +5897,7 @@ test("경로 점검(12-13) J2: Claude 한도가 풀리면 순찰(R5)이 보류�
 });
 
 // 모델 스위치가 claude-work prepare(main.mjs prepare)의 실제 모델 고르기에 닿는지 — 임시 git 저장소에서 prepare를 돌린다.
-async function prepareModel(planBody, switches, { before = null, mode = "implement" } = {}) {
+async function prepareModel(planBody, switches, { before = null, mode = "implement", step = "1" } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "orch-prep-"));
   const g = (cwd, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   g(dir, "init", "-q", "--bare", "origin.git");
@@ -5918,7 +5919,7 @@ async function prepareModel(planBody, switches, { before = null, mode = "impleme
     const file = path.join(dir, "out");
     const cwd = process.cwd();
     const saved = { ...process.env };
-    Object.assign(process.env, { ISSUE: String(n), MODE: mode, STEP: "1", ORCH_RUN_CATCHUP: "off", GITHUB_OUTPUT: file, RUNNER_TEMP: dir, ORCH_READ_RETRIES: "1", IMPL: "" });
+    Object.assign(process.env, { ISSUE: String(n), MODE: mode, STEP: step, ORCH_RUN_CATCHUP: "off", GITHUB_OUTPUT: file, RUNNER_TEMP: dir, ORCH_READ_RETRIES: "1", IMPL: "" });
     process.chdir(work);
     try { await commands.prepare(); } finally {
       process.chdir(cwd);
@@ -5932,8 +5933,42 @@ async function prepareModel(planBody, switches, { before = null, mode = "impleme
   const heads = g(path.join(dir, "work"), "ls-remote", "--heads", "origin").split("\n").filter(Boolean).map((l) => l.split(/\s+/)[1].replace("refs/heads/", ""));
   let prompt = null;
   try { prompt = fs.readFileSync(path.join(dir, "work-prompt.md"), "utf8"); } catch { /* 건너뜀이면 없음 */ }
-  return { model: val("model"), args: val("model_args"), skip: val("skip"), diagnose: val("diagnose"), branch: val("branch"), heads, prompt, pre: fs.existsSync(path.join(dir, "review-base.md")) ? fs.readFileSync(path.join(dir, "review-base.md"), "utf8") : "" };
+  return { model: val("model"), args: val("model_args"), skip: val("skip"), diagnose: val("diagnose"), branch: val("branch"), heads, prompt, file: (f) => { try { return fs.readFileSync(path.join(dir, f), "utf8"); } catch { return null; } }, main: g(path.join(dir, "work"), "rev-parse", "origin/main").trim(), pre: fs.existsSync(path.join(dir, "review-base.md")) ? fs.readFileSync(path.join(dir, "review-base.md"), "utf8") : "" };
 }
+
+test("2.261.0 [경로·설정] 구현 준비가 미리 검수를 모을 자료와 함께 볼 지시를 남긴다: 첫 스텝은 자료만, 모은 것이 있으면 지시까지, 끄거나 한 단계면 남기지 않는다", async () => {
+  const first = await prepareModel(plan(2), { ORCH_GATHER: "on" }), data = JSON.parse(first.file("gather-pre.json")); assert.deepEqual([data.on, data.step, data.steps, data.start], [true, 1, [{ id: 1 }, { id: 2 }], first.main]); assert.equal(first.file("review-base-group.md"), null);
+  const held = { step: "2", before: ({ n }) => setState(n, { step: 2, passed: { 1: 9 }, stepInfo: { 1: { reviewer: "gathered", provisional: true, lines: 10 } } }) };
+  for (const sw of ["on", "off"]) { const r = await prepareModel(plan(2), { ORCH_GATHER: sw }, held), text = r.file("review-base-group.md"); assert.match(text, /### 스텝 1: 스텝1[\s\S]*### 스텝 2: 스텝2/, sw); assert.doesNotMatch(r.pre, /### 스텝 1: /, sw); assert.equal(JSON.parse(r.file("gather-pre.json")).on, sw === "on"); }
+  for (const [p, sw] of [[plan(2), "off"], [plan(1), "on"]]) { const r = await prepareModel(p, { ORCH_GATHER: sw }); assert.equal(r.file("gather-pre.json"), null); assert.equal(r.file("review-base-group.md"), null); assert.ok(r.pre); }
+});
+
+/** 나눠 쓸 만큼 큰 한 단계 계획. */
+const bigPlan = () => plan(1, { context: "맥락" }).replace(/"task":"[^"]*"/, `"task":"${"테스트를 쓴다 ".repeat(SPLIT_CHARS / 8 + 1)}"`);
+
+test("2.262.0 [경로·설정] 구현 준비: 켜면 큰 스텝의 지시 끝에 코드와 테스트를 동시에 쓰라는 말이 붙고, 끄거나 작은 스텝·다시 만들기·화면 시안이면 지시가 그대로다", async () => {
+  const big = bigPlan(), get = async (p, sw, o) => (await prepareModel(p, sw, o)).prompt;
+  const on = { ORCH_SPLIT_WRITE: "on" }, off = await get(big, {}), text = await get(big, on); assert.ok(!off.includes(SPLIT_RULE)); assert.ok(text.includes(SPLIT_RULE)); assert.equal(text.replace(`\n\n${SPLIT_RULE}`, ""), off, "나머지 지시는 글자까지 같다");
+  assert.ok(!(await get(plan(1), on)).includes(SPLIT_RULE), "작은 스텝"); assert.ok(!(await get(big, on, { before: ({ n }) => setState(n, { attempt: 2 }) })).includes(SPLIT_RULE), "다시 만들기");
+  const was = db.impactMap; db.impactMap = { uiPaths: ["src/ui/**"] };
+  try { const mock = mockupPlan(1).replace(/"task":"[^"]*"/, `"task":"${"고정 글로 화면만 그리고 테스트 파일은 그대로 둔다. 테스트를 쓴다 ".repeat(SPLIT_CHARS / 30)}"`), a = await get(mock, {}); assert.ok(a.length > SPLIT_CHARS); assert.equal(await get(mock, on), a, "화면 시안"); } finally { db.impactMap = was; }
+});
+
+test("2.262.0 [순서] tdd-workflow가 깔린 저장소에서는 '실패하는 테스트를 먼저 쓴다'보다 나눠 쓰라는 말이 먼저라고 적는다", async () => {
+  const tdd = ({ work }) => { const d = path.join(work, ".claude/skills/tdd-workflow"); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, "SKILL.md"), "---\nname: tdd-workflow\ndescription: t\n---\n"); };
+  const { prompt } = await prepareModel(bigPlan(), { ORCH_SPLIT_WRITE: "on" }, { before: tdd }); assert.match(prompt, /`tdd-workflow` 실행[^\n]*실패하는 테스트를 먼저 쓴다/, "도구 안내에 여전히 있음"); assert.match(prompt, /\(tdd-workflow\)를 따르지 않는다[^\n]*이 말이 먼저다/);
+});
+
+test("2.262.0 [순서·설정] 초안과 함께 켜면: 초안 지시에 나눠 쓰라는 말이 붙고, 그 초안을 이어받은 구현에는 붙지 않는다. 나눠 쓰기를 끄면 초안 지시가 그대로다", async () => {
+  const { save } = await import("./draft.mjs"), text = bigPlan(), run = async (split) => { let draft = ""; const r = await prepareModel(text, { ORCH_DRAFT: "on", ORCH_SPLIT_WRITE: split, BOT_PAT: "pat", GITHUB_REPOSITORY: "o/r" }, { before: async ({ n, g, work }) => {
+    const top = path.join(work, ".."), cwd = process.cwd(), saved = { ...process.env }, body = db.issues[n].body; g(work, "config", `url.${path.join(top, "origin.git")}.insteadOf`, "https://x-access-token:pat@github.com/o/r.git");
+    Object.assign(process.env, { ISSUE: String(n), MODE: "implement", STEP: "draft", GITHUB_OUTPUT: path.join(top, "draft-out"), RUNNER_TEMP: top, CLAUDE_OK: "success" }); process.chdir(work);
+    try { db.issues[n].body = text; await commands.prepare(); draft = fs.readFileSync(path.join(top, "work-prompt.md"), "utf8"); fs.writeFileSync("made.mjs", "초안\n"); await save(); } finally { db.issues[n].body = body; process.chdir(cwd); for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); }
+    g(work, "checkout", "-q", "-B", "tmp", "origin/main"); fs.rmSync(path.join(top, "work-prompt.md"), { force: true });
+  } }); return { draft, prompt: r.prompt }; };
+  const on = await run("on"), off = await run("off"); assert.ok(on.draft.includes(SPLIT_RULE)); assert.equal(on.draft.replace(`\n\n${SPLIT_RULE}`, ""), off.draft); assert.match(off.draft, /## 초안/);
+  assert.match(on.prompt, /초안이 이미 작업 폴더에 있다/); assert.ok(!on.prompt.includes(SPLIT_RULE), "이어받은 구현");
+});
 
 test("2.253.0 [순서·설정] 초안: 감사받는 동안 쓴 것을 진짜 준비가 이어받아 지시에 알리고, 스위치를 끄면 예전 지시 그대로다", async () => {
   const { save } = await import("./draft.mjs");

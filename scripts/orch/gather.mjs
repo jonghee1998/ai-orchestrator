@@ -6,6 +6,7 @@
 // 상한의 근거(12-25, 지난 퀀트 계획 셋을 모아 다시 검수): 더한 줄 910·1,548·2,763에서 예전 지적 8개 중 7개를 다시 찾고 새 문제 7개를 더 찾았다.
 import * as C from "./core.mjs";
 import { withTestSwitches } from "./test-switches.mjs";
+import { SHA_RE } from "./ci-reuse.mjs";
 
 /** 검수 없이 먼저 모아 둘 수 있는 더한 줄 수의 합. 넘으면 그 스텝에서 여태 모은 것까지 검수한다. */
 export const GATHER_MAX = 1500;
@@ -38,6 +39,20 @@ export function gatherPlan({ on, steps, step, stepInfo = {}, lines = null, lane 
   if (on && step !== steps.at(-1).id && attempt === 1 && known && sum <= GATHER_MAX) return { gather: true, group: null };
   // 모은 것이 있으면 언제나 여기서 함께 검수한다: 스위치를 그새 껐어도, 이 스텝이 커도, 줄 수를 몰라도. 최종 PR의 재검수로 미루는 길을 남기지 않는다(그 길에서 #1017 지적이 되풀이됐다)
   return before.length ? { gather: false, group: [...before, step] } : no;
+}
+
+/** 구현 준비(prepare)가 미리 검수 관문(prereview gate)에 넘기는 판단 자료 파일 이름(RUNNER_TEMP 안). */
+export const PRE_FILE = "gather-pre.json";
+/**
+ * 2.261.0: 올리기 전 미리 검수도 정식 검수와 같은 자리에서 한 번. 구현이 끝난 뒤에야 줄 수를 알아 관문이 정한다. data가 없으면(모으지 않는 계획·못 읽음) 예전처럼 이 스텝만 본다.
+ * @param data 준비가 적은 것: gatherPlan의 자료 + start(main과 갈라진 커밋)
+ * @param lines 이 스텝이 더한 줄 수
+ * @returns {{skip: boolean, group: number[]|null, start: string|null}} skip: 뒤 스텝과 모아 미리 검수. group·start: 이 스텝들을 start부터 함께 본다
+ */
+export function gatherPre(data, lines) {
+  if (!data || !Array.isArray(data.steps) || !data.steps.length || !SHA_RE.test(String(data.start ?? ""))) return { skip: false, group: null, start: null };
+  const { gather, group } = gatherPlan({ ...data, lines });
+  return { skip: gather, group, start: group ? data.start : null };
 }
 
 const uniq = (xs) => [...new Set(xs)];

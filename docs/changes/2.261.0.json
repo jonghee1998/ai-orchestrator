@@ -1,0 +1,16 @@
+{
+  "version": "2.261.0",
+  "date": "2026-12-25",
+  "engine": true,
+  "title": "올리기 전 미리 검수도 모아서 한 번",
+  "items": [
+    "계기: 여러 단계 계획은 앞 단계마다 미리 검수하고 고쳤어요. 세 단계 계획에서 평균 12분이었어요.",
+    "이제 정식 검수와 같은 자리에서 모은 것을 한 번에 미리 검수하고, 앞 단계의 지적도 거기서 함께 고쳐요. 보통은 마지막 단계이고, 모은 양이 1,500줄을 넘으면 그 단계예요.",
+    "검수를 모으는 스위치를 끄면 이것도 꺼져요.",
+    "재발 방지: 앞 단계의 코드가 미리 검수에서 빠지지 않는지, 자료를 못 남기면 예전처럼 단계마다 보는지 테스트가 확인해요."
+  ],
+  "dev": "gather.mjs gatherPre, main.mjs preGather(준비가 gather-pre.json·review-base-group.md를 남김), prereview.mjs gate·fix·workLines. 끄기: ORCH_GATHER=off. 시험: gather.test, prereview.test, flow.test 2.261.0.",
+  "docs": [
+    "docs/ORCH_MANUAL.md"
+  ]
+}
