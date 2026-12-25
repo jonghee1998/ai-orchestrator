@@ -2071,9 +2071,11 @@ test("새 엔진(orch.yml) 순찰: 옛 파일과 함께 세고, 다른 알림은
   const runs = (file, from, n) => Array.from({ length: n }, (_, i) => ({ id: from + i, path: file, event: "repository_dispatch", created_at: at }));
   const db = {
     "/repos/o/n/issues": [{ number: 5, title: "[알림] x", html_url: "a", labels: [{ name: "orch:alert" }], updated_at: at }],
-    "/repos/o/n/actions/workflows/orch.yml/runs?event=repository_dispatch": runs("orch.yml", 1, 6),
-    "/repos/o/n/actions/workflows/orchestrator.yml/runs?event=repository_dispatch": runs("orchestrator.yml", 100, 66),
+    "/repos/o/n/actions/workflows/orch.yml/runs?event=repository_dispatch": runs("orch.yml", 1, 35),
+    "/repos/o/n/actions/workflows/orchestrator.yml/runs?event=repository_dispatch": runs("orchestrator.yml", 100, 35),
   };
-  const r = await checkRepo(fakeGh(db), "o/n", NOW);   // 옮긴 날: 옛 66 + 새 6 = 72
+  const r = await checkRepo(fakeGh(db), "o/n", NOW);   // 옮긴 날: 35 + 35. 한쪽만 세면 기준(36)에 못 미친다
   assert.deepEqual(r.items.map((i) => i.text.slice(0, 6)), ["열린 알림:"], JSON.stringify(r.items));
+  const after = { "/repos/o/n/actions/workflows/orch.yml/runs?event=repository_dispatch": runs("orch.yml", 1, 72), "/repos/o/n/actions/workflows/orchestrator.yml": Object.assign(new Error("nf"), { status: 404 }) };
+  assert.deepEqual((await checkRepo(fakeGh(after), "o/n", NOW)).items, [], "옮긴 뒤: 옛 파일은 404");
 });
