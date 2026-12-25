@@ -52,7 +52,7 @@ const steps = {
   async make() {
     const { card, state: s } = await load(github());
     const base = git(["rev-parse", "HEAD"]).trim(), { started, conflict } = replay(branchOf(n));
-    if (s.reuse && started && !conflict) {   // 만든 것은 그대로 두고 지금 main에 맞추기만 한다
+    if (s.reuse && s.done && started && !conflict) {   // 만든 것은 그대로 두고 지금 main에 맞추기만 한다
       save("work.patch", git(["diff", "--cached", "--binary", base]));
       save("done.json", s.done); return save("result.json", { base, reused: true, left: [], answers: s.answers });
     }
@@ -109,7 +109,7 @@ const steps = {
       await saveState(gh, n, s); return stop();
     }
     if (r.stop || g.stop) {
-      if (!r.stop && !done.stop) s.answers = g.answers;
+      if (!r.stop && !done.stop) { s.answers = g.answers; s.done = done; }
       await ask(gh, n, s, r.stop || done.stop ? "stop" : "rise", `${r.stop || g.stop}${!r.stop && !done.stop && done.summary ? `\n- 만든 것: ${done.summary}` : ""}\n\n답을 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요. 그대로 이어 가려면 \`${LABEL.go}\`만 붙이면 돼요.`); return stop();
     }
     if (!files.length || r.left?.length) { await ask(gh, n, s, "rounds", `만들기를 끝내지 못했어요.\n${(r.left?.length ? r.left : ["바뀐 파일이 없어요"]).map((x) => `- ${x.split("\n")[0]}`).join("\n")}\n\n다시 하려면 \`${LABEL.go}\`를 붙여 주세요.`); return stop(); }

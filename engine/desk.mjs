@@ -72,7 +72,7 @@ const ACTS = {
     c.labels = [...c.labels.filter((l) => ![LABEL.human, LABEL.go].includes(l)), LABEL.run];
     s.waited += now - at; delete s.ask; s.tries = 0;
     if (kind === "card") { s.phase = "make"; delete s.ok.before; }
-    if (said) { s.said = [s.said, said].filter(Boolean).join("\n\n").slice(-6000); s.findings = []; s.round = Math.min(s.round, MAX_ROUNDS); }
+    if (said) { s.said = [s.said, said].filter(Boolean).join("\n\n").slice(-6000); s.findings = []; delete s.reuse; s.round = Math.min(s.round, MAX_ROUNDS); }
     if (["before", "rise"].includes(kind) || (!said && ["photo", "merge"].includes(kind))) s.ok[kind] = ["photo", "merge"].includes(kind) ? s.sha : true;   // 보신 그 코드에만
     if (kind === "rounds") s.round = 1;
     note(s, said ? "답을 받아 고침" : "이어서 하라는 답을 받음");
