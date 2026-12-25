@@ -93,7 +93,7 @@ const ACTS = {
   lost: (gh, c) => ask(gh, c.n, c.state, "rounds", `세 번 이어서 해 봤지만 도중에 끊겨요. 실행 기록을 봐야 해요.\n\n다시 하려면 \`${LABEL.go}\`를, 그만두려면 \`${LABEL.cancel}\`을 붙여 주세요.`),
   async halt(gh, c) {
     await stopRuns(gh, c);
-    if (c.state) { c.state.sent = 0; await saveState(gh, c.n, note(c.state, "사용자가 멈춤")); }
+    if (c.state) { Object.assign(c.state, { sent: 0, tries: 0 }); await saveState(gh, c.n, note(c.state, "사용자가 멈춤")); }
   },
   async cancel(gh, c, { now }) {
     await stopRuns(gh, c);
