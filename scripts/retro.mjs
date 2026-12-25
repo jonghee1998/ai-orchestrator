@@ -21,6 +21,7 @@ import { verifyFailKind, VERIFY_FAIL } from "./orch/log-kinds.mjs";   // 2.157.0
 import { previousReviews } from "./orch/plan-review.mjs";   // 2.157.0 감사 판정과 같은 작성자 확인(Actions 봇만)
 import { latestReview as latestIdeaReview } from "./orch/idea-review.mjs";
 import { failGroups, fixedFailIds, endedFailIds, FAILS, PATROL_EVENTS, isPatrol } from "./health.mjs";   // 2.232.0 '그 뒤 다시 성공'은 건강검진과 같은 판단
+import { patrolFileOf } from "./engine-callers.mjs";
 import { pauseSpans, patrolLow, activeMs, inPause } from "./orch/pause-log.mjs";   // 2.204.0 일시정지였던 시간(건강검진과 같은 판단)
 import { writeMarker, readMarker, replaceMarker } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
 import { kst, KST_OFFSET } from "./orch/iso-time.mjs";   // 2.159.0 한국 시각 한 곳
@@ -566,7 +567,7 @@ async function loadComments(gh, since) {
 }
 
 /** 한 저장소의 지난 기간 Issue·PR과 그 댓글(기간 안). 공개 저장소라 허브 토큰으로 읽는다. */
-export async function loadRepo(token, repo, since, until, mk = client, spans = []) {
+export async function loadRepo(token, repo, since, until, mk = client, spans = [], file) {
   const gh = mk(token, repo);
   // since 이후 바뀐 Issue·PR 전부(댓글은 아래에서 기간으로 거름). gh.all은 10쪽(1000개)까지라, 그만큼이면 '일부만 집계'로 표시한다.
   const items = await gh.all(`/issues?state=all&since=${encodeURIComponent(since)}&per_page=100`);
@@ -580,7 +581,7 @@ export async function loadRepo(token, repo, since, until, mk = client, spans = [
   if (items.length >= 1000 || week.capped) m.partial = true;
   if ((m.runsDone || m.runsStarted || Object.values(m.events).some(Boolean)) && !items.some((i) => i.pull_request)) m.noPrs = true;   // 2.232.0: 그 주에 엔진이 일한 계획이 있는데 PR이 없으면 읽기 권한이 없는 것
   try {
-    const runs = await loadActions(gh, since, until);
+    const runs = await loadActions(gh, since, until, file);
     const groups = failGroups(runs, Date.parse(since));
     runs.fixed = await fixedFailIds(gh, repo, groups, FIX_CHECK_WEEK);
     runs.ended = await endedFailIds(gh, repo, runs, groups, runs.fixed, ENDED_CHECK_WEEK);
@@ -593,14 +594,14 @@ export async function loadRepo(token, repo, since, until, mk = client, spans = [
   return m;
 }
 
-/** 한 저장소의 순찰 실행(orchestrator.yml의 schedule·repository_dispatch, 기간 안). gh.all은 10쪽(1000개)까지라 닿으면 partial. */
-async function loadPatrol(token, repo, since, until, spans = []) {
+/** 한 저장소의 순찰 실행(orchestrator.yml·orch.yml의 schedule·repository_dispatch, 기간 안). gh.all은 10쪽(1000개)까지라 닿으면 partial. */
+async function loadPatrol(token, repo, since, until, spans = [], file) {
   const gh = client(token, repo);
   const created = encodeURIComponent(`${since}..${until}`);
   const runs = [];
   let partial = false;
   for (const event of Object.keys(EVENT_KEY)) {
-    const got = await gh.all(`/actions/workflows/orchestrator.yml/runs?event=${event}&created=${created}`);
+    const got = await gh.all(`/actions/workflows/${file}/runs?event=${event}&created=${created}`);
     if (got.length >= 1000) partial = true;
     runs.push(...got);
   }
@@ -613,7 +614,7 @@ async function loadPatrol(token, repo, since, until, spans = []) {
 export async function collectPatrol(token, registry, since, until, log = console.log, spans = []) {
   const out = [];
   for (const repo of patrolRepos(registry)) {
-    try { out.push(await loadPatrol(token, repo, since, until, spans)); }
+    try { out.push(await loadPatrol(token, repo, since, until, spans, patrolFileOf(registry, repo))); }
     catch (e) { log(`[retro] patrol ${repo}: ${e?.status ?? "오류"}`); out.push({ repo, error: "순찰 기록 읽기 실패" }); }
   }
   return out;
@@ -624,8 +625,8 @@ export function buildRetroData(w, { repos, checkProjects, toolUsage, patrol }) {
   return { ...w, metrics: { total: totals(repos), repos, checkProjects, patrol }, toolUsage };
 }
 
-/** 기간 안 Actions 실행 중 실패·취소한 것 전부와 정기 순찰(orchestrator.yml의 schedule·repository_dispatch). 상태별로 나눠 1000개 상한을 피한다. */
-export async function loadActions(gh, since, until) {
+/** 기간 안 Actions 실행 중 실패·취소한 것 전부와 정기 순찰(orchestrator.yml·orch.yml의 schedule·repository_dispatch). 상태별로 나눠 1000개 상한을 피한다. */
+export async function loadActions(gh, since, until, file = "orchestrator.yml") {
   const created = encodeURIComponent(`${since}..${until}`);
   const runs = [];
   // 상태마다 따로 읽어, 한 필터가 거절돼도 나머지 집계는 남긴다(모두 실패하면 그때 읽기 실패).
@@ -639,7 +640,7 @@ export async function loadActions(gh, since, until) {
   }
   if (missing.length === sts.length) throw lastErr;
   for (const ev of PATROL_EVENTS) {
-    try { const got = await gh.all(`/actions/workflows/orchestrator.yml/runs?event=${ev}&created=${created}`); if (got.length >= 1000) capped.push(ev); runs.push(...got); }
+    try { const got = await gh.all(`/actions/workflows/${file}/runs?event=${ev}&created=${created}`); if (got.length >= 1000) capped.push(ev); runs.push(...got); }
     catch (e) { if (e.status !== 404) throw e; }   // 순찰 파일이 없는 저장소
   }
   const out = runs.map((r) => ({ id: r.id, name: r.name, path: r.path, event: r.event, conclusion: r.conclusion, created_at: r.created_at, html_url: r.html_url, workflow_id: r.workflow_id, head_branch: r.head_branch, head_repository: r.head_repository ? { full_name: r.head_repository.full_name } : undefined }));
@@ -722,7 +723,7 @@ async function prepare() {
   const spans = await loadPauses(gh, w.since, w.until);
   const repos = [];
   for (const r of projects) {
-    try { repos.push(await loadRepo(env.GITHUB_TOKEN, r, w.since, w.until, client, spans)); } catch (e) { console.log(`[retro] ${r}: ${e.status ?? e.message}`); repos.push(unreadRepo(r)); }
+    try { repos.push(await loadRepo(env.GITHUB_TOKEN, r, w.since, w.until, client, spans, patrolFileOf(registry, r))); } catch (e) { console.log(`[retro] ${r}: ${e.status ?? e.message}`); repos.push(unreadRepo(r)); }
   }
   let checkProjects = "";
   try { checkProjects = fs.readFileSync(path.join(tmp(), "check-projects.txt"), "utf8").split("\n").filter((l) => /❌|⚠️|FAIL/.test(l)).slice(0, 15).join(" / ").slice(0, 1500); } catch { /* not run */ }

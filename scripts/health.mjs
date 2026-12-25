@@ -2,7 +2,7 @@
 // 2026-12-11 진단: 순찰이 하루 1~3번만 돌고 계획 10개가 같은 이유로 멈췄는데, 주 1회 회고 말고는 아무도 몰랐다.
 // 그래서 등록된 모든 저장소를 짧게 본다(읽기만, AI 안 씀):
 //   - 열린 알림 Issue(orch:alert 같은 이유 반복 멈춤 · orch:setup 빠진 설정 · orch:token 토큰 문제) → 빨강
-//   - 지난 24시간 순찰 횟수(orchestrator.yml의 정기 실행·지킴이 호출) — 기대 72회, 절반 미만이면 빨강
+//   - 지난 24시간 순찰 횟수(orchestrator.yml, 새 엔진은 orch.yml의 정기 실행·지킴이 호출) — 기대 72회, 절반 미만이면 빨강
 //     2.204.0: 지난 24시간에 일시정지가 있었으면(지킴이 기록, pause-log.mjs) 그 시간은 빼고 센다 — 막 풀었을 때 거짓 빨강으로 부르지 않음
 //   - 3시간 넘게 사람 판단을 기다리는 계획(orch:blocked) → 빨강(주인 멘션, 2.96.0 — 전엔 24시간 넘어야 노랑, 멘션 없음).
 //     2.193.0: PM이 '사람 판단 필요'로 결론 냈거나·PM 자동 재개 3번을 다 썼거나·처음부터 사람 몫인 중단(최종 PR·지워진 통합 브랜치·시작이 하루 세 번 끊김·계획 형식 문제·합치기 전에 사용자에게 물음)은
@@ -14,7 +14,7 @@
 //   - 지난 24시간 실행 실패(failure·startup_failure·timed_out) 3건 이상 → 노랑
 //     단 PR이 그 실패 뒤에 모두 닫힌(합쳐진 것 포함) 갈래의 실패는 '아직 실패'로 세지 않고 3건 이상이면 참고 줄(ℹ️)로만 — 열린 PR·확인 못 한 것은 그대로 실패
 //   - 허브: 순찰 지킴이(keeper.yml)가 돌거나 기다리는 중이 아니면 빨강(일시정지 중이면 노랑)
-//   - 프로젝트 엔진 호출 파일이 허브 것(sync-engine이 쓸 글자)과 다르면 노랑 — 새 트리거·권한이 그 저장소에 안 닿음
+//   - 프로젝트 엔진 호출 파일이 허브 것(sync-engine이 쓸 글자)과 다르면 노랑(새 엔진 프로젝트는 호출 파일이 orch.yml 하나라 안 봄) — 새 트리거·권한이 그 저장소에 안 닿음
 // 결과는 허브의 [health] Issue 하나(라벨 orch:health)에 쓰고, 빨강이 새로 생기거나 빨강인 채 하루가 지나면
 // 그 Issue에 주인 멘션 댓글을 단다(GITHUB_TOKEN이라 알림이 감). 초록이 되면 그렇게 적고 Issue를 닫는다.
 // 시각(실행·PR·댓글)은 isoTime 한 함수로만 읽는다(2.144.6): 시간대가 붙은 ISO 8601 문자열이고 실제 있는 날짜일 때만 유효, 그 밖은 깨진 시각.
@@ -23,7 +23,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { client, RUN_ACTIVE } from "./orch/github.mjs";
-import { projectCaller } from "./engine-callers.mjs";
+import { projectCaller, usesNext } from "./engine-callers.mjs";
 import { envViolations } from "./orch/doc-sync.mjs";
 import { runState, blockedMinutes, labelNames, readState as runStateOf, HUMAN_BLOCK_KINDS, isWaitingRun, LABELS, waitingScreenOnly, pmWaiting, readSwitches } from "./orch/core.mjs";
 import { humanReason, MAX_AUTO_RESUMES } from "./orch/pm-unblock.mjs";
@@ -46,8 +46,10 @@ const RECENT_PER = (PATROL_PER_DAY * RECENT_H) / 24;
 export const FAIL_WARN = 3;
 export const FIX_CHECK_MAX = 40;   // 2.54.0: 실패 묶음마다 '그 뒤 다시 성공했나'를 묻는 최대 횟수(넘는 묶음은 아직 실패로 셈)
 const DAY = 24 * 3600 * 1000;
-/** 순찰(orchestrator.yml)을 부르는 이벤트. */
+/** 순찰을 부르는 이벤트. */
 export const PATROL_EVENTS = ["schedule", "repository_dispatch"];
+/** 옛 엔진 orchestrator.yml, 새 엔진 orch.yml. 둘 다 물어 옮기는 날에도 맞게 센다(없는 파일은 404 = 빈 목록). */
+export const PATROL_FILES = ["orchestrator.yml", "orch.yml"];
 export const isPatrol = (r) => /(^|\/)orch(estrator)?\.yml$/.test(r?.path ?? "") && PATROL_EVENTS.includes(r?.event);
 export const FAILS = ["failure", "startup_failure", "timed_out"];
 // 2.88.0: info는 상태를 올리지 않는 참고 줄(아이콘만 다름).
@@ -436,7 +438,7 @@ export function parseClones(s) {
   return Object.fromEntries(String(s ?? "").split(/\s+/).filter((x) => x.includes("=")).map((x) => [x.slice(0, x.indexOf("=")), x.slice(x.indexOf("=") + 1)]));
 }
 
-export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, spans = [], callers = null, envDir = null, patrolFile = "orchestrator.yml" } = {}) {
+export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, spans = [], callers = null, envDir = null } = {}) {
   const since = new Date(nowMs - DAY).toISOString();
   const out = { repo, paused };
   const fail = (e) => { out.error ??= safeReason(e); };   // 2.88.2: 처음 난 오류만 남김. Issue 본문에도 허용 목록 설명만
@@ -483,8 +485,8 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
     const created = encodeURIComponent(`>=${since}`);
     const runs = [];
     let patrolOk = true;
-    for (const ev of PATROL_EVENTS) {
-      try { runs.push(...await gh.all(`/repos/${repo}/actions/workflows/${patrolFile}/runs?event=${ev}&created=${created}`)); }
+    for (const f of PATROL_FILES) for (const ev of PATROL_EVENTS) {
+      try { runs.push(...await gh.all(`/repos/${repo}/actions/workflows/${f}/runs?event=${ev}&created=${created}`)); }
       catch (e) { if (e?.status !== 404) { fail(e); patrolOk = false; } }   // 404는 빈 목록
     }
     let bad = 0, last = null;   // 상태 조회가 일부만 실패해도 나머지는 센다. 전부 실패면 읽기 실패, 422(상태 필터 거절)만 조용히, 그 밖은 읽기 실패 🟡(상황판 2.94.3)
@@ -679,8 +681,7 @@ async function main() {
   const hubRepo = env.GITHUB_REPOSITORY;
   const gh = client(env.GITHUB_TOKEN, hubRepo);
   const reg = JSON.parse(fs.readFileSync("docs/projects.json", "utf8"));
-  const repos = [...new Set((reg.projects ?? []).map((p) => p.repo).filter((r) => r && r !== reg.engine?.canaryRepo))];
-  const next = new Set((reg.projects ?? []).filter((p) => p.engine === "next").map((p) => p.repo));   // 새 엔진: 호출 파일이 orch.yml 하나
+  const repos = [...new Set((reg.projects ?? []).map((p) => p?.repo).filter((r) => r && r !== reg.engine?.canaryRepo))];
   const now = Date.now();
   const paused = ["on", "true"].includes(String(env.ORCH_PAUSED ?? "").toLowerCase());
   const eng = reg.engine ?? {};
@@ -689,7 +690,7 @@ async function main() {
   const clones = parseClones(env.HEALTH_CLONES);   // health.yml이 얕게 받아 둔 저장소(안 쓰는 환경변수 판정용)
   const spans = await readPauses(gh, hubRepo, new Date(now - 2 * DAY).toISOString());
   const results = [];
-  for (const r of repos) results.push(await checkRepo(gh, r, now, { hub: r === hubRepo, paused, spans, callers: ownDrift ? callers : null, envDir: clones[r] ?? null, ...(next.has(r) ? { callers: null, patrolFile: "orch.yml" } : {}) }));
+  for (const r of repos) results.push(await checkRepo(gh, r, now, { hub: r === hubRepo, paused, spans, callers: ownDrift && !usesNext(reg, r) ? callers : null, envDir: clones[r] ?? null }));
   if (readSwitches(env).codex) addCodexLogin(results, await readCodexLogin(gh, hubRepo), hubRepo);   // 일부러 끈 동안에는 Codex를 부르지 않으니 알리지 않는다
   for (const r of results) for (const i of r.items) console.log(`${i.level === "red" ? "::error::" : i.level === "yellow" ? "::warning::" : ""}${r.repo}: ${i.text}`);
   await publish(gh, hubRepo, results, now);

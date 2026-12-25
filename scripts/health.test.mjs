@@ -197,7 +197,7 @@ test("caller drift: a project whose engine caller differs from the hub's (or is 
   assert.ok(!h.calls.some(([, p]) => p.includes("/contents/")), "hub callers are the source, not checked");
   const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
   assert.match(src, /projectCaller\(fs\.readFileSync\(`\.github\/workflows\/\$\{f\}`[^)]*\), \{ hub: reg\.hub, ref: eng\.stableRef \}\)/, "main() builds the expected callers like sync-engine does");
-  assert.match(src, /checkRepo\(gh, r, now, \{[^}]*callers: ownDrift \? callers : null[,}]/, "main() passes the expected callers (지킴이 Issue가 없을 때만, 2.88.0)");
+  assert.match(src, /checkRepo\(gh, r, now, \{[^}]*callers: ownDrift && !usesNext\(reg, r\) \? callers : null[,}]/, "main() passes the expected callers (지킴이 Issue가 없을 때만, 2.88.0)");
   assert.match(src, /checkRepo\(gh, r, now, \{[^}]*envDir: clones\[r\]/, "main() passes the shallow clone");
 });
 
@@ -212,7 +212,7 @@ test("caller drift is reported once: an open keeper drift issue on the hub turns
   assert.equal(await keeperReportsDrift(gh([], true), "o/hub"), false, "못 읽으면 직접 비교해 빠뜨리지 않음");
   const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
   assert.match(src, /const ownDrift = !\(await keeperReportsDrift\(gh, hubRepo\)\)/);
-  assert.match(src, /callers: ownDrift \? callers : null/, "지킴이 Issue가 있으면 프로젝트별 비교를 넘기지 않음");
+  assert.match(src, /callers: ownDrift && !usesNext\(reg, r\) \? callers : null/, "지킴이 Issue가 있으면 프로젝트별 비교를 넘기지 않음");
 });
 
 test("one rejected status filter keeps the other failure counts", async () => {
@@ -2064,7 +2064,16 @@ test("끝난 갈래 실행 실패를 못 읽으면 /pulls를 묻지 않음", asy
   assert.equal(g.calls.filter(isPulls).length, 0);
 });
 
-test("새 엔진(orch.yml)의 순찰도 센다", () => {
+test("새 엔진(orch.yml) 순찰: 옛 파일과 함께 세고, 다른 알림은 그대로", async () => {
   assert.equal(isPatrol({ path: ".github/workflows/orch.yml", event: "repository_dispatch" }), true);
   assert.equal(isPatrol({ path: ".github/workflows/orch.yml", event: "issues" }), false);
+  const at = new Date(NOW - 3600_000).toISOString();
+  const runs = (file, from, n) => Array.from({ length: n }, (_, i) => ({ id: from + i, path: file, event: "repository_dispatch", created_at: at }));
+  const db = {
+    "/repos/o/n/issues": [{ number: 5, title: "[알림] x", html_url: "a", labels: [{ name: "orch:alert" }], updated_at: at }],
+    "/repos/o/n/actions/workflows/orch.yml/runs?event=repository_dispatch": runs("orch.yml", 1, 6),
+    "/repos/o/n/actions/workflows/orchestrator.yml/runs?event=repository_dispatch": runs("orchestrator.yml", 100, 66),
+  };
+  const r = await checkRepo(fakeGh(db), "o/n", NOW);   // 옮긴 날: 옛 66 + 새 6 = 72
+  assert.deepEqual(r.items.map((i) => i.text.slice(0, 6)), ["열린 알림:"], JSON.stringify(r.items));
 });

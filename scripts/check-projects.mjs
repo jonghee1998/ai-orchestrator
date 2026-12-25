@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { projectCaller, calleesOf, usesPrTarget, OLD_ENGINE_RE } from "./engine-callers.mjs";
+import { projectCaller, usesNext, calleesOf, usesPrTarget, OLD_ENGINE_RE } from "./engine-callers.mjs";
 import { globRe, structureRootsOf, modulesOf, mentionsPath, envViolations } from "./orch/doc-sync.mjs";
 import { engineVersion } from "./orch/changes.mjs";
 import { countApi, API } from "./orch/github.mjs";
@@ -217,7 +217,7 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
     // 2.84.0 반대 방향: CI에 검사 잡이 있는데 목록에 없으면 main 규칙 점검(setup-check)이 그 검사를 안 본다(12-12 ai-teaching screens·db).
     const unlisted = jobs.filter((j) => gateNames(registry).includes(j) && !(proj.requiredChecks ?? []).includes(j));
     if (unlisted.length) miss.push(`CI에 있는 검사 잡 ${unlisted.join("·")}이 docs/projects.json requiredChecks에 없음`);
-    if (!/orch\/doc-sync\.mjs/.test(ci)) miss.push("구조 변경 정합성 검사(doc-sync) 없음");
+    if (!usesNext(registry, proj.repo) && !/orch\/doc-sync\.mjs/.test(ci)) miss.push("구조 변경 정합성 검사(doc-sync) 없음");
     if (proj.public && !isHub && !/pii-scan\.mjs/.test(ci)) miss.push("공개 저장소인데 개인정보 검사(pii-scan) 없음");
     add("E3 CI", miss.length ? "FAIL" : "OK", miss.length ? miss.join(", ") : `잡 ${jobs.join("·")} / 필수 ${(proj.requiredChecks ?? []).join("·")}`);
   }
@@ -395,7 +395,8 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
     const miss = SEC_HEADERS.filter((h) => !text.includes(h));
     add("S3 보안 헤더", miss.length ? "WARN" : "OK", miss.length ? `${path.basename(nc)}에 보안 헤더 없음: ${miss.join(", ")} — headers()로 모든 경로에 붙이기(허브 next.config.mjs 참고)` : `보안 헤더 ${SEC_HEADERS.length}가지 있음`);
   }
-  return r;
+  // 새 엔진 프로젝트에는 옛 호출 파일과 메모 규칙이 없다. 그 세 줄만 뺀다.
+  return usesNext(registry, proj.repo) ? r.filter((x) => !/^(E2|D2|D4) /.test(x.id)) : r;
 }
 
 /**
