@@ -221,7 +221,7 @@ jobs:
         # 2.172.0: 검수 Claude가 도구(테스트 등)마다 쓴 시간도 잰다(퀀트 검수 단계 약 7.7분 — 어디에 쓰는지 몰랐음). 구현 잡과 같은 tool-time.mjs.
         # 실패해도 빈 설정을 둬서 검수는 그대로 돈다.
         run: node "$RUNNER_TEMP/orch/tool-time.mjs" settings "$RUNNER_TEMP/orch-tool-time-settings.json" || echo '{}' > "$RUNNER_TEMP/orch-tool-time-settings.json"
-      # 2.266.0 짧은 길의 두 번째 검수: 옛 코드와 새 코드만 견준다. 첫 검수와 동시에 돌게 뒤에서 시작하고, 아래 'Second reviewer finished'가 끝나기를 기다린다.
+      # 2.266.0 짧은 길의 두 번째 검수: 겹치는 조건과 같은 판단을 하는 다른 길을 본다(2.267.0). 첫 검수와 동시에 돌게 뒤에서 시작하고, 아래 'Second reviewer finished'가 끝나기를 기다린다.
       - name: claude CLI 2.1.341 (cache)
         id: cli_second
         if: steps.prep.outputs.second == 'true'

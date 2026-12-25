@@ -4152,7 +4152,7 @@ async function reviewPrepare() {
   // 2.93.0: 최종 PR 검수 지적 수정 뒤 재검수는 고친 지적(그 커밋의 Codex 앱 인라인 지적 + 앞 커밋 엔진 FAIL 지적)을 먼저 확인한다.
   const finalReview = recheck && st.finalReviewFix ? await finalReviewFindings(prNumber, st.fixFrom, sha).catch((e) => (log(`final review findings read failed: ${e.message}`), [])) : null;
   const reasons = Object.fromEntries((st.recheck ?? []).map((id) => [id, C.provisionalReason(st.stepInfo?.[id])]).filter(([, r]) => r));
-  // 2.266.0 짧은 길: 첫 검수는 둘이 동시에(부탁과 맞춰 보기 + 옛 코드와 견주기). 지적을 고친 뒤 다시 볼 때는 하나만.
+  // 2.266.0 짧은 길: 첫 검수는 둘이 동시에(부탁과 맞춰 보기 + 겹치는 조건과 다른 길(2.267.0)). 지적을 고친 뒤 다시 볼 때는 하나만.
   if (!recheck && run.plan.short && !previous.length) {
     const s = run.plan.steps.find((x) => x.id === st.step);
     fs.mkdirSync(".orch", { recursive: true });
