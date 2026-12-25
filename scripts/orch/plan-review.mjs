@@ -186,12 +186,13 @@ export function parseReview(text) {
 }
 
 /** 2.143.0: 시안 계획은 AI 감사 없이 자동 검사만. */
+export const SHORT_SUMMARY = "짧은 길(`ORCH_SHORT`)로 만들 계획이라 AI 감사 없이 바로 시작합니다. 부탁과 결과가 맞는지는 만든 뒤 독립 검수가 하나씩 맞춰 봅니다.";
 export const MECHANICAL_SUMMARY = "화면 시안 계획이라 AI 감사 없이 자동 검사(한 단계·화면 파일만·실행 가능한 명령)만 했습니다.";
 /** 감사하는 저장소의 docs/impact-map.json(작업 폴더 = main, 미리 쓴 계획이면 앞 계획의 갈래) — 2.160.0: 읽기는 tool-guide 한 곳. */
 export { readImpactMap };
 
 export function reviewComment({ round, hash, reviewer, review, runUrl, note = "", auto = false, cap = MAX_ROUNDS, parts = null, cancelled = false }) {
-  const who = reviewer === "codex" ? "Codex" : reviewer === "mechanical" ? "자동 검사 (화면 시안)" : "Claude Opus (Codex 대신)";
+  const who = reviewer === "codex" ? "Codex" : reviewer === "mechanical" ? `자동 검사 (${review?.summary === SHORT_SUMMARY ? "짧은 길" : "화면 시안"})` : "Claude Opus (Codex 대신)";
   const v = review?.verdict;
   const head = v === "OK" ? "✅ OK — 승인(`orch:go`) 가능" : v === "REVISE" ? "✏️ 수정 필요" : "⚠️ 감사 실패";
   const marker = writeMarker("plan-review", { round, hash, verdict: v ?? "ERROR", reviewer, findings: review?.findings ?? [], ...(typeof review?.inRoadmap === "boolean" ? { inRoadmap: review.inRoadmap } : {}), ...(parts ? { parts } : {}) });
@@ -301,6 +302,7 @@ async function publish() {
     plan = parsed.ok ? parsed.plan : null;
     const lint = plan ? C.lintPlan(plan, readImpactMap()) : [];
     linted = lint.length > 0;
+    if (mechanical && !plan?.kind) review.summary = SHORT_SUMMARY;
     if (lint.length) { review.findings = [...review.findings, ...lint]; if (!mechanical || plan.kind) review.verdict = "REVISE"; }   // 2.263.0 짧은 길: 적어만 두고 바로 시작
   }
   const parts = plan && planHash(plan) === env.HASH ? planParts(plan) : null;   // 2.200.0: 감사하는 사이 본문이 바뀌었으면 남기지 않음(모름)
