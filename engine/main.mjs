@@ -75,9 +75,11 @@ const steps = {
       prompt = againPrompt(g.problems);
     }
     git(["add", "-A"]);
-    save("work.patch", git(["diff", "--cached", "--binary", base, "--", ".", ":(exclude).orch", ":(exclude).screens"]));
-    save("done.json", readJson(".orch/done.json") ?? {});
-    save("result.json", { base, more, cost, tokens, until: r.until, auth: r.auth, answers: g?.answers, look: g?.look, left: g ? g.problems.filter((p) => !p.startsWith(OUTSIDE)) : ["만들기가 도중에 끝남"], returns: rounds });
+    const mine = ["--", ".", ":(exclude).orch", ":(exclude).screens"], told = readJson(".orch/done.json") ?? {};
+    const hits = scan(`${git(["diff", "--cached", "--unified=0", base, ...mine])}\n+++ b/AI가 적은 설명\n@@ -0,0 +1 @@\n+${JSON.stringify(told)}`);
+    // 공개 저장소의 보관함은 누구나 받을 수 있으니, 비밀값이 보이면 만든 것을 넘기지도 않는다.
+    if (!hits.length) { save("work.patch", git(["diff", "--cached", "--binary", base, ...mine])); save("done.json", told); }
+    save("result.json", { hits, base, more, cost, tokens, until: r.until, auth: r.auth, answers: g?.answers, look: g?.look, left: g ? g.problems.filter((p) => !p.startsWith(OUTSIDE)) : ["만들기가 도중에 끝남"], returns: rounds });
   },
 
   /** 새 컴퓨터에서 다시 걸러 올린다. 만든 AI가 돌던 자리에는 GitHub 쓰기 토큰이 없다. */
@@ -94,7 +96,7 @@ const steps = {
     if (fs.existsSync(patch) && fs.statSync(patch).size) git(["apply", "--index", "--binary", patch]);
     const g = gate({ card, answers: before, done, base, tests: false });
     restore(base, g.outside);
-    const hits = scan(git(["diff", "--cached", "--unified=0", base]));
+    const hits = [...(r.hits ?? []), ...scan(git(["diff", "--cached", "--unified=0", base]))];
     if (hits.length) { await ask(gh, n, s, "stop", `비밀값이나 개인정보처럼 보이는 것이 있어 올리지 않았어요.\n${hits.slice(0, 10).map((h) => `- ${h.file} ${h.line}번째 줄: ${h.name}`).join("\n")}\n\n어떻게 할지 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요.`); return stop(); }
     const files = git(["diff", "--cached", "--name-only", base]).split("\n").filter(Boolean);
     if (files.length) {
