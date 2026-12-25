@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { frontMatter, readInstalledTools, pathsHitGlobs, requiredSkills, toolGuide, skillPathsOf, hasPlaywright, pkgHasPlaywright, screenStep, screenLookLine } from "./tool-guide.mjs";
+import { frontMatter, readInstalledTools, pathsHitGlobs, requiredSkills, toolGuide, skillPathsOf, hasPlaywright, pkgHasPlaywright, screenStep, screenLookLine, SCREENS_IN_CI } from "./tool-guide.mjs";
 
 const HUB = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const sk = (...names) => names.map((name) => ({ name, description: `${name} 설명` }));
@@ -104,6 +104,18 @@ test("2.87.0 화면 직접 확인 지시: 화면 스텝 + Playwright 있을 때�
   assert.match(toolGuide({ tools: ALL, impact: IMPACT, step: ui, playwright: true }), /화면 직접 확인/);
   assert.match(toolGuide({ tools: ALL, impact: IMPACT, step: ui, mode: "fix", playwright: true }), /화면 직접 확인/);
   assert.doesNotMatch(toolGuide({ tools: ALL, impact: IMPACT, step: ui }), /화면 직접 확인/);
+});
+
+// 2.268.0 재발 방지: ai-teaching #353은 35분 중 11.9분이 만들기와 고치기가 저마다 돌린 전체 화면 검사였다(CI도 같은 검사를 돌림). 고치기는 설명서 한 줄만 바꿨다.
+test("2.268.0 [시간·경로] 전체 화면 검사는 CI에 맡기고, 고치기는 이번에 화면을 바꿀 때만 화면을 연다", () => {
+  const ui = { paths: ["app/data"] }, at = (o) => toolGuide({ tools: ALL, impact: IMPACT, step: ui, playwright: true, ...o });
+  for (const [mode, text] of [["implement", at({ mode: "implement" })], ["fix", at({ mode: "fix" })], ["CI 고치기", at({ mode: "fix", ciFailed: ["screens"] })]]) {
+    assert.ok(text.includes(SCREENS_IN_CI), mode); assert.match(text, /390px/, `${mode}: 바뀐 화면은 여전히 직접 봄`);
+    assert.doesNotMatch(text.replace(SCREENS_IN_CI, ""), /npm run screens|한 번 돌린다/, `${mode}: 다른 자리에서 전체 검사를 시키지 않음`);
+  }
+  assert.match(SCREENS_IN_CI, /직접 돌리지 않는다[\s\S]*CI가 같은 커밋에서 한 번[\s\S]*좁혀 돌린다/);
+  assert.match(at({ mode: "implement" }), /\*\*필수 — 화면 직접 확인\*\*/);
+  assert.match(at({ mode: "fix" }), /조건부 필수 — 화면 직접 확인\*\*: 이번 고치기에서[\s\S]*문서·주석·테스트만 고치면 화면을 열지 않는다/); assert.doesNotMatch(at({ mode: "fix" }), /\*\*필수 — 화면 직접 확인/);
 });
 
 test("2.87.0 Playwright 있는지: dependencies·devDependencies의 playwright·@playwright/test, 허브 자신도 있음", () => {

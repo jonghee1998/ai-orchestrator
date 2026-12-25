@@ -73,13 +73,18 @@ export function screenStep({ impact, step }) {
   return pathsHitGlobs(paths, ui) ? true : null;
 }
 
+/** 2.268.0: 저장소의 전체 화면 검사는 CI가 같은 커밋에서 한 번 돌린다. 전에는 '끝에 한 번 돌린다'라고 시켜 만들기와 고치기가 저마다 다 돌렸다(ai-teaching #353: 35분 중 11.9분). */
+export const SCREENS_IN_CI = "저장소 전체 화면 검사(`npm run screens`, `scripts/screens/run.mjs`)는 직접 돌리지 않는다. CI가 같은 커밋에서 한 번 돌리고, 떨어지면 그 기록과 함께 고치기로 돌아온다. 완료 기준에 그 명령이 적혀 있으면 'CI 결과로 확인'이라고 적는다. 화면 검사 코드를 고쳤거나 CI의 화면 검사가 떨어져 고치는 중이면, 그 검사나 그 화면만 좁혀 돌린다.";
+
 /** 2.87.0: 화면을 직접 열어 확인하라는 한 줄. 화면 스텝이 아니거나 Playwright가 없으면 "". */
-export function screenLookLine({ impact, step, playwright }) {
+export function screenLookLine({ impact, step, playwright, mode = "implement" }) {
   if (!playwright) return "";
   const s = screenStep({ impact, step });
   if (s === null) return "";
-  const when = s ? "**필수 — 화면 직접 확인**: 이 스텝은 화면을 바꾼다." : "**조건부 필수 — 화면 직접 확인**: 화면 파일(impact-map `uiPaths`)을 바꾸게 되면";
-  return `- ${when} 구현이 끝나면 앱을 빌드해 띄우고(DB 없이 떠도 된다), 바뀐 화면을 저장소의 Playwright로 휴대폰 폭(390px)과 넓은 폭(1280px)에서 직접 열어 스크린샷을 찍고 Read로 눈으로 본다. 깨짐·넘침·겹침·읽기 어려운 글자가 보이면 고치고 다시 찍어 확인한다. 데이터가 없어 빈 화면이면 임시 가짜 데이터로 그려 보고 되돌린다. 로그인이 필요한 화면은 그 부분(컴포넌트)만 임시 페이지에 그려 보고 지운다. 스크린샷·임시 스크립트는 \`.orch/screens/\`에 둔다(엔진이 커밋 전에 \`.orch/\`를 지우므로 커밋되지 않는다). 저장소에 \`npm run screens\`가 있으면 끝에 한 번 돌린다. SUMMARY에 무엇을 열었고 무엇이 보였는지, 고친 것을 적는다.`;
+  // 2.268.0: 고치기는 이번에 화면 파일을 고칠 때만 — 설명서 한 줄을 고치면서도 화면을 처음부터 다시 봤다(ai-teaching #353 고치기 7.6분 중 6.1분).
+  const when = mode === "fix" ? "**조건부 필수 — 화면 직접 확인**: 이번 고치기에서 화면 파일(impact-map `uiPaths`)이나 화면에 보이는 값을 바꿀 때만(문서·주석·테스트만 고치면 화면을 열지 않는다)"
+    : s ? "**필수 — 화면 직접 확인**: 이 스텝은 화면을 바꾼다." : "**조건부 필수 — 화면 직접 확인**: 화면 파일(impact-map `uiPaths`)을 바꾸게 되면";
+  return `- ${when} 구현이 끝나면 앱을 빌드해 띄우고(DB 없이 떠도 된다), 바뀐 화면을 저장소의 Playwright로 휴대폰 폭(390px)과 넓은 폭(1280px)에서 직접 열어 스크린샷을 찍고 Read로 눈으로 본다. 깨짐·넘침·겹침·읽기 어려운 글자가 보이면 고치고 다시 찍어 확인한다. 데이터가 없어 빈 화면이면 임시 가짜 데이터로 그려 보고 되돌린다. 로그인이 필요한 화면은 그 부분(컴포넌트)만 임시 페이지에 그려 보고 지운다. 스크린샷·임시 스크립트는 \`.orch/screens/\`에 둔다(엔진이 커밋 전에 \`.orch/\`를 지우므로 커밋되지 않는다). ${SCREENS_IN_CI} SUMMARY에 무엇을 열었고 무엇이 보였는지, 고친 것을 적는다.`;
 }
 
 /**
@@ -178,7 +183,7 @@ export function requiredSkills({ tools, impact, step }) {
 /** 프롬프트 끝에 붙일 '## 이 스텝에서 쓸 도구'. 설치된 도구가 없으면 "". */
 export function toolGuide({ tools, impact, step, mode = "implement", ciFailed = [], playwright = false }) {
   const skills = tools?.skills ?? [], agents = tools?.agents ?? [];
-  const look = screenLookLine({ impact, step, playwright });
+  const look = screenLookLine({ impact, step, playwright, mode });
   if (!skills.length && !agents.length) return look ? `## 이 스텝에서 쓸 도구 (엔진이 정함 — 실행 기록으로 확인)\n${look}` : "";
   const lines = ["## 이 스텝에서 쓸 도구 (엔진이 저장소에 설치된 도구로 정함 — 실행 기록으로 확인)"];
   const req = requiredSkills({ tools, impact, step });

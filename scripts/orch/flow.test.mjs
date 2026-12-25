@@ -5141,6 +5141,29 @@ test("2.258.0 [경계·겹침] 통과했어도 하나라도 다르면 main에 �
   }, o);
 });
 
+// 2.268.0 재발 방지: ai-teaching #353 — 처음부터 main으로 연 PR이 화면 검사까지 통과했는데, 사진 확인 때문에 따로 연 최종 PR에서 같은 코드의 화면 검사를 5.5분 또 기다린 뒤에야 사진을 물었다.
+test("2.268.0 [시간·겹침·실패] main으로 연 PR이 화면 검사까지 통과했으면 최종 PR 검사가 도는 중에 그 PR의 사진으로 바로 묻고, 조건이 다르면 최종 PR 검사를 기다린다", async () => {
+  const both = (s, st, c) => { db.checks[s] = ["test", "screens"].map((name) => ({ name, status: st, conclusion: c, html_url: "u" })); };
+  for (const [name, asks, break_ = () => {}] of [
+    ["같은 코드", true],
+    ["그사이 main이 바뀜", false, ({ fin }) => { db.compareBehind = { [fin]: 1 }; }],
+    ["main 대상으로 돈 커밋이 아님", false, ({ n }) => setState(n, { ...state(n), mainCi: { ...state(n).mainCi, sha: H("dd") } })],
+    ["main 대상으로 돈 기록이 없음", false, ({ n }) => setState(n, { ...state(n), mainCi: undefined })],
+    ["스텝 PR 화면 검사가 통과가 아님", false, ({ head }) => { db.checks[head][1].conclusion = "failure"; }],
+    ["최종 PR에 다른 커밋이 있음", false, ({ fin }) => { db.compareCommits[fin] = [{ sha: H("ee"), commit: { committer: { name: "someone" }, message: "손으로 넣음" } }]; }],
+  ]) await onMain(async (w) => {
+    both(w.head, "completed", "success"); db.impactMap = { uiPaths: ["src/lib/**"] }; db.screensRun = true;
+    await w.pass();
+    const final = db.issues[state(w.n).finalPr], fin = final.head.sha;
+    assert.deepEqual(state(w.n).mainCi, { pr: w.pr, sha: w.head }, name);
+    db.issues[w.pr].merge_commit_sha = fin; db.compareCommits[fin] = [{ sha: fin, commit: { committer: { name: "GitHub" }, message: `[run #${w.n}] Step 1: 하나 (#${w.pr})` }, parents: [{}] }];
+    both(fin, "in_progress", null); break_({ ...w, fin });
+    await ciDone(final.number);
+    assert.equal(saidOn(w.n, /화면 시안 확인 필요/), asks, name); assert.ok(!final.merged_at, `${name}: 사진 확인 전에는 합치지 않음`);
+    if (asks) assert.deepEqual(state(w.n).screenAskShot, { pr: w.pr, sha: w.head, ask: fin }, "사진은 그것을 찍은 PR의 것");
+  });
+});
+
 test("2.258.0 [실패·되풀이] 통합 갈래로도 못 돌리면 말없이 되풀이하지 않고 멈춰 알리고, 다시 시작하면 이어진다", () => onMain(async ({ n, head, pr, pass }) => {
   db.compareBehind = { [head]: 1 }; db.failRetarget = true;
   await pass(); assert.equal(state(n).status, "blocked"); assert.match(state(n).reason, /통합 갈래로 돌리지도 못했습니다/);
