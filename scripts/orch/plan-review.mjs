@@ -2,7 +2,7 @@
 // Codex를 쓸 수 없으면(OFF·한도·로그인 없음) Claude(models.mjs plan-audit)가 대신 감사한다(2.20.0: 쓰이지 않던 planner·architect 보조 에이전트 안내 제거).
 // 사람이 orch:go를 붙이기 전 단계에서만 동작하고, 계획 본문이 바뀌었을 때만 새 라운드를 연다.
 //   node plan-review.mjs gate      → output: run (true|false) — 별도 잡, orch-usage 자리를 차지하지 않음
-//   node plan-review.mjs judge     → outputs: judge (true|false), args (+ $RUNNER_TEMP/short-judge.md) — 짧은 길 후보면 위험한 일인지 AI에 묻는다(2.268.0)
+//   node plan-review.mjs judge     → outputs: judge (true|false), args (+ $RUNNER_TEMP/short-judge.md) — 짧은 길 후보면 위험한 일인지 AI에 묻는다(2.269.0)
 //   node plan-review.mjs prepare   → outputs: skip, reason, round, reviewer(codex|claude), hash, prompt (+ $RUNNER_TEMP/plan-review-prompt.md)
 //   node plan-review.mjs publish   → 감사 결과 댓글 1개 (작성자 github-actions[bot])
 //   node plan-review.mjs start     → 자동 모드 시작(소유자 토큰). 로드맵 일이 아니면 시작하지 않고 아이디어함으로 (work-source.startPlan)
@@ -21,7 +21,7 @@ import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { planBase, baseNote } from "./prewrite.mjs";
 import { joinBody } from "./join-steps.mjs";
 import { auditFixOn, auditFixReady, auditFixText, rememberPlain } from "./plan-revise.mjs";
-import { shortOn, judgePrompt, parseJudge } from "./short-path.mjs";   // 2.263.0 · 2.268.0
+import { shortOn, judgePrompt, parseJudge } from "./short-path.mjs";   // 2.263.0 · 2.269.0
 import { modelFor } from "./models.mjs";
 import { selfWritten, readPhases, roadmapCheck, startPlan } from "./work-source.mjs";
 import { askedBy } from "./ask.mjs";
@@ -96,7 +96,7 @@ export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = 
 
 /**
  * 2.263.0 짧은 길로 갈 계획이면 하나로 합친 것, 아니면 null. 감사를 건너뛸지와 시작할 때 합칠지를 이 한 곳이 정한다 — 못 합치면 처음부터 AI 감사를 거치는 지금 길.
- * judged(2.268.0): 이 본문에 위험한 일이 없다고 AI가 답했나. 답을 모르면 짧은 길이 아니다.
+ * judged(2.269.0): 이 본문에 위험한 일이 없다고 AI가 답했나. 답을 모르면 짧은 길이 아니다.
  */
 export function goesShort(issue, e, judged = false) {
   const p = judged === true && shortOn(e) && !selfWritten(issue) ? C.parsePlan(issue?.body) : null;
@@ -261,7 +261,7 @@ const env = process.env;
 const setOutput = outputWriter("plan-review");   // 2.152.0: GitHub 출력 쓰기는 gh-output.mjs 한 곳
 
 const JUDGE_IN = "short-judge.md", JUDGE_OUT = "short-judge.json", inTemp = (f) => path.join(env.RUNNER_TEMP ?? ".", f);
-/** 2.268.0: 짧은 길 후보(스위치, 시킨 일, 코드로 아는 이유 없음, 이번에 감사할 차례)만 위험한 일인지 묻는다. 큰 모델이 꺼져 있으면 묻지 않는다(작은 모델은 심은 위험 14개 중 3개를 놓침). */
+/** 2.269.0: 짧은 길 후보(스위치, 시킨 일, 코드로 아는 이유 없음, 이번에 감사할 차례)만 위험한 일인지 묻는다. 큰 모델이 꺼져 있으면 묻지 않는다(작은 모델은 심은 위험 14개 중 3개를 놓침). */
 async function judge() {
   const gh = client(env.GITHUB_TOKEN, env.GITHUB_REPOSITORY), n = Number(env.ISSUE), issue = await gh.get(`/issues/${n}`), comments = await gh.all(`/issues/${n}/comments?per_page=100`);
   const d = decide({ issue, comments, env, hasCodexKey: C.hasCodexKey(env), judged: true }), m = modelFor("plan-audit", env);
@@ -359,7 +359,9 @@ async function publish() {
   const parts = plan && planHash(plan) === env.HASH ? planParts(plan) : null;   // 2.200.0: 감사하는 사이 본문이 바뀌었으면 남기지 않음(모름)
   const cap = review && plan ? roundCap(plan, review.findings, review.verdict) : MAX_ROUNDS;
   const body = reviewComment({ round: Number(env.ROUND), hash: env.HASH, reviewer, review, runUrl: env.RUN_URL, note, auto: auto && !cancelled, cap, parts, cancelled, changed });
-  await gh.post(`/issues/${env.ISSUE}/comments`, { body });
+  // 2.269.0: 짧은 길 후보였는데 위험한 일이라 보통 길로 가면 까닭을 한 줄로 남긴다(계획에서 따온 말이라 표시 글자는 뺀다)
+  const notShort = !mechanical && env.NOT_SHORT ? `\n\nℹ️ 짧은 길로 만들지 않고 감사합니다: ${C.oneLine(env.NOT_SHORT.replace(/[<>`@]/g, ""), 400)}` : "";
+  await gh.post(`/issues/${env.ISSUE}/comments`, { body: body + notShort });
   const nx = autoNext({ review, round: Number(env.ROUND), auto: auto && !cancelled, plan });
   // 2.252.0: 감사한 AI가 고친 것이 있으면 이 잡이 바로 넣는다(plan-revise.mjs publish). AI가 못 본 자동 검사 지적이 붙었거나 그사이 본문이 바뀌었으면 따로 고친다.
   const here = nx.next === "revise" && usedClaude && auditFixOn(env) && !linted && !!plan && planHash(plan) === env.HASH && auditFixReady(read);
@@ -378,6 +380,6 @@ async function start() {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cmd = { gate, judge, prepare, publish, start }[process.argv[2]];
-  if (!cmd) { console.error("usage: plan-review.mjs gate|prepare|publish|start"); process.exit(2); }
+  if (!cmd) { console.error("usage: plan-review.mjs gate|judge|prepare|publish|start"); process.exit(2); }
   applyWeeklyLock(process.env).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
 }

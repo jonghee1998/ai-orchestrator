@@ -1221,7 +1221,7 @@ async function freshStart(run) {
   }
   // 2.249.0 [시간]: 한 줄로 이어지는 작은 스텝은 한 번에 만든다. 본문의 계획도 같은 저장에서 바뀐다(save).
   const wasSteps = run.plan.steps.length;
-  // 2.263.0 짧은 길. 감사(plan-review)와 같은 판단. 위험한 일이 아니라는 답은 감사 때 이 본문으로 받은 것만 쓴다(2.268.0).
+  // 2.263.0 짧은 길. 감사(plan-review)와 같은 판단. 위험한 일이 아니라는 답은 감사 때 이 본문으로 받은 것만 쓴다(2.269.0).
   const short = shortOn(env) && goesShort(run.issue, env, judgedShort(await gh().all(`/issues/${run.n}/comments?per_page=100`), run.plan, run.state));
   const joined = short || (joinOn(env) ? joinBody(run.issue.body) : null);
   if (joined) {

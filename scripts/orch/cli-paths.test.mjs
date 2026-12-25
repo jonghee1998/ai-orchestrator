@@ -205,6 +205,33 @@ test("2.263.0 [순서·잘림] plan-review publish 실제 실행: AI 없는 감�
   assert.deepEqual([short.next, /"short":true/.test(short.text)], ["go", true]);
 });
 
+test("2.269.0 [설정·실패·순서] plan-review judge → prepare 실제 실행: 짧은 길 후보만 묻고, 위험하지 않다는 답이 지금 본문의 것일 때만 감사를 건너뛴다", () => {
+  const steps = (o = {}) => [{ id: 1, title: "t", task: "고친다", done_when: ["ok"], stop_if: [], paths: ["src/a.mjs"], ...o }], plan = planBody(1, { steps: steps() });
+  const run = (cmd, body, { temp = fs.mkdtempSync(path.join(tmp, "judge-")), ...env } = {}) => {
+    const out = path.join(temp, `out-${cmd}.txt`); fs.writeFileSync(out, "");
+    const r = runCli("plan-review.mjs", [cmd], [{ method: "GET", path: "^/issues/5$", body: { number: 5, title: "[plan] 일", state: "open", user: { login: "o" }, labels: [], body } }, { method: "GET", path: "^/issues/5/comments$", body: [] }, { method: "POST", path: "^/issues/5/", status: 201 }],
+      { env: { ORCH_SHORT: "on", ORCH_CODEX: "off", ISSUE: "5", GITHUB_TOKEN: "t", RUNNER_TEMP: temp, GITHUB_OUTPUT: out, ...env } });
+    const text = fs.readFileSync(out, "utf8"), get = (k) => new RegExp(`^${k}<<(\\S+)\\n([\\s\\S]*?)\\n?\\1$`, "m").exec(text)?.[2]; return { r, temp, get };
+  };
+  // 묻는 때: 켜져 있고 코드로 아는 막을 이유가 없고 큰 모델이 켜져 있을 때만
+  for (const [name, body, env, want] of [["후보", plan, {}, "true"], ["꺼 둠", plan, { ORCH_SHORT: "" }, "false"], ["엔진 파일", planBody(1, { steps: steps({ paths: [".github/workflows/x.yml"] }) }), {}, "false"], ["시안", planBody(1, { kind: "mockup" }), {}, "false"], ["큰 모델 끔", plan, { ORCH_OPUS: "off" }, "false"], ["본문 깨짐", "```json\n{,\n```", {}, "false"]]) {
+    const j = run("judge", body, env); assert.equal(j.get("judge"), want, `${name}: ${j.r.out}`); assert.equal(fs.existsSync(path.join(j.temp, "short-judge.md")), want === "true", name);
+  }
+  const answer = (result, { body = plan, later = body, ...env } = {}) => {
+    const j = run("judge", body); if (result !== null) fs.writeFileSync(path.join(j.temp, "short-judge.json"), JSON.stringify({ is_error: false, result }));
+    const p = run("prepare", later, { temp: j.temp, JUDGE: j.get("judge"), JUDGE_HASH: j.get("hash"), ...env }); return [p.get("reviewer"), p.get("not_short") ?? ""];
+  };
+  assert.deepEqual(answer('{"risky":[]}'), ["mechanical", ""]);
+  assert.deepEqual(answer('{"risky":[{"kind":"money","quote":"주문을 두 배로"}]}'), ["claude", "돈·주문: 주문을 두 배로"]);
+  for (const [name, a] of [["파일 없음", answer(null)], ["못 읽는 답", answer("음")], ["그사이 본문이 바뀜", answer('{"risky":[]}', { later: planBody(1, { goal: "다른 일", steps: steps() }) })]]) assert.deepEqual(a, ["claude", "위험한 일인지 가르지 못함"], name);
+  assert.deepEqual(answer('{"risky":[]}', { JUDGE: "" }), ["claude", ""], "묻지 않았으면 짧은 길이 아니다");
+  // 왜 보통 길로 갔는지는 감사 글에 한 줄로 남고, 계획에서 따온 말이 표시나 부름이 되지 않는다
+  const temp = fs.mkdtempSync(path.join(tmp, "judge-")), hash = planHash(C.parsePlan(plan).plan); fs.writeFileSync(path.join(temp, "codex-plan-review.json"), JSON.stringify({ verdict: "OK", summary: "s", findings: [] }));
+  const said = sent(run("publish", plan, { temp, ROUND: "1", HASH: hash, REVIEWER: "codex", CLAUDE_RAN: "false", NOT_SHORT: "저장된 자료 지우기: <!-- orch:x --> @o 지운다" }).r.calls, "POST", /comments$/)[0].body.body;
+  assert.match(said, /짧은 길로 만들지 않고 감사합니다: 저장된 자료 지우기: !-- orch:x -- o 지운다$/);
+  assert.equal(previousReviews([{ user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, body: said }]).length, 1);
+});
+
 test("2.245.0 plan-review 실제 실행: 자동 계획은 로드맵 단계를 보여 주고 답을 받는다 — 답이 없으면 판정 없음, 로드맵을 못 읽으면 실패로 끝남, 시작은 로드맵 일일 때만", () => {
   const it = (extra, own = true) => ({ number: 5, title: "[plan] 일", state: "open", user: { login: "o" }, labels: [], body: `${own ? PLAN_MARK : ""}\n${planBody(1, extra)}` });
   const review = (inRoadmap) => ({ user: { login: "github-actions[bot]", id: 41898282, type: "Bot" }, body: writeMarker("plan-review", { round: 1, hash: "h", verdict: "OK", reviewer: "claude", findings: [], inRoadmap }) });

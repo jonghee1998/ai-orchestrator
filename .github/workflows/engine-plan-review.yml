@@ -124,12 +124,67 @@ jobs:
         run: |
           j=$(curl -fsSL --max-time 20 -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" "https://api.github.com/repos/$GITHUB_REPOSITORY/contents/.github/orch-test-switches.json" || true)
           if [ -n "$j" ]; then { echo "ORCH_TEST_SWITCHES<<ORCH_TS_EOF"; printf '%s\n' "$j" | head -c 4000; echo; echo "ORCH_TS_EOF"; } >> "$GITHUB_ENV"; echo "시험 스위치 파일 있음"; ORCH_TEST_SWITCHES="$j" node "$RUNNER_TEMP/orch/test-switches.mjs" gate || true; fi
+      # 2.269.0 짧은 길 후보면 위험한 일(돈·자료 삭제·DB 모양·로그인·배포·바깥으로 보내기)인지 AI가 계획 글만 읽고 가른다. 도구 없이 2~3초.
+      # 못 깔거나 답을 못 읽으면 짧은 길로 가지 않고 지금처럼 감사한다.
+      - name: Ask whether this is a risky job (짧은 길, 2.269.0)
+        id: ask
+        continue-on-error: true
+        run: node "$RUNNER_TEMP/orch/plan-review.mjs" judge
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ISSUE: ${{ inputs.issue || github.event.issue.number }}
+          ORCH_HAS_CODEX_KEY: ${{ secrets.CODEX_AUTH_KEY != '' && 'yes' || 'no' }}
+          ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
+          ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
+          ORCH_FABLE: ${{ (env.ORCH_GATE_FABLE || vars.ORCH_FABLE) }}
+          ORCH_CODEX: ${{ (env.ORCH_GATE_CODEX || vars.ORCH_CODEX) }}
+          ORCH_PAUSED: ${{ (env.ORCH_GATE_PAUSED || vars.ORCH_PAUSED) }}
+          ORCH_SHORT: ${{ (env.ORCH_GATE_SHORT || vars.ORCH_SHORT) }}
+          ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
+          ORCH_AUDIT_FIX: ${{ (env.ORCH_GATE_AUDIT_FIX || vars.ORCH_AUDIT_FIX) }}
+          ORCH_JOIN_STEPS: ${{ (env.ORCH_GATE_JOIN_STEPS || vars.ORCH_JOIN_STEPS) }}
+      - name: claude CLI 2.1.341 (cache)
+        id: cli_judge
+        if: steps.ask.outputs.judge == 'true'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.orch-cli/claude
+          key: orch-cli-claude-2.1.341-${{ runner.os }}-${{ runner.arch }}
+      - name: claude CLI 2.1.341 (install if not cached)
+        if: steps.ask.outputs.judge == 'true'
+        continue-on-error: true
+        env:
+          CLI_VERSION: '2.1.341'
+        run: |
+          [ -x ~/.orch-cli/claude/bin/claude ] || npm i -g --prefix ~/.orch-cli/claude "@anthropic-ai/claude-code@$CLI_VERSION" >/dev/null 2>&1
+      - name: claude CLI 2.1.341 (save before AI runs)
+        if: steps.ask.outputs.judge == 'true' && steps.cli_judge.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.orch-cli/claude
+          key: orch-cli-claude-2.1.341-${{ runner.os }}-${{ runner.arch }}
+      - name: Judge the plan (짧은 길, 2.269.0)
+        if: steps.ask.outputs.judge == 'true'
+        continue-on-error: true
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m
+          CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: '1'
+          ARGS: ${{ steps.ask.outputs.args }}
+        run: |
+          # 빈 폴더에서: 저장소의 설정·훅·CLAUDE.md를 읽지 않게
+          cd "$(mktemp -d)"
+          timeout 120 ~/.orch-cli/claude/bin/claude -p $ARGS --max-turns 1 --tools "" --output-format json < "$RUNNER_TEMP/short-judge.md" > "$RUNNER_TEMP/short-judge.json"
       - name: Decide round and reviewer
         id: prep
         run: node "$RUNNER_TEMP/orch/plan-review.mjs" prepare
         env:
           GITHUB_TOKEN: ${{ github.token }}
           ISSUE: ${{ inputs.issue || github.event.issue.number }}
+          JUDGE: ${{ steps.ask.outputs.judge }}   # 2.269.0: 물었으면 답은 $RUNNER_TEMP/short-judge.json
+          JUDGE_HASH: ${{ steps.ask.outputs.hash }}
           ORCH_HAS_CODEX_KEY: ${{ secrets.CODEX_AUTH_KEY != '' && 'yes' || 'no' }}   # 2.48.0: 값 대신 있다/없다만
           ORCH_SONNET: ${{ (env.ORCH_GATE_SONNET || vars.ORCH_SONNET) }}
           ORCH_OPUS: ${{ (env.ORCH_GATE_OPUS || vars.ORCH_OPUS) }}
@@ -304,6 +359,7 @@ jobs:
           ORCH_AUTO: ${{ (env.ORCH_GATE_AUTO || vars.ORCH_AUTO) }}
           ORCH_AUDIT_FIX: ${{ (env.ORCH_GATE_AUDIT_FIX || vars.ORCH_AUDIT_FIX) }}   # 2.252.0: 감사한 AI가 이어서 고침(기본 켬, off면 따로 고침)
           ISSUE: ${{ inputs.issue || github.event.issue.number }}
+          NOT_SHORT: ${{ steps.prep.outputs.not_short }}
           ROUND: ${{ steps.prep.outputs.round }}
           HASH: ${{ steps.prep.outputs.hash }}
           CLAUDE_RAN: ${{ steps.fb.outputs.run == 'true' }}
