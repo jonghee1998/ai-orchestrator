@@ -1,0 +1,118 @@
+# 새 엔진 본문(engine/). 저장소마다 있는 호출 파일 orch.yml이 부른다. 판단은 모두 engine/에 있고 여기는 자리와 권한만 정한다.
+name: next
+on:
+  workflow_call:
+    inputs:
+      issue: { type: string, required: false, default: '' }
+      phase: { type: string, required: false, default: '' }
+    secrets:
+      BOT_PAT: { required: true }
+      CLAUDE_CODE_OAUTH_TOKEN: { required: true }
+permissions: {}
+env:
+  ISSUE: ${{ inputs.issue }}
+  PHASE: ${{ inputs.phase }}
+  ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
+jobs:
+  desk:
+    if: inputs.issue == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: { group: orch-desk, cancel-in-progress: false }
+    permissions: { actions: write, issues: read, pull-requests: read, contents: read }
+    steps:
+      - uses: jonghee1998/ai-orchestrator/engine@engine-next
+        with: { run: desk }
+        env: { BOT_PAT: "${{ secrets.BOT_PAT }}", READ_TOKEN: "${{ github.token }}" }
+
+  # 만드는 AI가 도는 자리: GitHub 쓰기 토큰을 두지 않는다.
+  make:
+    if: inputs.phase == 'make'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions: { issues: read, contents: read }
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main, fetch-depth: 0, persist-credentials: false }
+      - uses: jonghee1998/ai-orchestrator/engine@engine-next
+        id: prep
+        with: { run: prep }
+        env: { READ_TOKEN: "${{ github.token }}" }
+      - if: steps.prep.outputs.python == 'true' && hashFiles('requirements.txt') != ''
+        uses: actions/cache@v4
+        with: { path: ~/.orch-venv, key: "orch-next-venv-${{ runner.os }}-${{ hashFiles('requirements.txt') }}" }
+      - if: steps.prep.outputs.browser == 'true'
+        uses: actions/cache@v4
+        with: { path: ~/.cache/ms-playwright, key: "orch-next-pw-${{ runner.os }}-${{ hashFiles('package-lock.json') }}" }
+      - if: steps.prep.outputs.go == 'true'
+        uses: jonghee1998/ai-orchestrator/engine@engine-next
+        with: { run: setup }
+        env: { BROWSER: "${{ steps.prep.outputs.browser }}", PYTHON: "${{ steps.prep.outputs.python }}" }
+      - if: steps.prep.outputs.go == 'true'
+        uses: jonghee1998/ai-orchestrator/engine@engine-next
+        with: { run: make, claude: 'true' }
+        env: { READ_TOKEN: "${{ github.token }}", CLAUDE_CODE_OAUTH_TOKEN: "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}" }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: work, path: "${{ runner.temp }}/out", retention-days: 7, if-no-files-found: ignore }
+
+  publish:
+    needs: make
+    if: always() && inputs.phase == 'make' && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: { actions: write, issues: read, pull-requests: read, contents: read }
+    outputs: { go: "${{ steps.s.outputs.go }}", who: "${{ steps.s.outputs.who }}" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main, fetch-depth: 0, persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { name: work, path: "${{ runner.temp }}/out" }
+      - uses: jonghee1998/ai-orchestrator/engine@engine-next
+        id: s
+        with: { run: publish }
+        env: { BOT_PAT: "${{ secrets.BOT_PAT }}", READ_TOKEN: "${{ github.token }}" }
+
+  review:
+    needs: publish
+    if: always() && !cancelled() && (inputs.phase == 'check' || (needs.publish.outputs.go == 'true' && needs.publish.outputs.who != '[]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { who: "${{ fromJSON(needs.publish.outputs.who || '[1,2]') }}" }
+    permissions: { issues: read, contents: read }
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "orch/card-${{ inputs.issue }}", fetch-depth: 0, persist-credentials: false }
+      - uses: jonghee1998/ai-orchestrator/engine@engine-next
+        id: prep
+        with: { run: prep }
+        env: { READ_TOKEN: "${{ github.token }}" }
+      - if: steps.prep.outputs.python == 'true' && hashFiles('requirements.txt') != ''
+        uses: actions/cache@v4
+        with: { path: ~/.orch-venv, key: "orch-next-venv-${{ runner.os }}-${{ hashFiles('requirements.txt') }}" }
+      - uses: jonghee1998/ai-orchestrator/engine@engine-next
+        with: { run: setup }
+        env: { PYTHON: "${{ steps.prep.outputs.python }}" }
+      - uses: jonghee1998/ai-orchestrator/engine@engine-next
+        with: { run: review, claude: 'true' }
+        env: { WHO: "${{ matrix.who }}", READ_TOKEN: "${{ github.token }}", CLAUDE_CODE_OAUTH_TOKEN: "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}" }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "verdict-${{ matrix.who }}", path: "${{ runner.temp }}/out", retention-days: 7, if-no-files-found: ignore }
+
+  settle:
+    needs: [publish, review]
+    if: always() && !cancelled() && (inputs.phase == 'check' || inputs.phase == 'settle' || needs.publish.outputs.go == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions: { actions: write, checks: read, issues: read, pull-requests: read, contents: read }
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: { pattern: verdict-*, merge-multiple: true, path: "${{ runner.temp }}/out" }
+      - uses: jonghee1998/ai-orchestrator/engine@engine-next
+        with: { run: settle }
+        env: { WHO_LIST: "${{ needs.publish.outputs.who || '[1,2]' }}", BOT_PAT: "${{ secrets.BOT_PAT }}", READ_TOKEN: "${{ github.token }}" }

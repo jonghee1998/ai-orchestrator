@@ -1,0 +1,47 @@
+#!/usr/bin/env node
+// 공개 저장소라, 더해진 줄에 비밀값이나 개인정보가 있으면 올리지 않는다. 값은 로그에 다시 찍지 않는다.
+// 가짜 자료임이 분명한 줄은 끝에 `pii-allow`를 적으면 넘어간다.
+import { execFileSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
+
+function card16(d) {   // 끝자리 검산(룬). 0·1로 시작하는 것은 채움 글자나 시각
+  if (!/^[2-9]\d{15}$/.test(d)) return false;
+  return [...d].reduce((s, c, i) => { let n = Number(c); if (i % 2 === 0) { n *= 2; if (n > 9) n -= 9; } return s + n; }, 0) % 10 === 0;
+}
+const RULES = [
+  ["카드번호", /(?<![0-9A-Fa-f-])\d{4}-\d{4}-\d{4}-\d{4}(?![0-9A-Fa-f-])/],
+  ["카드번호", /(?<![0-9A-Za-z])\d{16}(?![0-9A-Za-z])/, card16],
+  ["휴대폰 번호", /(?<!\d)01[016789]-?\d{3,4}-?\d{4}(?!\d)/],
+  ["주민등록번호", /(?<!\d)\d{6}-[1-4]\d{6}(?!\d)/],
+  ["금액(원)", /(?<![0-9,])(?:[1-9]\d{4,}|[1-9]\d{0,2}(?:,\d{3})+)(?=\s?원)/, (m) => Number(m.replace(/,/g, "")) >= 10000],
+  ["로그인 토큰", /eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/],
+  ["비밀 열쇠", /sb_secret_[\w-]{10,}|\bgh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{30,}|sk-(?:ant-)?[\w-]{30,}|\bAKIA[0-9A-Z]{16}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----/],
+  ["비밀번호가 든 주소", /\b(?:postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?):\/\/[^\s:@/]+:(?!postgres@|password@)[^\s@/]{6,}@/],
+];
+const SKIP = /^package-lock\.json$|^engine\/(secrets|test\/)|^\.claude\/skills\//;
+
+export function scan(diff) {
+  const hits = []; let file = null, line = 0;
+  for (const raw of diff.split("\n")) {
+    if (raw.startsWith("+++ ")) { file = raw.slice(4).replace(/^b\//, ""); continue; }
+    const h = /^@@ -\S+ \+(\d+)/.exec(raw);
+    if (h) { line = Number(h[1]); continue; }
+    if (raw.startsWith("-") || !file || file === "/dev/null") continue;
+    if (raw.startsWith("+") && !SKIP.test(file) && !raw.includes("pii-allow")) {
+      for (const [name, re, test] of RULES) if ([...raw.slice(1).matchAll(new RegExp(re, "g"))].some((m) => !test || test(m[0]))) hits.push({ file, line, name });
+    }
+    line++;
+  }
+  return hits;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  const base = process.argv[2] || "origin/main";
+  const git = (...a) => execFileSync("git", a, { encoding: "utf8", maxBuffer: 1 << 28 });
+  let range = `${base}...HEAD`;
+  try { if (!git("diff", "--name-only", range).trim()) range = "HEAD~1..HEAD"; } catch { range = "HEAD~1..HEAD"; }
+  const hits = scan(git("diff", "--unified=0", range));
+  for (const h of hits) console.log(`::error file=${h.file},line=${h.line}::${h.name}처럼 보여요. 실제 값이면 지우고, 가짜면 줄 끝에 pii-allow를 적어 주세요`);
+  console.log(hits.length ? `비밀값·개인정보 ${hits.length}곳` : "비밀값·개인정보 없음");
+  process.exitCode = hits.length ? 1 : 0;
+}

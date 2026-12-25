@@ -1,0 +1,32 @@
+# 새 엔진의 한 단계. 이 폴더가 통째로 받아지므로 따로 내려받지 않는다.
+name: orch-step
+description: 새 엔진의 한 단계를 돌린다.
+inputs:
+  run: { required: true, description: "setup·desk·prep·make·publish·review·settle" }
+  claude: { required: false, default: "false", description: "Claude 명령을 깐다" }
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with: { node-version: 22 }
+    - if: inputs.claude == 'true'
+      uses: actions/cache@v4
+      with: { path: ~/.orch-cli, key: "orch-cli-2.1.341-${{ runner.os }}-${{ runner.arch }}" }
+    - if: inputs.claude == 'true'
+      shell: bash
+      run: |
+        [ -x ~/.orch-cli/bin/claude ] || npm i -g --prefix ~/.orch-cli @anthropic-ai/claude-code@2.1.341 >/dev/null
+        echo "$HOME/.orch-cli/bin" >> "$GITHUB_PATH"
+    - if: inputs.run == 'setup'
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/setup.sh"
+    - id: step
+      if: inputs.run != 'setup'
+      shell: bash
+      run: node "$GITHUB_ACTION_PATH/main.mjs" "$STEP"
+      env: { STEP: "${{ inputs.run }}" }
+outputs:
+  go: { description: 이어 가나, value: "${{ steps.step.outputs.go }}" }
+  who: { description: 검수 번호 목록, value: "${{ steps.step.outputs.who }}" }
+  browser: { description: 크롬이 필요한가, value: "${{ steps.step.outputs.browser }}" }
+  python: { description: 파이썬이 필요한가, value: "${{ steps.step.outputs.python }}" }

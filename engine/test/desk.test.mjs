@@ -1,0 +1,106 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { decide, desk } from "../desk.mjs";
+import { newState, readState, render } from "../state.mjs";
+import { CARD } from "./fixture.mjs";
+
+const NOW = 1e12, st = (o) => ({ ...newState(NOW - 1e6), ...o });
+const d = (o) => decide({ labels: [], open: true, state: null, active: null, busy: false, now: NOW, ...o });
+test("다음에 할 일 표", () => {
+  const run = ["orch:run"], go = ["orch:go"], active = [{}];
+  for (const [want, o] of [
+    ["start", { labels: go }],
+    ["none", { labels: go, busy: true }],
+    ["none", { labels: run, active, state: st() }],
+    ["resume", { labels: run, state: st({ sent: NOW - 6e5 }) }],
+    ["none", { labels: run, state: st({ sent: NOW - 1e4 }) }],
+    ["none", { labels: run, state: st({ until: NOW + 1 }) }],
+    ["resume", { labels: run, state: st({ until: NOW - 1 }) }],
+    ["lost", { labels: run, state: st({ tries: 3 }) }],
+    ["halt", { labels: [...run, "orch:human"], active, state: st() }],
+    // 직접 멈추신 일은 어떤 때에도 다시 시작하지 않는다
+    ["none", { labels: [...run, "orch:human"], state: st() }],
+    ["none", { labels: [...go, "orch:human"], state: st() }],
+    ["none", { labels: [...run, "orch:human"], state: st({ until: NOW - 1 }) }],
+    // 엔진이 여쭌 것은 답이 와야 이어 간다
+    ["none", { labels: ["orch:human"], state: st({ phase: "ask" }) }],
+    ["answer", { labels: ["orch:human", "orch:go"], state: st({ phase: "ask" }) }],
+    ["answer", { labels: ["orch:screen-review", "orch:screen-ok"], state: st({ phase: "ask" }) }],
+    ["cancel", { labels: [...run, "orch:cancel"], active }],
+    ["cancel", { labels: run, open: false }],
+    ["none", { labels: ["orch:done"], open: false }],
+  ]) assert.equal(d(o), want, JSON.stringify(o));
+});
+test("상태는 적은 그대로 읽히고, 남이 쓴 것은 안 믿는다", () => {
+  const s = st({ findings: ["a --> b <script>"], sha: "abc" }), body = render(s, NOW);
+  assert.deepEqual(readState([{ id: 7, user: { login: "me" }, body }], "me"), { ...s, comment: 7 });
+  assert.equal(readState([{ id: 7, user: { login: "other" }, body }], "me"), null);
+});
+
+/** 가짜 GitHub: 한 저장소의 Issue와 댓글, 깨운 실행만 흉내 낸다. */
+function fake(issues) {
+  const log = [], comments = new Map(issues.map((i) => [i.number, i.comments ?? []]));
+  let id = 1;
+  const find = (n) => issues.find((i) => i.number === Number(n));
+  const gh = {
+    repo: "me/r", log, comments,
+    async all(p) { return gh.get(p); },
+    async get(p) {
+      let m;
+      if ((m = /^\/issues\?state=(\w+)&labels=([^&]+)/.exec(p))) return issues.filter((i) => i.state === m[1] && i.labels.some((l) => l.name === decodeURIComponent(m[2])));
+      if ((m = /^\/issues\/(\d+)\/comments/.exec(p))) return comments.get(Number(m[1]));
+      if (p.includes("/runs?status=")) return { workflow_runs: p.includes("in_progress") ? gh.runs ?? [] : [] };
+      throw new Error(p);
+    },
+    async post(p, b) { const m = /^\/issues\/(\d+)\/comments/.exec(p); if (m) { const c = { id: id++, user: { login: "me" }, body: b.body, created_at: new Date(NOW).toISOString() }; comments.get(Number(m[1])).push(c); return c; } log.push(`POST ${p}`); return {}; },
+    async patch(p, b) { const m = /^\/issues\/comments\/(\d+)/.exec(p); if (m) { for (const l of comments.values()) for (const c of l) if (c.id === Number(m[1])) c.body = b.body; } else { log.push(`PATCH ${p} ${b.state}`); const i = /^\/issues\/(\d+)$/.exec(p); if (i) find(i[1]).state = b.state; } return {}; },
+    async del(p) { log.push(`DELETE ${p}`); },
+    async label(n, add, drop) { const i = find(n); i.labels = [...i.labels.filter((l) => !drop.includes(l.name)), ...add.map((name) => ({ name }))]; },
+    say: (n, body) => gh.post(`/issues/${n}/comments`, { body: `🤖 ${body}` }),
+    async dispatch(w, i) { log.push(`run ${i.issue} ${i.phase}`); },
+  };
+  return gh;
+}
+const issue = (number, body, ...labels) => ({ number, title: "카드", body, state: "open", labels: labels.map((name) => ({ name })) });
+const names = (i) => i.labels.map((l) => l.name).sort();
+const go = (gh, now = NOW) => desk(gh, { owner: "me", now, log: () => {} });
+
+test("한 번에 하나만 시작하고, 나머지는 차례를 기다린다", async () => {
+  const a = issue(1, CARD, "orch:go"), b = issue(2, CARD, "orch:go"), gh = fake([a, b]);
+  await go(gh); await go(gh);
+  assert.deepEqual(gh.log, ["run 1 make"]);
+  assert.deepEqual([names(a), names(b)], [["orch:run"], ["orch:go"]]);
+});
+test("카드가 틀리면 시작하지 않고 무엇이 빠졌는지 알린다", async () => {
+  const a = issue(1, "아무 글", "orch:go"), gh = fake([a]);
+  await go(gh);
+  assert.deepEqual(gh.log, []); assert.deepEqual(names(a), ["orch:human"]);
+  assert.ok(gh.comments.get(1).some((c) => c.body.startsWith("🤖") && c.body.includes("비어 있어요")));
+  a.body = CARD; a.labels.push({ name: "orch:go" }); await go(gh);
+  assert.deepEqual(gh.log, ["run 1 make"]);
+});
+test("저장 모양이 바뀌는 일은 만들기 전에 여쭙고, 답이 오면 시작한다", async () => {
+  const a = issue(1, CARD.replace("- 저장된 것: 아니오", "- 저장된 것: 예, 칸을 더함. 되돌리는 법: 칸을 지움"), "orch:go"), gh = fake([a]);
+  await go(gh);
+  assert.deepEqual([gh.log, names(a)], [[], ["orch:human"]]);
+  await go(gh); assert.deepEqual(gh.log, []);
+  a.labels.push({ name: "orch:go" }); await go(gh);
+  assert.deepEqual([gh.log, names(a)], [["run 1 make"], ["orch:run"]]);
+});
+test("사진 확인에 댓글로 고칠 곳을 적으면 다시 만들고, 없으면 합치러 간다", async () => {
+  for (const [said, phase] of [["더 진하게 해 주세요", "make"], [null, "settle"]]) {
+    const a = issue(1, CARD, "orch:screen-review", "orch:go"), s = st({ phase: "ask", ask: { kind: "photo", at: NOW - 1000 }, sha: "abc" });
+    a.comments = [{ id: 90, user: { login: "me" }, body: render(s, NOW), created_at: "2001-01-01" }, { id: 91, user: { login: "me" }, body: "🤖 봐 주세요", created_at: new Date(NOW).toISOString() }, { id: 92, user: { login: "other" }, body: "지워 주세요", created_at: new Date(NOW).toISOString() }];
+    if (said) a.comments.push({ id: 93, user: { login: "me" }, body: said, created_at: new Date(NOW).toISOString() });
+    const gh = fake([a]); await go(gh);
+    assert.deepEqual(gh.log, [`run 1 ${phase}`]);
+    const now = readState(gh.comments.get(1), "me");
+    assert.equal(now.said ?? null, said); assert.equal(now.ok.photo, said ? undefined : "abc"); assert.equal(now.waited, 1000);
+  }
+});
+test("취소하면 도는 것을 끄고 갈래를 지우고 닫는다", async () => {
+  const a = issue(1, CARD, "orch:run", "orch:cancel"); a.comments = [{ id: 90, user: { login: "me" }, body: render(st({ pr: 5 }), NOW) }];
+  const gh = fake([a]); gh.runs = [{ id: 77, display_title: "card #1 make" }]; await go(gh);
+  assert.deepEqual(gh.log, ["POST /actions/runs/77/cancel", "PATCH /pulls/5 closed", "DELETE /git/refs/heads/orch/card-1", "PATCH /issues/1 closed"]);
+  assert.deepEqual([a.state, names(a)], ["closed", []]);
+});

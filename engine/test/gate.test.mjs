@@ -1,0 +1,87 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { gate, git, linkedTests, restore, tail } from "../gate.mjs";
+import { scan } from "../secrets.mjs";
+
+const NO = { see: false, do: false, store: false, risk: false };
+function repo() {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "gate-"));
+  const put = (f, t) => { fs.mkdirSync(path.dirname(path.join(cwd, f)), { recursive: true }); fs.writeFileSync(path.join(cwd, f), t); };
+  git(["init", "-q", "-b", "main"], { cwd });
+  put("package.json", '{"type":"module","scripts":{"test":"node --test \\"test/*.test.mjs\\""}}');
+  put("src/add.mjs", "export const add = (a, b) => a + b;\n");
+  put("src/other.mjs", "export const x = 1;\n");
+  put("src/ui.css", "a { color: red }\n");
+  put("README.md", "글\n");
+  put("test/add.test.mjs", 'import test from "node:test"; import assert from "node:assert"; import { add } from "../src/add.mjs";\ntest("더하기", () => assert.equal(add(1, 2), 3));\n');
+  put("test/other.test.mjs", 'import "../src/other.mjs";\n');
+  git(["add", "-A"], { cwd }); git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "1"], { cwd });
+  return { cwd, put, base: git(["rev-parse", "HEAD"], { cwd }).trim() };
+}
+const card = (paths, answers) => ({ paths, answers: { ...NO, ...answers }, examples: [{ kind: "바뀜" }] });
+const ex = (kind) => ({ kind, example: "e", input: "1", result: "2" });
+const DONE = { examples: [ex("바뀜"), ex("그대로"), ex("없을 때")] };
+const go = (r, c, done = DONE, o) => gate({ card: c, answers: c.answers, done, base: r.base, cwd: r.cwd, ...o });
+
+test("카드대로 만든 일은 지나간다", () => {
+  const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => Number(a) + b;\n");
+  const g = go(r, card(["src/add.mjs"], { do: true }));
+  assert.deepEqual([g.problems, g.outside, g.stop], [[], [], null]);
+});
+test("이어진 테스트만 돌리고, 실패하면 돌려준다", () => {
+  const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => a - b;\n");
+  assert.deepEqual(linkedTests(["src/add.mjs"], r.cwd), ["test/add.test.mjs"]);
+  assert.match(go(r, card(["src/add.mjs"], { do: true })).problems.join(), /이어진 테스트가 실패/);
+});
+test("카드 밖 파일·메모·보호된 곳은 걸러 되돌린다. 까닭을 적은 코드는 둔다", () => {
+  const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => b + a;\n"); r.put("src/other.mjs", "export const x = 2;\n"); r.put("README.md", "새 글\n"); r.put(".github/workflows/x.yml", "a\n"); r.put("new.txt", "a");
+  const done = { ...DONE, extra: [{ path: "src/other.mjs", why: "같이 써서" }, { path: "README.md", why: "메모" }, { path: ".github/workflows/x.yml", why: "필요" }] };
+  const g = go(r, card(["src/add.mjs"], { do: true }), done);
+  assert.deepEqual(g.outside.sort(), [".github/workflows/x.yml", "README.md", "new.txt"]);
+  restore(r.base, g.outside, r.cwd);
+  assert.deepEqual(git(["diff", "--cached", "--name-only", r.base], { cwd: r.cwd }).trim().split("\n"), ["src/add.mjs", "src/other.mjs"]);
+  assert.equal(fs.readFileSync(path.join(r.cwd, "README.md"), "utf8"), "글\n");
+  assert.ok(!fs.existsSync(path.join(r.cwd, "new.txt")));
+});
+test("돌려 본 결과가 없으면 돌려준다", () => {
+  const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => b + a;\n"); const c = card(["src/add.mjs"], { do: true });
+  assert.match(go(r, c, null).problems.join(), /done\.json/);
+  assert.match(go(r, c, { examples: [{ ...ex("바뀜"), result: " " }] }).problems.join(), /결과가 빈 것/);
+  assert.match(go(r, c, { examples: [ex("바뀜"), ex("그대로")] }).problems.join(), /없을 때/);
+  assert.deepEqual(go(r, card(["src/add.mjs"], {}), { examples: [ex("바뀜"), ex("그대로")] }).problems, []);
+});
+test("새 테스트는 정한 수까지만", () => {
+  const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => b + a;\n");
+  r.put("test/new.test.mjs", 'import test from "node:test";\n' + Array.from({ length: 7 }, (_, i) => `test("${i}", () => {});\n`).join(""));
+  assert.match(go(r, card(["src/add.mjs"], { do: true })).problems.join(), /새 테스트가 7개/);
+  assert.match(go(r, card(["src/add.mjs"], {})).problems.join(), /카드에 없는 파일/);
+});
+test("저장 모양이 바뀌면 여쭌다", () => {
+  const r = repo(); r.put("db/migrations/2.sql", "alter table a add b int;\n");
+  const g = go(r, card(["db/migrations/2.sql"], { do: true }));
+  assert.match(g.stop, /저장된 것의 모양/); assert.equal(g.answers.store, true);
+  assert.equal(go(r, card(["db/migrations/2.sql"], { do: true, store: true })).stop, null);
+});
+test("보이는 것만이라던 일이 겉만 바뀐 게 아니면 검수로 보낸다", () => {
+  const r = repo(); r.put("src/ui.css", "a { color: blue }\n"); const c = card(["src/ui.css", "src/add.mjs"], { see: true });
+  const only = { examples: [ex("바뀜"), ex("그대로")] };
+  assert.equal(go(r, c, only).answers.do, false);
+  r.put("src/add.mjs", "export const add = (a, b) => b + a;\n");
+  assert.equal(go(r, c, only).answers.do, true);
+});
+test("만드는 AI는 네 답을 예로만 바꾼다", () => {
+  const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => b + a;\n");
+  const g = go(r, card(["src/add.mjs"], { do: true }), { ...DONE, answers: { see: true, do: false, risk: true } });
+  assert.deepEqual([g.answers.see, g.answers.do], [true, true]); assert.match(g.stop, /되돌리기 어려운 것/);
+});
+test("카드와 실제가 다르면 멈춘다", () => { const r = repo(); assert.equal(go(r, card(["src/add.mjs"], { do: true }), { stop: "지금 값이 달라요" }).stop, "지금 값이 달라요"); });
+test("비밀값과 개인정보를 찾고, 값은 돌려주지 않는다", () => {
+  const d = (l) => `+++ b/a.js\n@@ -0,0 +5 @@\n+${l}`;
+  for (const [l, name] of [["const k = 'ghp_" + "a".repeat(36) + "'", "비밀 열쇠"], ["-----BEGIN RSA PRIVATE KEY-----", "비밀 열쇠"], ["전화 010-1234-5678", "휴대폰 번호"], ["postgres://u:s3cretpass@db.host/x", "비밀번호가 든 주소"], ["합계 1,250,000원", "금액(원)"]])
+    assert.deepEqual(scan(d(l)), [{ file: "a.js", line: 5, name }], l);
+  for (const l of ["전화 010-1234-5678 // pii-allow", "const a = 1", "9,000원", "0000000000000090", "postgres://postgres:postgres@localhost/x"]) assert.deepEqual(scan(d(l)), [], l);
+});
+test("긴 기록에서 실패한 곳만 뽑는다", () => assert.match(tail(["ok 1", ...Array(50).fill("줄"), "not ok 2 - 더하기", "  expected: 3"].join("\n")), /^줄\nnot ok 2[\s\S]*expected: 3$/));

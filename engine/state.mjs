@@ -1,0 +1,43 @@
+// 카드의 상태. Issue에 달린 엔진 댓글 하나에 사람이 읽는 줄과 함께 둔다. 사용자가 쓴 카드 글은 고치지 않는다.
+const MARK = "<!-- orch-card ";
+const RE = /<!-- orch-card (\{.*\}) -->/;
+
+export const LABEL = { go: "orch:go", run: "orch:run", done: "orch:done", human: "orch:human", cancel: "orch:cancel", photo: "orch:screen-review", photoOk: "orch:screen-ok" };
+export const branchOf = (n) => `orch/card-${n}`;
+export const newState = (now) => ({ v: 1, phase: "make", round: 1, tries: 0, t0: now, waited: 0, cost: 0, ok: {}, log: [] });
+
+/** 엔진이 쓴 댓글만 믿는다(공개 저장소라 누구나 같은 모양의 댓글을 달 수 있다). */
+export function readState(comments, owner) {
+  for (const c of [...comments].reverse()) {
+    if (c.user?.login !== owner || !c.body?.startsWith(MARK)) continue;
+    try { return { ...JSON.parse(RE.exec(c.body)[1]), comment: c.id }; } catch { /* 깨진 상태는 없는 것으로 */ }
+  }
+  return null;
+}
+
+const min = (ms) => Math.round(ms / 6000) / 10;
+export const spent = (s, now) => min(now - s.t0 - s.waited);
+
+export function render(s, now = Date.now()) {
+  const { comment, ...keep } = s;
+  // HTML 주석 안에서 '-->'가 나오지 않게.
+  const json = JSON.stringify(keep).replace(/--/g, "\\u002d\\u002d").replace(/</g, "\\u003c");
+  return `${MARK}${json} -->\n${s.log.map((l) => `- ${l}`).join("\n")}\n\n일한 시간 ${spent(s, s.end ?? now)}분 · 비용 $${s.cost.toFixed(2)}`;
+}
+
+export async function saveState(gh, n, s) {
+  const body = render(s);
+  if (s.comment) await gh.patch(`/issues/comments/${s.comment}`, { body });
+  else s.comment = (await gh.post(`/issues/${n}/comments`, { body })).id;
+  return s;
+}
+export const note = (s, text) => { s.log.push(text); if (s.log.length > 30) s.log.splice(1, 1); return s; };
+
+/** 사용자에게 여쭙고 멈춘다. */
+export async function ask(gh, n, s, kind, text, label = LABEL.human) {
+  s.phase = "ask"; s.ask = { kind, at: Date.now() };
+  note(s, `여쭤봄: ${text.split("\n")[0]}`);
+  await gh.say(n, text);
+  await saveState(gh, n, s);
+  await gh.label(n, [label], [LABEL.run, LABEL.go]);
+}
