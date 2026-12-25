@@ -44,4 +44,3 @@ export const usesPrTarget = (text) => /^\s+pull_request_target\s*:|^on:.*\bpull_
 
 /** 새 엔진(engine/)으로 옮긴 저장소인가 — 호출 파일이 orch.yml 하나라 옛 호출 파일 13개를 견주지 않는다. */
 export const usesNext = (registry, repo) => (repo === registry?.engine?.canaryRepo ? registry.engine.canaryEngine : registry?.projects?.find((p) => p?.repo === repo)?.engine) === "next";
-export const patrolFileOf = (registry, repo) => (usesNext(registry, repo) ? "orch.yml" : "orchestrator.yml");

@@ -9,7 +9,7 @@ import { client, etagStore } from "./orch/github.mjs";
 import { readWeeklyLock } from "./orch/weekly-lock.mjs";
 import { weekMemo, WEEKLY_MEMO_LABEL, WEEKLY_CAP_LABEL } from "./orch/core.mjs";
 import { CLAUDE_LIMIT_LABEL, claudeLimitDesc, limitMemoAt } from "./orch/core.mjs";
-import { projectCaller, patrolFileOf } from "./engine-callers.mjs";
+import { projectCaller } from "./engine-callers.mjs";
 
 const REG = JSON.parse(fs.readFileSync(new URL("../docs/projects.json", import.meta.url), "utf8"));
 
@@ -475,6 +475,5 @@ test("새 엔진으로 옮긴 곳: 호출 파일은 견주지 않고 순찰은 �
   await callerDrift({ registry: reg, hubAt: async (f) => HUBW[f], projectAt: async (repo) => { asked.add(repo); return ""; } });
   assert.deepEqual([...asked], ["o/b"]);
   assert.deepEqual(patrolRepos(reg), ["o/hub", "o/a", "o/b"]);
-  assert.deepEqual(["o/a", "o/b"].map((x) => patrolFileOf(reg, x)), ["orch.yml", "orchestrator.yml"]);
   for (const v of [REG.engine.canaryEngine, ...REG.projects.map((p) => p.engine)]) assert.ok(v === undefined || v === "next", `등록부 engine 값: ${v}`);
 });
