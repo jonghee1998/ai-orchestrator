@@ -8,7 +8,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import * as C from "./core.mjs";
 import { SPLIT_RULE, SPLIT_CHARS } from "./split-write.mjs";
-import { planHash } from "./plan-review.mjs";
+import { planHash, reviewComment, SHORT_SUMMARY } from "./plan-review.mjs";
 import { PLAN_MARK as AUTO_PLAN } from "./plan-next.mjs";
 import { PYTEST_SPLIT_RULE } from "./ci-shape.mjs";
 import * as R from "./reconcile.mjs";
@@ -5141,6 +5141,53 @@ test("2.258.0 [경계·겹침] 통과했어도 하나라도 다르면 main에 �
   }, o);
 });
 
+// 2.270.0 재발 방지: ai-teaching #353 — 처음부터 main으로 연 PR이 화면 검사까지 통과했는데, 사진 확인 때문에 따로 연 최종 PR에서 같은 코드의 화면 검사를 5.5분 또 기다린 뒤에야 사진을 물었다.
+test("2.270.0 [시간·겹침·실패] main으로 연 PR이 화면 검사까지 통과하고 사진도 올라왔으면 최종 PR 검사가 도는 중에 그 사진으로 바로 묻고, 조건이 다르면 최종 PR 검사를 기다린다", async () => {
+  const both = (s, st, c) => { db.checks[s] = ["test", "screens"].map((name) => ({ name, status: st, conclusion: c, html_url: "u" })); }, base = "ba5e".repeat(10), key = (pr, s) => `${pr ? `pr-${pr}` : "main"}/${s.slice(0, 7)}`;
+  const idx = (sha, p) => ({ schema: 1, sha, covers: ["src/lib/a.mjs"], files: [{ name: "home-390.png", route: "home" }], shots: [{ name: "home-390.png", pixels: p.repeat(64) }], skipped: [] });
+  const old = [db.shotIndex, db.mergeBase];
+  // screensSameForAnyBase(허브 자신·개인 대시보드)를 켠 저장소도 같다
+  try { for (const same of [false, true]) for (const [title, want, o = {}] of [
+    ["사진이 다름", "asks"], ["사진이 같음", "waits", { step: "a" }], ["사진이 같았는데 최종 PR 사진은 아직", "waits", { step: "a", late: "none" }], ["사진이 같았는데 최종 PR 사진은 다름", "waits", { step: "a", late: "b" }], ["main 사진이 없어 다른지 모름", "waits", { main: null }], ["main 사진이 없어도 물어야 하는 화면", "asks", { main: null, patch: "@@ -1 +1 @@\n-a\n+<b className=\"md:hidden\">" }],
+    ["사진이 아직 안 올라옴", "waits", { step: null }], ["사진이 아직이고 main 사진도 없음", "waits", { step: null, main: null }], ["사진이 아직이고 사진과 상관없이 물어야 함", "waits", { step: null, patch: "@@ -1 +1 @@\n-a\n+<b className=\"md:hidden\">" }], ["사진이 빠짐", "waits", { skipped: true }],
+    ["그사이 main이 바뀜", "waits", { set: ({ fin }) => { db.compareBehind = { [fin]: 1 }; } }],
+    ["main 대상으로 돈 커밋이 아님", "waits", { set: ({ n }) => setState(n, { ...state(n), mainCi: { ...state(n).mainCi, sha: H("dd") } }) }],
+    ["main 대상으로 돈 기록이 없음", "waits", { set: ({ n }) => setState(n, { ...state(n), mainCi: undefined }) }],
+    ["스텝 PR 화면 검사가 통과가 아님", "waits", { set: ({ head }) => { db.checks[head][1].conclusion = "failure"; } }],
+    ["최종 PR에 다른 커밋이 있음", "waits", { set: ({ fin }) => { db.compareCommits[fin] = [{ sha: H("ee"), commit: { committer: { name: "someone" }, message: "손으로 넣음" } }]; } }],
+  ]) await onMain(async (w) => {
+    const name = `${title}${same ? " (screensSameForAnyBase)" : ""}`; both(w.head, "completed", "success"); db.impactMap = { uiPaths: ["src/lib/**"], ...(same ? { screensSameForAnyBase: true } : {}) }; db.screensRun = true; db.mergeBase = base; db.shotIndex = {};
+    await w.pass();
+    const final = db.issues[state(w.n).finalPr], fin = final.head.sha, asked = () => db.comments[w.n].filter((c) => /화면 시안 확인 필요/.test(c.body));
+    (db.prFiles ??= {})[final.number] = [{ filename: "src/lib/a.mjs", status: "modified", patch: o.patch ?? "@@ -1 +1 @@\n-a\n+b" }];
+    assert.deepEqual(state(w.n).mainCi, { pr: w.pr, sha: w.head }, name); assert.equal(asked().length, 0, `${name}: 사진이 없을 때는 묻지 않음`);
+    both(fin, "in_progress", null); db.issues[w.pr].merge_commit_sha = fin; db.compareCommits[fin] = [{ sha: fin, commit: { committer: { name: "GitHub" }, message: `[run #${w.n}] Step 1: 하나 (#${w.pr})` }, parents: [{}] }];
+    const { step = "b", main = "a" } = o; if (main) db.shotIndex[key(0, base)] = idx(base, main);
+    if (step) db.shotIndex[key(w.pr, w.head)] = { ...idx(w.head, step), ...(o.skipped ? { skipped: [{ name: "home-360.png", reason: "너무 큼" }] } : {}) };
+    o.set?.({ ...w, fin });
+    // 사진을 올린 뒤의 깨우기(screens-wake)는 사진을 찍은 PR 번호로 온다. 되풀이해도 한 번만 묻는다
+    const wake = async () => { process.env.INPUT_PR = String(w.pr); try { await fire("workflow_dispatch", {}); } finally { delete process.env.INPUT_PR; } };
+    await wake(); await wake();
+    assert.equal(asked().length, want === "asks" ? 1 : 0, name); assert.ok(!final.merged_at, name); assert.ok(!saidOn(w.n, /확인 없이 넘어갑니다/), name);
+    if (want === "asks") { assert.deepEqual(state(w.n).screenAskShot, { pr: w.pr, sha: w.head, ask: fin, early: true }, "사진은 그것을 찍은 PR의 것"); assert.match(asked()[0].body, /사진 1장 올라감/);
+      // 이미 물었으면 최종 PR의 사진이 main과 같게 나와도 '넘어갑니다'로 뒤집지 않고 확인을 기다린다
+      both(fin, "completed", "success"); db.shotIndex[key(final.number, fin)] = idx(fin, "a"); db.shotIndex[key(0, base)] = idx(base, "a"); await ciDone(final.number); assert.deepEqual([!!final.merged_at, asked().length, saidOn(w.n, /확인 없이 넘어갑니다/)], [false, 1, false], name);
+    }
+    if (o.step === null && (o.patch || o.main === null)) { db.shotIndex[key(0, base)] = idx(base, "a");   // 그 뒤 사진이 올라와 깨우면 그 사진으로 묻고, 최종 PR의 사진이 빠진 채 올라와도 글·기록·사진 줄은 물은 사진을 그대로 가리킨다
+      db.shotIndex[key(w.pr, w.head)] = idx(w.head, "b"); await wake(); const spot = () => [asked().length, asked()[0].body.includes(`${key(w.pr, w.head)}/`), /사진 1장 올라감/.test(asked()[0].body), state(w.n).screenAskShot];
+      const first = spot(); assert.deepEqual(first, [1, true, true, { pr: w.pr, sha: w.head, ask: fin, early: true }], name);
+      both(fin, "completed", "success"); db.shotIndex[key(final.number, fin)] = { ...idx(fin, "b"), skipped: [{ name: "x.png", reason: "큼" }] }; await ciDone(final.number); assert.deepEqual(spot(), first, name); assert.ok(!final.merged_at, name);
+    } else if (o.step === undefined && !main && want === "waits") {   // main의 사진이 늦게 올라와 모두 같으면 묻지 않고 넘어간다
+      both(fin, "completed", "success"); db.shotIndex[key(0, base)] = idx(base, "a"); db.shotIndex[key(final.number, fin)] = idx(fin, "a"); await ciDone(final.number); assert.deepEqual([!!final.merged_at, asked().length], [true, 0], name);
+    } else if (o.step === "a") {   // 같으면 최종 PR의 검사가 끝난 뒤 그 사진으로 한 번만 정한다: 넘어간다고 적은 뒤에 묻는 일이 없다
+      both(fin, "completed", "success"); if (o.late !== "none") db.shotIndex[key(final.number, fin)] = idx(fin, o.late ?? "a"); await ciDone(final.number); await ciDone(final.number);
+      assert.deepEqual([!!final.merged_at, asked().length, db.comments[w.n].filter((c) => /확인 없이 넘어갑니다/.test(c.body)).length], { b: [false, 1, 0], none: [false, 0, 0] }[o.late] ?? [true, 0, 1], name);
+    } else if (o.step === null) {   // 깨우기가 안 와도 최종 PR의 검사와 사진이 끝나면 전처럼 이어진다
+      both(fin, "completed", "success"); db.shotIndex[key(final.number, fin)] = idx(fin, "a"); await ciDone(final.number); assert.ok(final.merged_at, "같은 사진이라 묻지 않고 넘어감"); assert.equal(asked().length, 0);
+    }
+  }); } finally { [db.shotIndex, db.mergeBase] = old; }
+});
+
 test("2.258.0 [실패·되풀이] 통합 갈래로도 못 돌리면 말없이 되풀이하지 않고 멈춰 알리고, 다시 시작하면 이어진다", () => onMain(async ({ n, head, pr, pass }) => {
   db.compareBehind = { [head]: 1 }; db.failRetarget = true;
   await pass(); assert.equal(state(n).status, "blocked"); assert.match(state(n).reason, /통합 갈래로 돌리지도 못했습니다/);
@@ -5413,12 +5460,15 @@ test("2.258.0 [없음] 통합 갈래가 없거나 못 지워도 완료는 그대
 
 // ---------------------------------------------------------------- 2.259.0 단계는 나눠 쓰고 검수·CI는 모아서 한 번
 /** 여러 단계 계획. lines: 스텝마다 더한 줄 수. write(k)는 스텝 k를 만들어 올린 것까지(모으는 스텝이면 다음 스텝이 시작돼 있음). */
-async function onGather(fn, { steps = 2, lines = [], vars = {}, body = null, extra = {} } = {}) {
+/** 2.269.0: 감사가 '위험한 일 없음'이라는 AI의 답을 받아 남긴 짧은 길 글(지금 본문의 지문). */
+const judgedOk = (issue) => db.addComment(issue.number, reviewComment({ round: 1, hash: planHash(C.parsePlan(issue.body).plan), reviewer: "mechanical", review: { verdict: "OK", summary: SHORT_SUMMARY, findings: [] }, runUrl: "u" }), ACTIONS);
+async function onGather(fn, { steps = 2, lines = [], vars = {}, body = null, extra = {}, judged = !!vars.ORCH_SHORT } = {}) {
   closeOthers();
   const seq = (onGather.seq = (onGather.seq ?? 0xb000) + 16), headOf = (k) => H((seq + k).toString(16)), files = db.compareFiles;
   await withSwitches({ ORCH_GATHER: "on", ORCH_ONE_PR: "on", ORCH_READ_WAIT_MS: "5", ...vars }, async () => {
     const issue = db.newIssue(body ?? plan(steps, extra)), n = issue.number;
     try {
+      if (judged) judgedOk(issue);
       await go(issue);
       db.compareFiles = ["src/lib/a.mjs"]; db.compareCommits = { [C.runBranch(n)]: [] }; db.added = {};
       const write = async (k, o = {}) => {
@@ -6022,6 +6072,7 @@ async function prepareModel(planBody, switches, { before = null, mode = "impleme
     closeOthers();
     const issue = db.newIssue(planBody);
     const n = issue.number;
+    if (switches.ORCH_SHORT) judgedOk(issue);
     await go(issue);
     assert.equal(state(n).status, "implementing");
     g(work, "push", "-q", "origin", `HEAD:refs/heads/${C.runBranch(n)}`);
@@ -7103,6 +7154,12 @@ async function mockupPhotoCase(changed, { fail = false } = {}) {
         assert.ok(ask, "최종 PR CI 없이 바로 확인을 물음");
         assert.match(ask.body, new RegExp(`스텝 PR 커밋\\(\`${s.slice(0, 7)}\``), "사진은 스텝 PR 커밋의 화면 검사");
         assert.ok(!final.merged_at, "확인 전에는 합치지 않음");
+        // 2.270.0(#1026 검수): 시안은 사진이 올라오기 전에 묻는다 — 늦게 올라온 사진이 main과 같으면 전처럼 묻던 것을 거두고 넘어간다
+        const old = [db.shotIndex, db.mergeBase], base = "ba5e".repeat(10), idx = (sha) => ({ schema: 1, sha, covers: ["src/ui/page.mjs"], files: [{ name: "home-390.png", route: "home" }], shots: [{ name: "home-390.png", pixels: "a".repeat(64) }], skipped: [] });
+        try {
+          db.mergeBase = base; db.shotIndex = { [`main/${base.slice(0, 7)}`]: idx(base), [`pr-${pr1}/${s.slice(0, 7)}`]: idx(s) }; (db.prFiles ??= {})[final.number] = [{ filename: "src/ui/page.mjs", status: "modified", patch: "@@ -1 +1 @@\n-a\n+b" }];
+          await ciDone(final.number); assert.ok(final.merged_at, "늦게 온 사진이 같으면 확인 없이 넘어감"); assert.ok(saidOn(n, /확인 없이 넘어갑니다/));
+        } finally { [db.shotIndex, db.mergeBase] = old; }
       }
     } finally {
       db.screensRun = false; db.impactMap = null; db.compareFiles = savedFiles; db.finalSha = null; db.compareCommits = null; db.failGitCommits = false;
@@ -10006,10 +10063,29 @@ test("2.263.0 [순서] 짧은 길: 단계 셋을 상한과 상관없이 하나�
 });
 
 test("2.263.0 [설정·경로] 끄거나, 돈·자료 지우기·권한 일이거나, 바꿀 경로를 모르면 지금 길 그대로다", async () => {
-  for (const [body, vars] of [[shortPlan(), { ORCH_SHORT: "" }], [shortPlan(), { ORCH_SHORT: "maybe" }], [shortPlan({ goal: "주문 수량 고치기" }), {}], [shortPlan({ goal: "오래된 시세 자료를 지운다" }), {}], [plan(3), {}], [`${AUTO_PLAN}\n${shortPlan()}`, {}],
-    [shortPlan({ short: true }), { ORCH_SHORT: "" }], [shortPlan({ short: true, goal: "주문 취소" }), {}]]) { db.roadmap = body.startsWith(AUTO_PLAN) ? [{ id: "1", title: "t", status: "doing" }] : null; await onShort(async ({ n }) => {
+  for (const [body, vars, judged] of [[shortPlan(), { ORCH_SHORT: "" }], [shortPlan(), { ORCH_SHORT: "maybe" }], [shortPlan({ goal: "주문 수량 고치기" }), {}, false], [shortPlan({ goal: "오래된 시세 자료를 지운다" }), {}, false], [plan(3), {}], [`${AUTO_PLAN}\n${shortPlan()}`, {}],
+    [shortPlan({ short: true }), { ORCH_SHORT: "" }], [shortPlan({ short: true, goal: "주문 취소" }), {}, false]]) { db.roadmap = body.startsWith(AUTO_PLAN) ? [{ id: "1", title: "t", status: "doing" }] : null; await onShort(async ({ n }) => {
     assert.ok(!state(n).short, `${JSON.stringify(vars)} ${body.slice(0, 200)}`); assert.equal(C.parsePlan(db.issues[n].body).plan.steps.length, 3);
-  }, { body, vars }); db.roadmap = null; }
+  }, { body, vars, judged }); db.roadmap = null; }
+});
+
+test("2.269.0 [되풀이] 짧은 길로 시작했다 취소한 계획을 그대로 다시 시작하면 다시 짧은 길이다(한 단계·여러 단계)", async () => {
+  const one = (() => { const j = JSON.parse(/```json\n([\s\S]*?)```/.exec(shortPlan())[1]); j.steps = j.steps.slice(0, 1); return "```json\n" + JSON.stringify(j) + "\n```"; })();
+  for (const body of [shortPlan(), one]) await onShort(async ({ n }) => {
+    const issue = db.issues[n]; assert.equal(state(n).short, true);
+    await fire("issues", { action: "labeled", label: { name: "orch:cancel" }, sender: { login: "o" }, issue }); assert.equal(state(n).status, "cancelled");
+    await go(issue); assert.deepEqual([state(n).status, state(n).short], ["implementing", true]);
+  }, { body });
+});
+
+test("2.269.0 [순서·없음·이름] 위험한 일이 아니라는 답은 지금 본문으로 받은 것만 쓴다: 답이 없거나, 옛 본문의 답이거나, 다른 사람이 쓴 답이면 보통 길로 간다", async () => {
+  const other = { goal: "그사이 고친 목표" };
+  for (const [name, put, short] of [["답 없음", () => {}, false], ["지금 본문의 답", judgedOk, true],
+    ["옛 본문의 답", (i) => { const b = i.body; i.body = shortPlan(other); judgedOk(i); i.body = b; }, false],
+    ["다른 사람이 쓴 답", (i) => { judgedOk(i); db.comments[i.number].at(-1).user = { login: "x" }; }, false]]) await withSwitches({ ORCH_SHORT: "on", ORCH_CODEX: "off" }, async () => {
+    closeOthers(); const issue = db.newIssue(shortPlan()), n = issue.number; put(issue); await go(issue);
+    assert.equal(!!state(n).short, short, name); issue.state = "closed";
+  });
 });
 
 test("2.263.0 [되풀이] 짧은 길로 시작했다 취소하고, 스위치를 끄거나 위험한 일·경로 모르는 일로 고쳐 다시 시작하면 지금 길로 간다", async () => {

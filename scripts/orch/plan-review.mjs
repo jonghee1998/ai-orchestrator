@@ -2,6 +2,7 @@
 // Codex를 쓸 수 없으면(OFF·한도·로그인 없음) Claude(models.mjs plan-audit)가 대신 감사한다(2.20.0: 쓰이지 않던 planner·architect 보조 에이전트 안내 제거).
 // 사람이 orch:go를 붙이기 전 단계에서만 동작하고, 계획 본문이 바뀌었을 때만 새 라운드를 연다.
 //   node plan-review.mjs gate      → output: run (true|false) — 별도 잡, orch-usage 자리를 차지하지 않음
+//   node plan-review.mjs judge     → outputs: judge (true|false), args (+ $RUNNER_TEMP/short-judge.md) — 짧은 길 후보면 위험한 일인지 AI에 묻는다(2.269.0)
 //   node plan-review.mjs prepare   → outputs: skip, reason, round, reviewer(codex|claude), hash, prompt (+ $RUNNER_TEMP/plan-review-prompt.md)
 //   node plan-review.mjs publish   → 감사 결과 댓글 1개 (작성자 github-actions[bot])
 //   node plan-review.mjs start     → 자동 모드 시작(소유자 토큰). 로드맵 일이 아니면 시작하지 않고 아이디어함으로 (work-source.startPlan)
@@ -20,7 +21,8 @@ import { bashRule, PLAN_BASH } from "./bash-rule.mjs";
 import { planBase, baseNote } from "./prewrite.mjs";
 import { joinBody } from "./join-steps.mjs";
 import { auditFixOn, auditFixReady, auditFixText, rememberPlain } from "./plan-revise.mjs";
-import { shortOn } from "./short-path.mjs";   // 2.263.0
+import { shortOn, judgePrompt, parseJudge } from "./short-path.mjs";   // 2.263.0 · 2.269.0
+import { modelFor } from "./models.mjs";
 import { selfWritten, readPhases, roadmapCheck, startPlan } from "./work-source.mjs";
 import { askedBy } from "./ask.mjs";
 import { draftOn, draftWhyNot } from "./draft.mjs";
@@ -58,7 +60,7 @@ export function previousReviews(comments, hash = null) {
  * Decide whether to run a review round now.
  * @returns {{skip:true, reason:string} | {skip:false, round:number, reviewer:"codex"|"claude", hash:string, plan:object, previous:object|null}}
  */
-export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = null, nowMs = Date.now() }) {
+export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = null, nowMs = Date.now(), judged = false }) {
   const stop = C.planStopLabel(issue);   // 2.160.0: 목록은 core 한 곳(orch:wait 포함)
   if (stop) return { skip: true, reason: `이미 승인/진행된 계획 (${stop})` };
   if (issue.pull_request) return { skip: true, reason: "PR" };
@@ -80,7 +82,7 @@ export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = 
   if (sw.lock) return { skip: true, reason: sw.lock };   // 2.103.0 주간 사용량 잠금
   // 2.143.0 화면 시안: AI 감사 없이 자동 검사(lintPlan: 한 단계·화면 파일만)로만 판정한다 — 사진까지 빨리 가게.
   // 2.263.0 짧은 길: 감사 없이 바로(시킨 일만 — 스스로 찾은 일은 로드맵 일인지 감사가 봐야 한다).
-  if (parsed.plan.kind === "mockup" || goesShort(issue, env)) return { skip: false, round: prev.length + 1, reviewer: "mechanical", hash, plan: parsed.plan, previous: prev.at(-1) ?? null };
+  if (parsed.plan.kind === "mockup" || goesShort(issue, env, judged)) return { skip: false, round: prev.length + 1, reviewer: "mechanical", hash, plan: parsed.plan, previous: prev.at(-1) ?? null };
   // 2.36.0: 저장소 Codex 한도 메모가 아직 유효하면 Codex를 시도하지 않고 바로 Claude가 감사한다.
   // 2.150.0: "지금 Codex를 쓸 수 있나"는 core.codexUsable 한 곳 판단.
   const codexOk = C.codexUsable({ sw, hasKey: !!hasCodexKey, memoUntil: codexLimitedUntil, nowMs }).ok;
@@ -92,10 +94,18 @@ export function decide({ issue, comments, env, hasCodexKey, codexLimitedUntil = 
   return { skip: false, round: prev.length + 1, reviewer, hash, plan: parsed.plan, previous: last ? { ...last, ...(notes ? { notes } : {}), ...(prev.length >= 2 && prev.slice(-2).every(auditedBefore) ? { twice: true } : {}) } : null };
 }
 
-/** 2.263.0 짧은 길로 갈 계획이면 하나로 합친 것, 아니면 null. 감사를 건너뛸지와 시작할 때 합칠지를 이 한 곳이 정한다 — 못 합치면 처음부터 AI 감사를 거치는 지금 길. */
-export function goesShort(issue, e) {
-  const p = shortOn(e) && !selfWritten(issue) ? C.parsePlan(issue?.body) : null;
+/**
+ * 2.263.0 짧은 길로 갈 계획이면 하나로 합친 것, 아니면 null. 감사를 건너뛸지와 시작할 때 합칠지를 이 한 곳이 정한다 — 못 합치면 처음부터 AI 감사를 거치는 지금 길.
+ * judged(2.269.0): 이 본문에 위험한 일이 없다고 AI가 답했나. 답을 모르면 짧은 길이 아니다.
+ */
+export function goesShort(issue, e, judged = false) {
+  const p = judged === true && shortOn(e) && !selfWritten(issue) ? C.parsePlan(issue?.body) : null;
   return p?.ok && !C.shortBlocked(p.plan) ? joinBody(issue.body, { short: true }) : null;
+}
+/** 시작할 때: 지금 본문이 위험한 일이 아니라는 답을 이미 받았나. 감사 댓글(깃허브 액션 봇만)의 짧은 길 표시와 지문이 같거나, 짧은 길로 시작한 적 있는 그대로의 본문(state.shortHash). */
+export function judgedShort(comments, plan, state = null) {
+  const hash = planHash(plan);
+  return state?.shortHash === hash || previousReviews(comments, hash).some((r) => r.short && r.hash === hash);
 }
 
 export const REVIEW_SCHEMA = {
@@ -250,13 +260,33 @@ export function autoNext({ review, round, auto, plan = null }) {
 const env = process.env;
 const setOutput = outputWriter("plan-review");   // 2.152.0: GitHub 출력 쓰기는 gh-output.mjs 한 곳
 
+const JUDGE_IN = "short-judge.md", JUDGE_OUT = "short-judge.json", inTemp = (f) => path.join(env.RUNNER_TEMP ?? ".", f);
+/** 2.269.0: 짧은 길 후보(스위치, 시킨 일, 코드로 아는 이유 없음, 이번에 감사할 차례)만 위험한 일인지 묻는다. 큰 모델이 꺼져 있으면 묻지 않는다(작은 모델은 심은 위험 14개 중 3개를 놓침). */
+async function judge() {
+  const gh = client(env.GITHUB_TOKEN, env.GITHUB_REPOSITORY), n = Number(env.ISSUE), issue = await gh.get(`/issues/${n}`), comments = await gh.all(`/issues/${n}/comments?per_page=100`);
+  const d = decide({ issue, comments, env, hasCodexKey: C.hasCodexKey(env), judged: true }), m = modelFor("plan-audit", env);
+  const ask = !d.skip && d.reviewer === "mechanical" && d.plan.kind !== "mockup" && C.readSwitches(env).opus;
+  if (ask) fs.writeFileSync(inTemp(JUDGE_IN), judgePrompt(d.plan));
+  setOutput("judge", ask ? "true" : "false"); setOutput("args", ask ? m.args : ""); setOutput("hash", ask ? d.hash : "");
+}
+/** 물은 답. 묻지 않았으면 null, 답을 못 읽었거나 그사이 본문이 바뀌었으면 { ok: false }. */
+function judgeAnswer(issue) {
+  if (env.JUDGE !== "true") return null;
+  let text = ""; try { text = fs.readFileSync(inTemp(JUDGE_OUT), "utf8"); } catch { /* 없음 */ }
+  const risky = parseJudge(text), p = C.parsePlan(issue.body);
+  if (!risky || !p.ok || planHash(p.plan) !== env.JUDGE_HASH) return { ok: false, why: "위험한 일인지 가르지 못함" };
+  return { ok: !risky.length, why: risky.slice(0, 3).join(" / ") };
+}
+
 async function prepare() {
   const gh = client(env.GITHUB_TOKEN, env.GITHUB_REPOSITORY);
   const n = Number(env.ISSUE);
   const issue = await gh.get(`/issues/${n}`);
   const comments = await gh.all(`/issues/${n}/comments?per_page=100`);
   const memo = C.codexLimitMemo(await gh.get(`/labels/${encodeURIComponent(C.CODEX_LIMIT_LABEL)}`, { allow404: true }).catch(() => null));
-  const d = decide({ issue, comments, env, hasCodexKey: C.hasCodexKey(env), codexLimitedUntil: memo });
+  const ans = judgeAnswer(issue);
+  if (ans) { console.log(`[plan-review] 짧은 길 판단 #${n}: ${ans.ok ? "위험한 일 없음" : ans.why}`); setOutput("not_short", ans.ok ? "" : ans.why); }
+  const d = decide({ issue, comments, env, hasCodexKey: C.hasCodexKey(env), codexLimitedUntil: memo, judged: ans?.ok === true });
   if (d.skip) { console.log(`[plan-review] skip #${n}: ${d.reason}`); setOutput("skip", "true"); setOutput("reason", d.reason); return; }
   if (d.reviewer === "mechanical") {
     for (const [k, v] of Object.entries({ skip: "false", round: d.round, reviewer: d.reviewer, hash: d.hash, prompt: "" })) setOutput(k, v);
@@ -329,7 +359,9 @@ async function publish() {
   const parts = plan && planHash(plan) === env.HASH ? planParts(plan) : null;   // 2.200.0: 감사하는 사이 본문이 바뀌었으면 남기지 않음(모름)
   const cap = review && plan ? roundCap(plan, review.findings, review.verdict) : MAX_ROUNDS;
   const body = reviewComment({ round: Number(env.ROUND), hash: env.HASH, reviewer, review, runUrl: env.RUN_URL, note, auto: auto && !cancelled, cap, parts, cancelled, changed });
-  await gh.post(`/issues/${env.ISSUE}/comments`, { body });
+  // 2.269.0: 짧은 길 후보였는데 위험한 일이라 보통 길로 가면 까닭을 한 줄로 남긴다(계획에서 따온 말이라 표시 글자는 뺀다)
+  const notShort = !mechanical && env.NOT_SHORT ? `\n\nℹ️ 짧은 길로 만들지 않고 감사합니다: ${C.oneLine(env.NOT_SHORT.replace(/[<>`@]/g, ""), 400)}` : "";
+  await gh.post(`/issues/${env.ISSUE}/comments`, { body: body + notShort });
   const nx = autoNext({ review, round: Number(env.ROUND), auto: auto && !cancelled, plan });
   // 2.252.0: 감사한 AI가 고친 것이 있으면 이 잡이 바로 넣는다(plan-revise.mjs publish). AI가 못 본 자동 검사 지적이 붙었거나 그사이 본문이 바뀌었으면 따로 고친다.
   const here = nx.next === "revise" && usedClaude && auditFixOn(env) && !linted && !!plan && planHash(plan) === env.HASH && auditFixReady(read);
@@ -347,7 +379,7 @@ async function start() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const cmd = { gate, prepare, publish, start }[process.argv[2]];
-  if (!cmd) { console.error("usage: plan-review.mjs gate|prepare|publish|start"); process.exit(2); }
+  const cmd = { gate, judge, prepare, publish, start }[process.argv[2]];
+  if (!cmd) { console.error("usage: plan-review.mjs gate|judge|prepare|publish|start"); process.exit(2); }
   applyWeeklyLock(process.env).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
 }

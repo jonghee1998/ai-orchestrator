@@ -30,9 +30,9 @@ import { startPlan, giveGo, selfWritten, readAuto, closeHeld, asPicked, readFoun
 import { nearlyDone, prewritten, baseLost } from "./prewrite.mjs";
 import { catchUpRunBranch } from "./run-catchup.mjs";
 import { draftBranch, draftOn, takeDraft, startDraft, firstStep, isDraftTitle, DRAFT_STEP, DRAFT_RULE } from "./draft.mjs";   // 2.253.0 감사받는 동안 쓴 초안
-import { shortText, askText, dangerText, addSaid, DANGER_AGAIN, askAnswer, saidBlock } from "./short-path.mjs";   // 2.263.0 짧은 길
+import { shortOn, shortText, askText, dangerText, addSaid, DANGER_AGAIN, askAnswer, saidBlock } from "./short-path.mjs";   // 2.263.0 짧은 길
 import { joinOn, joinBody, joinedText } from "./join-steps.mjs";   // 2.249.0 이어지는 스텝을 한 번에
-import { previousReviews, planHash, autoNext, capAfter, goesShort, MAX_ROUNDS } from "./plan-review.mjs";
+import { previousReviews, planHash, autoNext, capAfter, goesShort, judgedShort, MAX_ROUNDS } from "./plan-review.mjs";
 import { readTestSwitches, withTestSwitches, fakeLimitTranscript, swapModelArgs, swapModel, handoffOn } from "./test-switches.mjs";
 import { applyWeeklyLock } from "./weekly-lock.mjs";
 import { countAutoResumes, MAX_AUTO_RESUMES, tellHub } from "./pm-unblock.mjs";
@@ -600,7 +600,7 @@ async function workRunsSince(n, step, since) {
 }
 /** 2.263.0: 그사이 계획 글이 바뀌어 짧은 길로 만들면 안 되면(위험한 일·경로 모름·단계가 늘어남) 표시를 지운다. 만들기를 맡기는 자리는 모두 dispatchWork를 거치므로 여기 한 곳에서 본다. 하던 고치기는 하던 길로 마친다. */
 async function leaveShort(run) {
-  const why = !run.state?.short ? null : run.plan.steps.length > 1 ? "단계가 둘 이상으로 바뀜" : C.shortBlocked(run.plan);
+  const why = !run.state?.short ? null : run.plan.steps.length > 1 ? "단계가 둘 이상으로 바뀜" : C.shortBlocked(run.plan) ?? (planHash(C.parsePlan(run.issue.body).plan) === run.state.shortHash ? null : "시작한 뒤 계획 글이 바뀜");
   if (!why) return;
   delete run.plan.short;
   await save(run, { short: null }, `▶️ Step ${run.state.step}: 이제 짧은 길로 만들 수 없는 계획이라(${why}) 보통 방법으로 만듭니다.`);
@@ -1220,8 +1220,10 @@ async function freshStart(run) {
     if (probs.length) return block(run, `화면 시안 계획 규칙에 맞지 않아 시작하지 않습니다: ${probs.map((p) => p.body.replace(/^\[자동 검사\]\s*/, "")).join(" / ")}`, null, "plan", { step: null });
   }
   // 2.249.0 [시간]: 한 줄로 이어지는 작은 스텝은 한 번에 만든다. 본문의 계획도 같은 저장에서 바뀐다(save).
-  const wasSteps = run.plan.steps.length, short = goesShort(run.issue, env);   // 2.263.0 짧은 길. 감사(plan-review)와 같은 판단
-  const joined = short ?? (joinOn(env) ? joinBody(run.issue.body) : null);
+  const wasSteps = run.plan.steps.length;
+  // 2.263.0 짧은 길. 감사(plan-review)와 같은 판단. 위험한 일이 아니라는 답은 감사 때 이 본문으로 받은 것만 쓴다(2.269.0).
+  const short = shortOn(env) && goesShort(run.issue, env, judgedShort(await gh().all(`/issues/${run.n}/comments?per_page=100`), run.wholePlan ?? run.plan, run.state));
+  const joined = short || (joinOn(env) ? joinBody(run.issue.body) : null);
   if (joined) {
     run.plan = short ? { ...joined.plan, short: true } : joined.plan;
     run.issue = { ...run.issue, body: joined.body };
@@ -1242,7 +1244,7 @@ async function freshStart(run) {
   await save(
     run,
     { v: 1, status: "implementing", step: 1, attempt: 1, retries: 0, pr: null, finalPr: null, passed: {}, stepInfo: {}, startedAt: now(), requestedAt: now(), reason: null, engineSha: engineSha(),
-      parallel: parallel ? cap : null, lanes: parallel ? {} : null, joined: run.joined ?? null, short: short ? true : null, askedFor: null, askSaid: null, askFix: null, askDanger: null, askHead: null, dangerOk: null, ...SCREEN_ASK_RESET },   // 2.189.0 검수 #885: 취소 뒤 재시작에 옛 화면 확인 부탁을 쓰지 않게
+      parallel: parallel ? cap : null, lanes: parallel ? {} : null, joined: run.joined ?? null, short: short ? true : null, shortHash: short ? planHash(short.plan) : null, askedFor: null, askSaid: null, askFix: null, askDanger: null, askHead: null, dangerOk: null, ...SCREEN_ASK_RESET },   // 2.189.0 검수 #885: 취소 뒤 재시작에 옛 화면 확인 부탁을 쓰지 않게
     parallel
       ? `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. 경로가 겹치지 않는 스텝은 최대 ${cap}개까지 동시에 진행합니다.${joinNote}`
       : `🚀 시작: ${run.plan.steps.length}개 스텝, 통합 브랜치 \`${C.runBranch(run.n)}\`. ${C.startWhoLine(first)}${C.parallelWhyNot(run.plan, cap) ? `\n\n↪ 동시 실행 안 됨: ${C.parallelWhyNot(run.plan, cap)}.` : ""}${joinNote}`,
@@ -1363,7 +1365,11 @@ function heldByPerson(run) {
 async function evaluatePR(prNumber, { reviewRunFailed = false, reviewRunAt = null } = {}) {
   const pr = await gh().get(`/pulls/${prNumber}`, { allow404: true });
   if (!pr || pr.user.login !== OWNER) return;
-  if (pr.state !== "open") return recoverClosedStepPR(pr);
+  if (pr.state !== "open") {
+    // 2.270.0: main으로 열었던 PR의 사진이 최종 PR을 연 뒤에 올라옴(screens-wake) → 그 사진을 기다리는 최종 PR을 판정한다
+    const of = C.parsePrMarker(pr.body)?.issue, st = of ? (await loadRun(of))?.state : null;
+    return st?.status === "finalizing" && st.mainCi?.pr === pr.number && st.finalPr ? evaluatePR(st.finalPr) : recoverClosedStepPR(pr);
+  }
   const link = C.parsePrMarker(pr.body);
   if (!link) {
     const finalOf = C.parseFinalMarker(pr.body);
@@ -1843,7 +1849,7 @@ async function backToRunBranch(run, pr, why) {
     await block(run, `스텝 PR #${pr.number}을 main에 바로 반영하지 못했고(${why}), 통합 갈래로 돌리지도 못했습니다 (GitHub 응답 ${e.status}).`, pr.html_url, "review");
     return null;
   }
-  await comment(run.n, `↩️ PR #${pr.number}을 main에 바로 반영하지 않고(${why}) 통합 갈래에 합친 뒤 최종 PR을 따로 엽니다.`);
+  await save(run, { mainCi: { pr: pr.number, sha: pr.head.sha } }, `↩️ PR #${pr.number}을 main에 바로 반영하지 않고(${why}) 통합 갈래에 합친 뒤 최종 PR을 따로 엽니다.`);   // mainCi(2.270.0): 이 커밋의 CI는 main 대상으로 돌았다
   let fresh = await gh().get(`/pulls/${pr.number}`);   // GitHub이 새 대상과 합쳐지는지 다시 계산하는 몇 초를 기다린다
   for (let i = 0; i < 4 && fresh.mergeable === null; i++) {
     await new Promise((r) => setTimeout(r, Number(env.ORCH_READ_WAIT_MS ?? 3000)));
@@ -2214,7 +2220,7 @@ async function evaluateFinal(pr, n, opts = {}) {
     const early = finalReviewFinding(await gh().all(`/issues/${pr.number}/comments`), pr.head.sha);
     if (early && !(await foreignOnFinal(run, pr.head.sha)).length) return startFinalReviewFix(run, pr, early, { ciPending: true });
   }
-  let reused = null, photosSha = null, photosPr = null;
+  let reused = null, photosSha = null, photosPr = null, early = false;
   // 2.143.3 한 단계 시안: 같은 코드(트리 같음·main 그대로·스텝 합치기뿐)면 스텝 PR이 찍은 사진으로 바로 확인을 묻는다.
   // 재사용으로 합치다 저장소 규칙에 거절된 head(ciReuseOff)는 최종 PR 자기 CI를 기다린다(2.115.0 스텝 CI 재사용과 같은 기준, #757 검수).
   const mock = isMockup(run.plan) && (ci.result === "pending" || ci.result === "none") && st.ciReuseOff !== pr.head.sha
@@ -2232,6 +2238,7 @@ async function evaluateFinal(pr, n, opts = {}) {
       if (reused) log(`final PR #${pr.number}: waiting for its own CI (${reused.why})`);
       return;
     }
+    if (reused.stepSha) { photosSha = reused.stepSha; photosPr = reused.stepPr; early = true; }   // 2.270.0
     log(`final PR #${pr.number}: ${reused.why} -> not waiting for the same tests again`);
   }
   if (ci.result === "failure" && (await rerunInfraChecks(run, pr, finalChecks, "최종"))) return;   // 2.164.0 시간 초과·취소·설치 단계 실패만이면 한 번 다시
@@ -2290,9 +2297,9 @@ async function evaluateFinal(pr, n, opts = {}) {
   const gateNow = st.screenGate || (await screenGateNow(pr));
   if (gateNow === null) return log(`final PR #${pr.number}: cannot tell if screens changed -> not merging now, the patrol looks again`);
   if (gateNow && !(await screenOkFor(run.n, pr, st))) {
-    const same = await samePhotosPass(run, pr, photosSha, photosPr);
+    const same = await samePhotosPass(run, pr, photosSha, photosPr, early);
     if (same === "wait") return;
-    if (!same) return askScreen(run, pr, photosSha, photosPr);
+    if (!same) return askScreen(run, pr, photosSha, photosPr, early);
   }
   if (heldByPerson(await loadRun(n))) return;   // 2.265.0: 판정하는 사이 멈춰 둠 — main에 합치는 것은 되돌리기 어려워 직전에 다시 본다
   try {
@@ -2417,7 +2424,13 @@ async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
   const cmp = await gh().get(`/compare/main...${encodeURIComponent(pr.head.sha)}`);
   const covered = await finalStepCovered(run, pr.head.sha);
   const stepChecks = await ro().all(`/commits/${p.head.sha}/check-runs`);
-  const screensSameBase = steps.length === 1 && (await readMainImpactMap())?.screensSameForAnyBase === true;
+  // 2.270.0: 처음부터 main으로 연 PR(2.258.0)은 화면 검사도 이미 main 대상 범위로 돌았다 — 사진 확인 때문에 최종 PR을 따로 열어도 같은 검사를 또 기다리지 않는다.
+  const onMain = steps.length === 1 && run.state?.mainCi?.pr === p.number && run.state.mainCi.sha === p.head.sha;
+  // 사진을 물어야 하면(모를 때도) 그 PR의 사진이 다 올라온 뒤에만 쓴다. 사진은 CI보다 몇십 초 늦고, 먼저 물으면 '같으면 넘어감'이 빠지고 부탁 글이 다른 PR의 사진을 가리킨다(#1025 검수 둘).
+  // 올라오면 screens-wake가, 못 깨우거나 빠진 사진이 있으면 최종 PR의 CI가 다시 판정한다. screensSameForAnyBase 저장소도 같다.
+  const photos = onMain && (run.state.screenGate || (await screenGateNow(pr)) !== false);
+  const screensSameBase = onMain ? !photos || photoStatus(await readShotIndex((q, o) => ro().get(q, o), p.number, p.head.sha)).ok
+    : steps.length === 1 && (await readMainImpactMap())?.screensSameForAnyBase === true;
   const judge = (fin) => C.stepCiCovers({ stepCount: steps.length, sameCode, covered, behindBy: cmp.behind_by ?? null, stepChecks, finalChecks: fin, exclude: SELF_CHECKS, screensSameBase });
   let r = judge(finalChecks);
   // 다른 조건은 다 맞고 최종 PR 검사만 아직 안 걸렸을 때만 잠깐 기다린다.
@@ -2426,7 +2439,7 @@ async function stepCiReuse(run, pr, finalChecks, { waitChecks = false } = {}) {
     finalChecks = await ro().all(`/commits/${pr.head.sha}/check-runs`);
     r = judge(finalChecks);
   }
-  return r;
+  return r.ok && photos ? { ...r, stepSha: p.head.sha, stepPr: p.number } : r;   // 사진도 그 PR이 찍은 것으로 바로 묻는다
 }
 
 /** 2.120.0: main의 docs/impact-map.json(없거나 못 읽으면 null = 나누지 않음, 언제나 전체). */
@@ -2566,7 +2579,7 @@ const SCREEN_ASK_RESET = Object.freeze({ screenAskFp: null, screenAskAt: null, s
 
 const PLAN_SCREEN_AGAIN = "화면 파일이 바뀐 커밋이 더 생기면 다시 확인이 필요합니다(main만 들여온 커밋은 앞 확인을 그대로 씁니다).";
 
-async function askScreen(run, pr, photosSha = null, photosPr = null) {
+async function askScreen(run, pr, photosSha = null, photosPr = null, early = false) {
   log(`final PR #${pr.number}: screen files changed -> waiting for the owner's ${SCREEN_OK} on #${run.n}`);
   const comments = await gh().all(`/issues/${run.n}/comments`).catch(() => []);
   // 2.183.1: 사진 묶음은 확인 부탁과 같은 때(또는 늦게) 올라온다 — 다시 평가할 때마다 읽어 pending 줄을 실제 결과로 고친다(검수 #872).
@@ -2587,7 +2600,7 @@ async function askScreen(run, pr, photosSha = null, photosPr = null) {
   const ui = screenFilesIn(prFiles, { impact: await readMainImpactMap(), hasScreens: true, fileCount: pr.changed_files });
   for (const n of [run.n, pr.number]) await gh().post(`/issues/${n}/labels`, { labels: [SCREEN_REVIEW] }).catch((e) => log(`label ${SCREEN_REVIEW} on #${n} failed: ${e.message}`));
   await comment(run.n, screenAskText({ sha: pr.head.sha, files: ui.length ? ui : ["(지금 목록에는 화면 파일이 없음)"], where: `이 계획 Issue(#${run.n})`, repo: REPO, photosSha, pr: pr.number, photosPr, photos, again: fp.startsWith("head-") ? "커밋이 더 생기면 다시 확인이 필요합니다." : PLAN_SCREEN_AGAIN }));
-  await save(run, { screenAskFp: fp, screenAskAt: now(), screenAskShot: { pr: photosSha ? photosPr : pr.number, sha: photosSha ?? pr.head.sha, ask: pr.head.sha } });
+  await save(run, { screenAskFp: fp, screenAskAt: now(), screenAskShot: { pr: photosSha ? photosPr : pr.number, sha: photosSha ?? pr.head.sha, ask: pr.head.sha, ...(early ? { early } : {}) } });
   // 2.198.0 [시간]: 이제 이 run은 사진 확인만 기다려 동시 실행 자리를 비우므로(C.waitingScreenOnly) 기다리던 계획을 바로 깨운다 — 다음 순찰(최대 20분)을 기다리지 않게(검수).
   // startWaiting 안에서(재개한 run이 바로 사진을 묻는 경우) 다시 부르면 그 바깥의 startedNow를 못 봐 상한을 넘을 수 있어 건너뛴다(바깥이 이어서 셈, 검수).
   if (SW().auto && !STARTING_WAITING) await startWaiting(null).catch((e) => log(`startWaiting after screen ask failed: ${e.message}`));
@@ -2600,7 +2613,10 @@ async function askScreen(run, pr, photosSha = null, photosPr = null) {
  * 사진 묶음(main/<커밋>, 엔진 screens-publish가 main push CI에서 올림)을 samePhotosVerdict로 비교해 같으면 true와 기록 댓글.
  * orch:screen-ok는 붙이지 않는다(사용자만). 하나라도 못 읽거나 다르면 false — 지금처럼 묻는다. 실패는 기록만 하고 false.
  */
-async function samePhotosPass(run, pr, photosSha = null, photosPr = null) {
+async function samePhotosPass(run, pr, photosSha = null, photosPr = null, early = false) {
+  // 2.270.0: 이 커밋을 먼저 연 PR의 사진으로 앞당겨(early) 물었으면, 최종 PR의 사진이 같게 나와도 말을 뒤집지 않고 확인을 기다린다. 사진 없이 먼저 묻는 화면 시안은 전처럼 늦게 온 사진이 같으면 넘어간다
+  const shot = run.state?.screenAskShot;
+  if (shot?.early && shot.ask === pr.head.sha) return false;
   try {
     const impact = await readMainImpactMap();
     const list = (await gh().all(`/pulls/${pr.number}/files?per_page=100`).catch(() => null)) ?? [];
@@ -2610,10 +2626,11 @@ async function samePhotosPass(run, pr, photosSha = null, photosPr = null) {
     const files = C.changedPaths(list);
     const cmp = await gh().get(`/compare/main...${pr.head.sha}`).catch(() => null);
     const baseSha = cmp?.merge_base_commit?.sha;
-    if (!baseSha) return false;
+    if (!baseSha) return early && "wait";
     const get = (p, o) => ro().get(p, o);
     const head = await readShotIndex(get, photosSha ? photosPr : pr.number, photosSha ?? pr.head.sha);
     const base = await readShotIndex(get, 0, baseSha);
+    if (early && !base) return "wait";   // 견줄 main 사진이 없으면 다른지 모른다 → 앞당겨 묻지 않고 최종 PR의 검사가 끝난 뒤 전처럼
     // 사진 묶음은 이 판정과 같은 CI 완료로 올라오기 시작해 몇십 초 늦다. 비교할 main 묶음이 있으면 부탁부터 보내지 않고 잠깐 기다린다 —
     // screens-publish가 올린 뒤 이 PR을 다시 깨우고, 못 깨우면 순찰이 본다. samePhotosWaitMin이 지나도 없으면 지금처럼 묻는다.
     if (!head && base && !photosSha) {
@@ -2623,6 +2640,8 @@ async function samePhotosPass(run, pr, photosSha = null, photosPr = null) {
     }
     const v = samePhotosVerdict({ head, base, headSha: photosSha ?? pr.head.sha, baseSha, files: list, fileCount: pr.changed_files, impact });
     if (!v.ok) { log(`final PR #${pr.number}: photos not skipped (${v.why})`); return false; }
+    // 2.270.0: 최종 PR의 검사가 도는 중에 앞당겨 보는 것은 '달라서 물어야 하는 때'뿐이다. 같으면 여기서 정하지 않고 그 검사가 끝난 뒤 전처럼 최종 PR의 사진으로 정한다(넘어간다고 적은 뒤 합치기가 거절되면 말이 뒤집힌다)
+    if (early) { log(`final PR #${pr.number}: same photos so far -> deciding when its own checks finish`); return "wait"; }
     const sha = photosSha ?? pr.head.sha;
     const comments = await gh().all(`/issues/${run.n}/comments`).catch(() => []);
     if (!comments.some((c) => String(c.body ?? "").includes(samePhotosMark(sha)))) {

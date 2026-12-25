@@ -151,7 +151,7 @@ export function screenAskText({ sha, files, where, repo, photosSha = null, pr = 
   return [
     screenAskMark(sha),
     `🖼 **화면 시안 확인 필요 (엔진 2.141.0)** — 화면 파일(${list})이 바뀌어, 사용자가 사진을 보고 확인하기 전에는 main에 반영하지 않습니다.`,
-    `- 사진: ${photosSha ? `같은 코드를 먼저 검사한 스텝 PR 커밋(\`${String(photosSha).slice(0, 7)}\`, 화면 시안 2.143.3)` : `이 커밋(\`${String(sha).slice(0, 7)}\`)`}의 CI \`screens\` 잡이 사파리(WebKit) 폭 390·360과 크롬 390으로 찍어 잡 로그에 남김. PM은 \`gh api repos/${repo}/actions/jobs/<잡 id>/logs > log.txt\` 뒤 \`node <엔진>/screens-log.mjs in log.txt <폴더>\`로 사진을 꺼내 사용자에게 보여 줍니다.`,
+    `- 사진: ${photosSha ? `같은 코드를 먼저 검사한 스텝 PR 커밋(\`${String(photosSha).slice(0, 7)}\`)` : `이 커밋(\`${String(sha).slice(0, 7)}\`)`}의 CI \`screens\` 잡이 사파리(WebKit) 폭 390·360과 크롬 390으로 찍어 잡 로그에 남김. PM은 \`gh api repos/${repo}/actions/jobs/<잡 id>/logs > log.txt\` 뒤 \`node <엔진>/screens-log.mjs in log.txt <폴더>\`로 사진을 꺼내 사용자에게 보여 줍니다.`,
     ...photoBranchLine({ repo, pr: photosSha ? photosPr : pr, sha: photosSha ?? sha }),
     ...(photos?.line ? [`${photoMark(photos.state ?? (photos.ok ? "ok" : "fail"))}${photos.line}`] : []),
     `- 확인되면 ${where}에 \`${SCREEN_OK}\` 라벨(소유자)을 붙이면 반영합니다. ${again}`,
