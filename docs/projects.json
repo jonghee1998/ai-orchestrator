@@ -49,6 +49,7 @@
     {
       "repo": "jonghee1998/ai-orchestrator",
       "role": "hub",
+      "engine": "next",
       "public": true,
       "ui": true,
       "requiredChecks": [
@@ -63,6 +64,7 @@
     {
       "repo": "jonghee1998/Personal-dashboard",
       "role": "project",
+      "engine": "next",
       "public": true,
       "ui": true,
       "requiredChecks": [

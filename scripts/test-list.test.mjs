@@ -12,10 +12,10 @@ function walk(dir) {
 }
 
 // 2.196.0: 목록을 손으로 적지 않고 find로 찾는다 — 새 테스트 파일을 더하는 PR 둘이 package.json 같은 줄에서 부딪혔다(최근 60쌍 중 9쌍).
-test("all scripts/**/*.test.mjs are run by npm test (find) or a ci.yml step, and the list is not hand-written", () => {
+test("all scripts/**/*.test.mjs are run by npm test (find), a ci.yml step, or (scripts/orch) old-engine.yml, and the list is not hand-written", () => {
   const npmTest = JSON.parse(fs.readFileSync("package.json", "utf8")).scripts.test;
   const ci = fs.readFileSync(".github/workflows/ci.yml", "utf8");
-  const m = /\$\(find scripts -name "\*\.test\.mjs"((?: ! -name \S+)*) \| sort\)/.exec(npmTest);
+  const m = /\$\(find scripts -name "\*\.test\.mjs"((?: ! -(?:name|path) \S+)*) \| sort\)/.exec(npmTest);
   assert.ok(m, "npm test가 find scripts로 테스트를 찾아야 함(파일 이름을 하나씩 적지 않음)");
   const skipped = [...m[1].matchAll(/! -name (\S+)/g)].map((x) => x[1]);
   assert.doesNotMatch(npmTest.replace(m[0], ""), /\.test\.mjs/, "손으로 적은 테스트 파일");

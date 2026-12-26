@@ -1,0 +1,22 @@
+# 옛 엔진(scripts/orch) 시험. 퀀트까지 새 엔진으로 옮기고 옛 엔진을 지울 때 이 파일도 함께 지운다.
+name: old-engine
+on:
+  pull_request:
+    paths: ["scripts/orch/**", ".github/**", "docs/**", "package.json"]
+permissions:
+  contents: read
+jobs:
+  old-engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run test:old-engine
