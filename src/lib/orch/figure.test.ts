@@ -4,43 +4,61 @@ import fs from "node:fs";
 import path from "node:path";
 import { FigureFormatError, keepFigure, layout, parseFigure, pathOf, rowSteps, type Figure } from "./figure";
 
-const TEXT = fs.readFileSync(path.join(process.cwd(), "scripts/screens/figure.json"), "utf8");
-const sample = () => JSON.parse(TEXT) as Figure;
+const read = (name: string) => fs.readFileSync(path.join(process.cwd(), "scripts/screens", name), "utf8");
+
+const TEXT = read("figure.json"), PROJECT = read("project-figure.json");
+const sample = () => parseFigure(TEXT);
 
 test("구조 그림: 자료의 flow·types 차례대로 자리를 잡고, 자료에 늘어난 단계와 유형도 그린다", () => {
-  const f = parseFigure(TEXT), L = layout(f, 334);   // 390px 폰에서 그림 칸의 폭
-  const ys = f.flow.flatMap((row) => rowSteps(row).map((id) => L.box[id].y));
+  const f = parseFigure(TEXT), [s] = f.sections, L = layout(f, 334);   // 390px 폰에서 그림 칸의 폭
+  const ys = s.flow.flatMap((row) => rowSteps(row).map((id) => L.box[id].y));
   assert.deepEqual(ys, [...ys].sort((a, b) => a - b));
   assert.deepEqual([L.box.ask, L.box.card, L.box.check], [{ x: 0, y: 0, w: 76, h: 44 }, { x: 94, y: 0, w: 240, h: 44 }, { x: 16, y: 130, w: 318, h: 44 }]);
   assert.deepEqual(L.types.map((t) => t.key), ["see", "do", "store", "risk"]);
-  assert.equal(pathOf(f, []), null);
-  assert.equal(pathOf(f, ["store", "see"])?.summary, "승인 2번 · 독립 검수 2개 · 새 테스트 최대 1개");
+  assert.equal(pathOf(s, [])?.summary, "변경 유형을 누르면 분류 기준과 해당 경로 표시");
+  assert.equal(pathOf(s, ["store", "see"])?.summary, "승인 2번 · 독립 검수 2개 · 새 테스트 최대 1개");
 
-  const g = sample();   // 단계 '번역'과 유형 '속도'가 생긴 자료
+  const whole = sample(), [g] = whole.sections, paths = g.paths!;   // 단계 '번역'과 유형 '속도'가 생긴 자료
   g.steps.push({ ...g.steps[0], id: "translate", name: "번역" });
   g.flow.splice(4, 0, ["translate"]);
   g.types.push({ ...g.types[0], key: "speed", name: "속도" });
-  for (const [k, p] of Object.entries(g.paths)) g.paths[`${k},speed`] = p;
-  g.paths.speed = g.paths.see;
-  const M = layout(parseFigure(JSON.stringify(g)), 334);
+  for (const [k, p] of Object.entries(paths)) paths[k ? `${k},speed` : "speed"] = p;
+  const M = layout(parseFigure(JSON.stringify(whole)), 334);
   assert.ok(M.box.before.y < M.box.translate.y && M.box.translate.y < M.box.precheck.y);
   assert.deepEqual(M.types.map((t) => t.key), ["see", "do", "store", "risk", "speed"]);
   assert.equal(M.H, L.H + 58);
+});
+
+test("구조 그림: 프로젝트 자료는 구역을 차례로 쌓고, 갈래와 묶음을 나란히 두고, 양옆 줄로 잇는다", () => {
+  const f = parseFigure(PROJECT), L = layout(f, 334), last = f.sections[1];
+  assert.deepEqual(L.heads.map((h) => h.name), ["매일", "실험"]);
+  for (const [a, b] of [["fetch", "study"], ["db", "files"], ["daily", "later"], ["past", "fresh"], ["paper", "real"]]) {
+    assert.equal(L.box[a].y, L.box[b].y);
+    assert.equal(L.box[a].w, L.box[b].w);
+    assert.ok(L.box[a].x + L.box[a].w < L.box[b].x);
+  }
+  assert.ok(Object.values(L.box).every((b) => b.x >= 16 && b.x + b.w <= 318), "양옆 16px은 잇는 줄의 자리");
+  assert.deepEqual(L.lines.filter((l) => l.head?.[2] === "left").length, 1);
+  assert.deepEqual(L.cells.map((c) => [c.name, c.on]), [["종목", true], ["테마", false]]);
+  assert.deepEqual(pathOf(last, ["theme"])?.skip, ["learn"]);
+  assert.equal(pathOf(f.sections[0], ["price"]), undefined);
 });
 
 test("구조 그림: 그릴 수 없는 자료는 까닭을 적어 막고, 다시 읽기에 실패하면 마지막 그림을 남긴다", () => {
   const broken = (change: (f: Figure) => unknown) => { const f = sample(); change(f); return JSON.stringify(f); };
   for (const [text, why] of [
     ["<html>", /JSON이 아님/], ["[]", /객체가 아님/],
-    [broken((f) => Object.assign(f, { v: 2 })), /v가 1이 아님/],
-    [broken((f) => f.flow.push(["ghost"])), /flow의 단계 'ghost'가 steps에 없음/],
-    [broken((f) => { f.back.to = "ghost"; }), /back의 단계 'ghost'가 steps에 없음/],
-    [broken((f) => { delete f.paths["see,do"]; }), /paths에 'see,do'가 없음/],
-    [broken((f) => { f.steps[0].on = ["ghost"]; }), /steps의 'ask' on/],
-    [broken((f) => { f.steps[0].sheet = [{ name: "규칙" }]; }), /steps의 'ask' 판/],
+    [broken((f) => Object.assign(f, { v: 3 })), /v가 1이나 2가 아님/],
+    [broken((f) => f.sections[0].flow.push(["ghost"])), /flow의 단계 'ghost'가 steps에 없음/],
+    [broken((f) => { f.sections[0].back!.to = "ghost"; }), /back의 단계 'ghost'가 steps에 없음/],
+    [broken((f) => { delete f.sections[0].paths!["see,do"]; }), /paths에 'see,do'가 없음/],
+    [broken((f) => { f.sections[0].steps[0].on = ["ghost"]; }), /steps의 'ask' on/],
+    [broken((f) => { f.sections[0].steps[0].sheet = [{ name: "규칙" }]; }), /steps의 'ask' 판/],
+    [broken((f) => { f.feed = { from: "make", to: "ghost" }; }), /feed의 단계 'ghost'가 steps에 없음/],
+    [broken((f) => { delete f.sections[0].pick; }), /pick과 paths/],
   ] as [string, RegExp][]) assert.throws(() => parseFigure(text), (e) => e instanceof FigureFormatError && why.test(e.message), String(why));
 
-  const read = { figure: sample(), error: null }, failed = { figure: null, error: "GitHub 오류 500" };
-  assert.deepEqual(keepFigure(read, failed), { figure: read.figure, error: "GitHub 오류 500" });
-  assert.deepEqual(keepFigure(failed, read), read);
+  const ok = { figure: sample(), error: null }, failed = { figure: null, error: "GitHub 오류 500" };
+  assert.deepEqual(keepFigure(ok, failed), { figure: ok.figure, error: "GitHub 오류 500" });
+  assert.deepEqual(keepFigure(failed, ok), ok);
 });

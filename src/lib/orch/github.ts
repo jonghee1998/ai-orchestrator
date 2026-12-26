@@ -1,7 +1,7 @@
 // GitHub REST I/O for the orchestrator dashboard. Server-only.
 //   reads : 카드(열린 Issue와 최근에 끝난 orch:done)와 그 상태 댓글, repository variables (ORCH_*),
 //           recent '[idea]' Issues + their idea-review comments,
-//           docs/roadmap.json · docs/patchnotes.json · docs/architecture.json, the hub's engine/figure.json on engine-live (contents API) and first-parent commits since tag prod-deployed (compare API; Contents: Read)
+//           docs/roadmap.json · docs/patchnotes.json · docs/architecture.json · docs/figure.json, the hub's engine/figure.json on engine-live (contents API) and first-parent commits since tag prod-deployed (compare API; Contents: Read)
 //   writes: one repository variable per switch change, then wakes the engine (orch.yml dispatch);
 //           'orch:go' label on card approval; one '[idea]' Issue per idea
 // Token: ORCH_GITHUB_TOKEN (fine-grained: Issues read and write, Variables read/write, Actions read/write).
@@ -155,20 +155,27 @@ export async function readArchitecture(repo: string, env: Env, f: Fetch = fetch)
   return arch;
 }
 
-/**
- * 구조 탭 그림의 자료: 허브의 engine-live 갈래(지금 도는 엔진)에 있는 engine/figure.json. 자료로만 읽고 실행하지 않는다.
- * 파일이 없거나(404) 너무 크거나 모양이 틀리면 FigureFormatError, 그 밖의 실패는 GitHubError.
- */
-export async function readFigure(env: Env, f: Fetch = fetch): Promise<Figure> {
+/** 구조 탭 그림의 자료 하나. 자료로만 읽고 실행하지 않는다. 파일이 없으면(404) null, 너무 크거나 모양이 틀리면 FigureFormatError, 그 밖의 실패는 GitHubError. */
+async function figureAt(path: string, env: Env, f: Fetch): Promise<Figure | null> {
   let j: ContentFile;
   try {
-    j = (await call(f, readToken(env), "GET", `/repos/${SELF_REPO}/contents/engine/figure.json?ref=engine-live`)) as ContentFile;
+    j = (await call(f, readToken(env), "GET", path)) as ContentFile;
   } catch (e) {
-    if (e instanceof GitHubError && e.status === 404) throw new FigureFormatError("자료 파일 없음 (engine/figure.json)");
+    if (e instanceof GitHubError && e.status === 404) return null;
     throw e;
   }
   return parseFigure(contentText(j, "figure.json", FigureFormatError));
 }
+
+/** 엔진의 그림: 허브의 engine-live 갈래(지금 도는 엔진)에 있는 engine/figure.json. 없으면 FigureFormatError. */
+export async function readFigure(env: Env, f: Fetch = fetch): Promise<Figure> {
+  const figure = await figureAt(`/repos/${SELF_REPO}/contents/engine/figure.json?ref=engine-live`, env, f);
+  if (!figure) throw new FigureFormatError("자료 파일 없음 (engine/figure.json)");
+  return figure;
+}
+
+/** 프로젝트의 그림: 그 저장소 main의 docs/figure.json. 없으면 null. */
+export const readProjectFigure = (repo: string, env: Env, f: Fetch = fetch): Promise<Figure | null> => figureAt(`/repos/${repo}/contents/docs/figure.json`, env, f);
 
 type CompareCommit = { sha?: unknown; parents?: unknown } | null | undefined;
 
