@@ -153,12 +153,12 @@ test("호출 파일이 허브와 다르거나(옛 복사본 포함) 엔진 본�
   assert.match(r["E2 워크플로"].text, /다름 claude-work\.yml/, "허브 호출 파일 그대로(./ 경로)는 프로젝트에서 못 씀");
 });
 
-test("엔진 밖 AI 워크플로가 관문(gate.mjs) 없이 Claude를 부르면 E4 FAIL, 관문이 있으면 통과", () => {
+test("엔진 밖 AI 워크플로가 run: allow 없이 Claude를 부르면 E4 FAIL, 있으면 통과", () => {
   const d = makeProject();
   const wf = path.join(d, ".github/workflows/brief.yml");
   fs.writeFileSync(wf, "jobs:\n  w:\n    steps:\n      - uses: anthropics/claude-code-action@v1\n");
   assert.equal(byId(checkProject(PROJ, d, reg))["E4 스위치"].level, "FAIL");
-  fs.writeFileSync(wf, "jobs:\n  w:\n    steps:\n      - run: node \"$RUNNER_TEMP/orch/gate.mjs\" opus\n      - uses: anthropics/claude-code-action@v1\n");
+  fs.writeFileSync(wf, "jobs:\n  w:\n    steps:\n      - with: { run: allow, model: opus }\n      - uses: anthropics/claude-code-action@v1\n");
   assert.equal(byId(checkProject(PROJ, d, reg))["E4 스위치"].level, "OK");
 });
 

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { decide, latestReview, reviewComment, parseOpinion, parseClaude, ideaHash, ideaTitle, claudePrompt } from "./idea-review.mjs";
 
+const ON = { ALLOW_RUN: "true" };   // 엔진 run: allow의 답
 const BOT = { id: 41898282, type: "Bot", login: "github-actions[bot]" };
 const issue = (extra = {}) => ({ number: 3, title: "[idea] 상황판 채팅", body: "폰에서 바로 물어보고 싶음", state: "open", ...extra });
 const op = { value: "high", effort: "M", risk: "low", steps: 3, recommend: "now", reasons: "r" };
@@ -10,16 +11,17 @@ const posted = (hash, extra = {}) => ({ user: BOT, created_at: "2026-11-21T10:00
 
 test("decide: idea issues only, once per text; re-run when Codex was pending and is available now", () => {
   const h = ideaHash(issue().title, issue().body);
-  const d = decide({ issue: issue(), comments: [], env: {}, hasCodexKey: true });
+  const d = decide({ issue: issue(), comments: [], env: ON, hasCodexKey: true });
   assert.equal(d.skip, false); assert.equal(d.codex, true); assert.equal(d.title, "상황판 채팅"); assert.equal(d.hash, h);
-  assert.equal(decide({ issue: issue(), comments: [], env: { ORCH_CODEX: "off" }, hasCodexKey: true }).codex, false);
-  assert.match(decide({ issue: issue({ title: "버그" }), comments: [], env: {}, hasCodexKey: true }).reason, /아이디어 Issue 아님/);
-  assert.match(decide({ issue: issue({ state: "closed" }), comments: [], env: {}, hasCodexKey: true }).reason, /닫힌/);
-  assert.match(decide({ issue: issue(), comments: [posted(h)], env: { ORCH_CODEX: "off" }, hasCodexKey: true }).reason, /이미 의견/);
-  assert.equal(decide({ issue: issue(), comments: [posted(h)], env: {}, hasCodexKey: true }).skip, false, "codex now available → fill it in");
-  assert.equal(decide({ issue: issue(), comments: [posted(h, { codexPending: false, codex: op })], env: {}, hasCodexKey: true }).skip, true);
-  assert.equal(decide({ issue: issue({ body: "바뀜" }), comments: [posted(h)], env: { ORCH_CODEX: "off" }, hasCodexKey: true }).skip, false, "text changed");
-  assert.match(decide({ issue: issue(), comments: [], env: { ORCH_PAUSED: "on" }, hasCodexKey: true }).reason, /일시정지/);
+  assert.equal(decide({ issue: issue(), comments: [], env: { ...ON, ORCH_CODEX: "off" }, hasCodexKey: true }).codex, false);
+  assert.match(decide({ issue: issue({ title: "버그" }), comments: [], env: ON, hasCodexKey: true }).reason, /아이디어 Issue 아님/);
+  assert.match(decide({ issue: issue({ state: "closed" }), comments: [], env: ON, hasCodexKey: true }).reason, /닫힌/);
+  assert.match(decide({ issue: issue(), comments: [posted(h)], env: { ...ON, ORCH_CODEX: "off" }, hasCodexKey: true }).reason, /이미 의견/);
+  assert.equal(decide({ issue: issue(), comments: [posted(h)], env: ON, hasCodexKey: true }).skip, false, "codex now available → fill it in");
+  assert.equal(decide({ issue: issue(), comments: [posted(h, { codexPending: false, codex: op })], env: ON, hasCodexKey: true }).skip, true);
+  assert.equal(decide({ issue: issue({ body: "바뀜" }), comments: [posted(h)], env: { ...ON, ORCH_CODEX: "off" }, hasCodexKey: true }).skip, false, "text changed");
+  assert.equal(decide({ issue: issue(), comments: [], env: { ALLOW_RUN: "false", ALLOW_REASON: "전체 멈춤이 켜져 있어요" }, hasCodexKey: true }).reason, "전체 멈춤이 켜져 있어요");
+  assert.equal(decide({ issue: issue(), comments: [], env: {}, hasCodexKey: true }).skip, true, "못 물어봤으면 부르지 않음");
 });
 
 test("latestReview: only the Actions bot counts; marker survives newlines and '-->'", () => {

@@ -35,7 +35,7 @@ const sha = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest
  * 일부러 '파일에 이 글자가 있나'만 본다 — 통째로 빠뜨린 것을 알리는 용도다. 단계마다 있는지, 자리와 모양이 맞는지는 보지 않는다
  * (모양까지 보려던 첫 판은 YAML의 다른 적는 법마다 놓치거나 잘못 알려 검수에서 다섯 번 되돌아왔다. 모양은 그 저장소의 시험이 지킨다. 예: Quant tests/workflow-ai-cost.test.mjs).
  */
-export const AI_COST_NEEDS = ["CLAUDE_CODE_PROMPT_CACHE_TTL: 5m", "--tools ", "orch/tokens.mjs", "steps.tokens.outputs.artifact"];
+export const AI_COST_NEEDS = ["CLAUDE_CODE_PROMPT_CACHE_TTL: 5m", "--tools ", "run: spent"];
 export const aiCostMissing = (yml) => (/anthropics\/claude-code-action/.test(yml ?? "") ? AI_COST_NEEDS.filter((x) => !yml.includes(x)) : []);
 
 /** dir 아래 파일 목록(상대 경로, 정렬). */
@@ -222,7 +222,7 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
     add("E3 CI", miss.length ? "FAIL" : "OK", miss.length ? miss.join(", ") : `잡 ${jobs.join("·")} / 필수 ${(proj.requiredChecks ?? []).join("·")}`);
   }
 
-  // E4 스위치 준수: 엔진 밖 워크플로가 AI를 부르면 관문(orch/gate.mjs)을 거쳐야 함
+  // E4 스위치 준수: 엔진 밖 워크플로가 AI를 부르면 새 엔진의 run: allow를 거쳐야 함
   const engineSet = new Set([...eng.workflows, ...eng.hubOnlyWorkflows]);
   const unguarded = [], costly = [];
   for (const f of listFiles(wfDir).filter((f) => /\.ya?ml$/.test(f) && !engineSet.has(f) && !f.startsWith(ENGINE_BODY))) {
@@ -231,10 +231,10 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
     const lacks = aiCostMissing(y);
     if (lacks.length) costly.push(`${f}(${lacks.map((x) => x.trim()).join("·")})`);
     const ai = (y.match(new RegExp(AI_RE.source, "g")) ?? []).filter((m) => /claude-code-action|codex exec/.test(m)).length;
-    const gates = (y.match(/orch\/gate\.mjs/g) ?? []).length;
+    const gates = (y.match(/run: allow\b/g) ?? []).length;
     if (gates === 0 || gates < ai) unguarded.push(`${f}(AI 단계 ${ai}·관문 ${gates})`);
   }
-  add("E4 스위치", unguarded.length ? "FAIL" : "OK", unguarded.length ? `상황판 스위치를 안 따르는 AI 워크플로: ${unguarded.join(", ")}` : "엔진 밖 AI 워크플로 모두 관문(gate.mjs) 사용");
+  add("E4 스위치", unguarded.length ? "FAIL" : "OK", unguarded.length ? `상황판 스위치를 안 따르는 AI 워크플로: ${unguarded.join(", ")}` : "엔진 밖 AI 워크플로 모두 run: allow 사용");
   add("E5 AI 사용량", costly.length ? "FAIL" : "OK", costly.length ? `토큰 절약 설정·사용량 기록이 파일에 없음(NEW_PROJECT.md 1장): ${costly.join(", ")}` : "엔진 밖 Claude 액션 파일마다 토큰 절약 설정·사용량 기록 글자가 있음(자리·모양은 안 봄)");
 
   // D1 필수 문서

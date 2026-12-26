@@ -115,7 +115,7 @@ test("limitFromUsage: reset time only for windows at 100%", () => {
   assert.equal(limitFromUsage(null, "claude", now), null);
 });
 
-const ENV = { CODEX_AUTH_KEY: "x" };
+const ENV = { ALLOW_RUN: "true", CODEX_AUTH_KEY: "x" };
 const NOW = Date.parse("2026-12-05T16:05:00Z");
 const UNTIL = "2026-12-05T16:00:00.000Z";
 test("plan: first run does both; Claude limit → wait; Codex later → re-synthesize; finished → done", () => {
@@ -137,7 +137,7 @@ test("plan: first run does both; Claude limit → wait; Codex later → re-synth
   const notSynth = plan({ state: { claude: "done", codex: "done" }, env: ENV, usage: null, nowMs: NOW, weekUntil: UNTIL });
   assert.equal(notSynth.done, false);
   assert.equal(notSynth.claude && !notSynth.resynth && !notSynth.codex, true);
-  assert.equal(plan({ state: null, env: { ...ENV, ORCH_PAUSED: "on" }, usage: null, nowMs: NOW, weekUntil: UNTIL }).claude, false);
+  assert.equal(plan({ state: null, env: { ...ENV, ALLOW_RUN: "false" }, usage: null, nowMs: NOW, weekUntil: UNTIL }).claude, false);
 });
 
 test("parse results: at most Top 5, empty proposals allowed, bad roles dropped", () => {

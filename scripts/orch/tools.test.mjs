@@ -243,17 +243,11 @@ test("2.94.0 허용 명령인데 막힌 이유를 표시로 남긴다(파일로 
 });
 
 test("2.95.1 권한에 막힌 호출: 총수를 같이 적고 둘째 칸에 둬서, 9종 이상이거나 줄이 900자에서 잘려도 수가 빠지지 않는다", async () => {
-  const { deniedCount, DENIED_REST } = await import("../health.mjs");
   const denied = Array.from({ length: 12 }, (_, i) => (i < 2 ? `Bash(cmd${i})×3` : `Tool${i}`));   // 12종, 총 16번
   const long = Array.from({ length: 40 }, (_, i) => `very-long-skill-name-${i}`);   // 뒤 칸이 길어 900자에서 잘림
   const line = formatTools({ counts: { Bash: 20, Read: 5 }, skills: long, agents: [], verify: [], denied });
   assert.ok(line.length <= 900);
   assert.match(line, /^🧰 도구: [^|]+ \| 권한에 막힌 호출 16번: /, "막힌 호출은 둘째 칸");
   assert.match(line, / 외 4종 \| 스킬:/);
-  const c = deniedCount([line]);
-  assert.equal(c.total, 16, "줄에 적힌 총수를 다 센다");
-  assert.deepEqual(c.top.find(([k]) => k === DENIED_REST), [DENIED_REST, 4]);
-  // 옛 줄(총수 없음)도 그대로 읽는다
-  assert.equal(deniedCount(["권한에 막힌 호출: `Monitor`×2, `Bash(sed)`".replace("`×2", "×2`")]).total, 3);
   assert.doesNotMatch(formatTools({ counts: { Read: 1 }, skills: [], agents: [], verify: [] }), /막힌/);
 });

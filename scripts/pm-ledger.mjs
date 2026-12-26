@@ -8,11 +8,11 @@
 //      플러그인 설정·설치가 없는지 + 그 주 스텝 PR의 '화면 확인 경고' 수). 보고가 없던 주는 '해당 없음', 수동 지침은 '수동 확인'으로 보고서에 적는다.
 // 값·비밀은 읽지도 쓰지도 않는다(파일 이름·라벨·PR 본문의 '재발 방지' 글자, 설정의 플러그인 이름만 본다).
 import fs from "node:fs";
-import { DRIFT_MARK, STEP_PR_RE } from "./health.mjs";
+import { STEP_PR_RE } from "./orch/tool-usage.mjs";
+import { usesNext } from "./engine-callers.mjs";
 import { SCREEN_HEADING } from "./orch/tool-rules.mjs";
 import { kstDate, DAY_RE } from "./orch/iso-time.mjs";   // 2.159.0 한국 날짜 한 곳
 import { escRe } from "./orch/data-files.mjs";
-import { SETUP_LABEL } from "./orch/setup-check.mjs";
 import { PM_LABEL } from "./orch/outside-work.mjs";
 import { SPEED_MARK } from "./speed.mjs";
 
@@ -139,7 +139,7 @@ export function pluginInstalls(workflowText) {
 
 /**
  * 지침 어김 판정. facts = { pmPrs:[{number, body}] 기간 안 반영된 orch:pm PR, plugins:[{repo, name}] 프로젝트에 켜진 플러그인,
- *   drift:[number] 열린 호출 파일 차이 Issue, checkProjects: 점검 경고 줄(문자열),
+ *   drift:[저장소] 공통 엔진을 안 쓰는 등록 저장소, checkProjects: 점검 경고 줄(문자열),
  *   pluginSetup:[{repo, file, what}] 허브·프로젝트의 플러그인 설정·설치(R17), screen:{count, prs:[string]} 기간 안 '화면 확인 경고' 스텝 PR(R17) }.
  *   못 읽은 사실은 undefined → 그 지침은 '확인 못 함'.
  * @returns {{violations:{id, why}[], unchecked:string[], counted:number, manual:string[], na:{id, why}[], info:{id, text}[]}}
@@ -187,7 +187,7 @@ export function ruleChecks({ rules, sections, sinceMs, untilMs, facts = {} }) {
       if (miss.length) bad(`허락 기록 없이 켜진 플러그인: ${miss.map((p) => `${p.repo} ${p.name}`).join(", ")}`);
     } else if (kind === "일괄-적용") {
       if (!facts.drift) { unchecked.push(r.id); continue; }
-      if (facts.drift.length) bad(`프로젝트 호출 파일이 엔진과 다름(열린 [설정] Issue ${facts.drift.map((n) => `#${n}`).join(", ")})`);
+      if (facts.drift.length) bad(`공통 엔진을 안 쓰는 프로젝트: ${facts.drift.join(", ")}`);
     } else if (kind === "구조-반영") {
       if (facts.checkProjects == null) { unchecked.push(r.id); continue; }
       const hits = String(facts.checkProjects).split(" / ").filter((l) => /D4 구조 지도|U3/.test(l));
@@ -243,8 +243,6 @@ export function enabledPlugins(settingsText) {
   return [];
 }
 
-export { DRIFT_MARK };   // 2.88.0: health.mjs 한 곳에서 정의
-
 /** 보고서 한 단락. ledger = { rules, adoption, checks, error } */
 export function ledgerSection(l) {
   if (!l) return "";
@@ -292,10 +290,7 @@ export async function loadPmLedger({ gh, ghFor, registry, sinceMs, untilMs, chec
     }
     facts.plugins = plugins;
   } catch (e) { log(`[pm-ledger] plugins: ${e.status ?? e.message}`); }
-  try {
-    const open = await gh.all(`/issues?labels=${encodeURIComponent(SETUP_LABEL)}&state=open&per_page=50`);
-    facts.drift = open.filter((i) => !i.pull_request && String(i.body ?? "").includes(DRIFT_MARK)).map((i) => i.number);
-  } catch (e) { log(`[pm-ledger] drift: ${e.status ?? e.message}`); }
+  facts.drift = (registry?.projects ?? []).map((p) => p.repo).filter((r) => r && !usesNext(registry, r));
   try {
     const issue = (await gh.all(`/issues?labels=${encodeURIComponent("orch:speed")}&state=open`)).find((i) => !i.pull_request);
     const cs = issue ? await gh.all(`/issues/${issue.number}/comments?since=${encodeURIComponent(new Date(sinceMs).toISOString())}`) : [];

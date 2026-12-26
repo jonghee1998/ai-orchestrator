@@ -170,11 +170,10 @@ test("모델 정책 한 곳(2.19.0, 개선 6번): 워크플로는 모델 이름�
     // claude-code-action 단계의 claude_args 에는 정책(steps.model·gate·prep)에서 온 모델 조각이 있어야 함
     for (const blk of y.split(/\n      - /).filter((s) => s.includes("anthropics/claude-code-action"))) {
       // 2.182.0: 미리 검수는 정책 역할(step-review)을 고르는 prereview_model 단계 — 못 고르면 prep(구현 모델)로
-      assert.match(blk, /claude_args:[\s\S]*\$\{\{ (?:steps\.(?:model|gate|og|prep|prereview_model)\.outputs\.(?:args|model_args)(?: \|\| steps\.prep\.outputs\.model_args)?|needs\.\w+\.outputs\.claude_args) \}\}/, `${f}: Claude 단계 모델이 정책에서 오지 않음`);
+      assert.match(blk, /claude_args:[\s\S]*\$\{\{ (?:steps\.(?:allow|model|gate|og|prep|prereview_model)\.outputs\.(?:args|model_args)(?: \|\| steps\.prep\.outputs\.model_args)?|needs\.\w+\.outputs\.claude_args) \}\}/, `${f}: Claude 단계 모델이 정책에서 오지 않음`);
     }
   }
-  for (const r of Object.keys(POLICY).filter((r) => r !== "retro")) assert.ok(used.has(r), `정책 역할 ${r}을 쓰는 워크플로가 없음(죽은 항목)`);
-  assert.match(fs.readFileSync(path.join(HUB, "scripts/retro.mjs"), "utf8"), /decideGate\("retro"/);
+  for (const r of Object.keys(POLICY).filter((r) => !["retro", "idea-review"].includes(r))) assert.ok(used.has(r), `정책 역할 ${r}을 쓰는 워크플로가 없음(죽은 항목)`);
 });
 
 test("토큰 기록(2.19.0, 개선 6번): Claude 실행 단계마다 바로 다음에 tokens.mjs가 같은 조건으로 붙음", async () => {
@@ -188,9 +187,9 @@ test("토큰 기록(2.19.0, 개선 6번): Claude 실행 단계마다 바로 다�
       n++;
       const cond = /\n        if: (.*)/.exec(blk)?.[1];
       const next = steps[i + 1] ?? "";
-      const m = /tokens\.mjs"? ([a-z-]+) "\$RUNNER_TEMP\/claude-execution-output\.json"/.exec(next);
+      const m = /tokens\.mjs"? ([a-z-]+) "\$RUNNER_TEMP\/claude-execution-output\.json"|run: spent, role: ([a-z-]+)/.exec(next);   // 허브 것은 새 엔진의 run: spent
       assert.ok(m, `${f}: Claude 단계 바로 다음에 토큰 기록 단계가 없음`);
-      assert.ok(roles.has(m[1]), `${f}: 토큰 기록 역할 ${m[1]}이 정책에 없음`);
+      assert.ok(roles.has(m[1] ?? m[2]), `${f}: 토큰 기록 역할 ${m[1] ?? m[2]}이 정책에 없음`);
       assert.match(next, /continue-on-error: true/, `${f}: 토큰 기록 실패가 실행을 멈출 수 있음`);
       assert.equal(/\n        if: (.*)/.exec(next)?.[1], cond ? `always() && ${cond}` : "always()", `${f}: 토큰 기록 조건이 Claude 단계와 다름`);
     });

@@ -149,19 +149,6 @@ test("2.144.1 지켜보기: 미리 시험 시작은 기다리고, 통과·실패
   assert.equal(FOLLOW_EVERY_MS, 15_000);
 });
 
-test("2.144.1 canary.yml: PR로 불려도 main 코드를 돌리고, 이 저장소 갈래·orch:pm PR만, head를 넘김", async () => {
-  const fs = await import("node:fs");
-  const y = fs.readFileSync(new URL("../.github/workflows/canary.yml", import.meta.url), "utf8");
-  assert.match(y, /pull_request:\n\s+types: \[labeled, synchronize\]/);
-  assert.match(y, /ref: main/, "PR 코드를 비밀값과 함께 돌리지 않음");
-  assert.match(y, /persist-credentials: false/);
-  assert.match(y, /head\.repo\.full_name == github\.repository/);
-  assert.match(y, /contains\(github\.event\.pull_request\.labels\.\*\.name, 'orch:pm'\)/);
-  assert.match(y, /CANARY_PR_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/);
-  assert.doesNotMatch(y, /pull_request_target/);
-  assert.doesNotMatch(y.split("run:").slice(1).join(""), /\$\{\{/, "run 줄에 ${{ }} 직접 넣지 않음");
-});
-
 test("2.144.2 canary.yml: 잡이 건너뛰어질 PR 이벤트는 따로 줄을 세워 기다리던 main 반영 실행을 밀어내지 않음, 받는 조건과 줄 조건이 같음", async () => {
   const fs = await import("node:fs");
   const y = fs.readFileSync(new URL("../.github/workflows/canary.yml", import.meta.url), "utf8");

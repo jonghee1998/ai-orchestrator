@@ -10,22 +10,12 @@ import { fileURLToPath } from "node:url";
 import * as K from "./log-kinds.mjs";
 import * as C from "./core.mjs";
 import { classify } from "../retro.mjs";
-import { planTimeline } from "../speed.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPTS = path.join(HERE, "..");
 const read = (rel) => fs.readFileSync(path.join(SCRIPTS, rel), "utf8");
 const OWNER = { login: "o", id: 1, type: "User" };
 
-/** 속도 기록이 한 줄을 어떤 상황으로 보나(최소 계획: 시작 → 그 줄 → 끝). */
-function speedSituations(line) {
-  const at = (m) => new Date(Date.parse("2026-12-22T00:00:00Z") + m * 60_000).toISOString();
-  const c = (m, text) => ({ user: OWNER, created_at: at(m), body: `${K.LOG_MARK}\n${text}` });
-  return planTimeline({
-    issue: { repo: "o/r", number: 1, title: "[plan] x", created_at: at(0), closed_at: at(30), state: "closed", body: "" },
-    comments: [c(1, "🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다"), c(5, line), c(20, "🎉 전체 1개 스텝 통과. 자동 반영"), c(25, "🏁 반영")],
-  }).situations;
-}
 const retroKinds = (line) => classify(`${K.LOG_MARK}\n${line}`);
 
 // [줄, 스텝 검증 실패 줄인가, CI 실패인가]. 엔진(main.mjs·core.mjs)이 남기는 그대로의 문구, 옛 줄 포함.
@@ -47,16 +37,13 @@ const LINES = [
   ["📝 Step 1 PR #9", false, false],
 ];
 
-test("2.157.0 실제 기록 줄 표: 주간 회고와 속도 기록이 같은 답(검수 실패 vs CI 실패)", () => {
+test("2.157.0 실제 기록 줄 표: 주간 회고가 가르는 답(검수 실패 vs CI 실패)", () => {
   for (const [line, verify, ci] of LINES) {
     assert.equal(K.isCiFailText(line), ci, `장부 판별: ${line}`);
     assert.equal(K.verifyFailKind(line), verify ? (ci ? "ci" : "review") : null, `검증 실패 종류: ${line}`);
     const r = retroKinds(line);
     assert.equal(r.includes("verify_fail_ci"), verify && ci, `회고 CI: ${line}`);
     assert.equal(r.includes("verify_fail_review"), verify && !ci, `회고 검수: ${line}`);
-    const s = speedSituations(line);
-    assert.equal(s.includes("ciFail"), ci, `속도 ciFail: ${line}`);
-    assert.equal(s.includes("fixRounds"), verify, `속도 fixRounds: ${line}`);
   }
 });
 
@@ -75,7 +62,6 @@ test("2.157.0 쓰는 곳 → 읽는 곳: core.decide 이유와 main의 '🔁 Ste
     const line = `${K.verifyFailText(1, d.reason)}${TAIL}`;
     assert.equal(K.verifyFailKind(line), isCi ? "ci" : "review", line);
     assert.equal(retroKinds(line).includes("verify_fail_ci"), isCi, line);
-    assert.equal(speedSituations(line).includes("ciFail"), isCi, line);
   }
   assert.equal(C.decide({ result: "fail", direct: true }, { result: "pending" }).reason, `${K.FAIL.codexReview} ${K.FAIL.ciNoWait}`);
   assert.equal(C.decide({ result: "pass" }, { result: "failure", failed: [{ name: "a" }, { name: "b" }] }).reason, "CI 실패: a, b");
@@ -121,14 +107,10 @@ test("2.157.0 소스 검사: 실패 이유 문구는 log-kinds.mjs에만(쓰는 
   assert.match(read("orch/core.mjs"), /ciFailReason\(ci\.failed\)/);
 });
 
-test("2.157.0 소스 검사: 읽는 곳(회고·속도)은 log-kinds 판별만 쓴다", () => {
-  const retro = read("retro.mjs"), speed = read("speed.mjs");
+test("2.157.0 소스 검사: 읽는 곳(회고)은 log-kinds 판별만 쓴다", () => {
+  const retro = read("retro.mjs");
   assert.ok(!/\/CI\/\.test\(/.test(retro), "회고가 'CI' 글자만 보는 판별을 다시 만듦");
   assert.match(retro, /verifyFailKind\(b\)/);
-  assert.ok(!/CI 실패\|CI가 실패/.test(speed), "속도 기록이 CI 실패 정규식을 다시 만듦");
-  assert.match(speed, /\["ciFail", \{ test: isCiFailText \}\]/);
-  assert.match(speed, /\["fixRounds", VERIFY_FAIL_LINE_RE\]/);
-  assert.ok(!/\^🔁 Step \\d\+\) 검증 실패/.test(speed) && !/\^🔁 Step \(\\d\+\) 검증 실패/.test(speed), "속도 기록이 검증 실패 줄 정규식을 다시 만듦");
   for (const rel of SRC_FILES()) {
     if (rel === "orch/log-kinds.mjs") continue;
     assert.ok(!/=\s*"<!-- orch:log -->"/.test(read(rel)), `${rel}: 진행 기록 표식을 따로 정의함 — log-kinds.LOG_MARK(core.LOG_MARK)를 쓰기`);

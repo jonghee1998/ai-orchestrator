@@ -5,16 +5,21 @@ import test from "node:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isoTime, deniedTexts, judgeRepo, overall, countRuns, failGroups, fixedFailIds, endedFailIds, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, nextState, redKeys, newKeys, unknownRepos, isQuiet, kstDay, callerDrift, unusedEnvAt, parseClones, HEALTH_LABEL, HUMAN_KIND_WHY , isPatrol } from "./health.mjs";
-import { HUMAN_BLOCK_KINDS } from "./orch/core.mjs";
+import { isoTime, judgeRepo, overall, countRuns, failGroups, fixedFailIds, endedFailIds, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, nextState, redKeys, newKeys, unknownRepos, isQuiet, kstDay, unusedEnvAt, parseClones, HEALTH_LABEL, isPatrol } from "./health.mjs";
 
 const NOW = Date.parse("2026-12-12T00:30:00Z");   // 09:30 KST
+// 엔진 state.mjs의 { LABEL, readState } 대역. 진짜와 같은 모양인지는 scripts/card-samples.mjs --check가 엔진을 내보내기 전에 본다.
+const E = {
+  LABEL: { go: "orch:go", done: "orch:done", human: "orch:human", photo: "orch:screen-review", photoOk: "orch:screen-ok" },
+  readState: (cs) => { const b = cs.findLast((c) => c.body.startsWith("<!-- orch-card "))?.body; return b ? JSON.parse(/<!-- orch-card (\{.*\}) -->/.exec(b)[1]) : null; },
+};
+const card = (state) => [{ user: { login: "o" }, body: `<!-- orch-card ${JSON.stringify(state)} -->` }];
 
 test("judgeRepo: open alerts, low patrol (not paused, not recovering), keeper off and plans waiting on a person are red; 3+ failures are yellow; quiet repo is green", () => {
-  assert.equal(judgeRepo({ repo: "o/a", alerts: [], patrol: 70, blocked: [], fails: [] }).level, "green");
-  const q = judgeRepo({ repo: "o/q", alerts: [{ title: "[알림] 같은 이유로 또 멈춤", url: "u" }], patrol: 2, blocked: [{ number: 361, url: "b", title: "t" }], fails: [{ name: "claude-review", count: 4 }] });
+  assert.equal(judgeRepo({ repo: "o/a", alerts: [], patrol: 70, asking: [], fails: [] }).level, "green");
+  const q = judgeRepo({ repo: "o/q", alerts: [{ title: "[알림] 같은 이유로 또 멈춤", url: "u" }], patrol: 2, asking: [{ number: 361, url: "b", title: "t" }], fails: [{ name: "claude-review", count: 4 }] });
   assert.equal(q.level, "red");
-  assert.deepEqual(q.items.map((i) => i.level), ["red", "red", "red", "yellow"], "2.96.0: 사람 판단 대기 계획은 🔴");
+  assert.deepEqual(q.items.map((i) => i.level), ["red", "red", "red", "yellow"], "답을 기다리는 카드는 🔴");
   assert.match(q.items[1].text, /순찰 2\/72회/);
   assert.equal(judgeRepo({ repo: "o/a", patrol: 36 }).level, "green", "half is enough");
   assert.equal(judgeRepo({ repo: "o/a", patrol: 35 }).level, "red");
@@ -62,7 +67,7 @@ test("decideNotify: new red → tell; still red → once per KST day after 08:00
 });
 
 test("report and notice: per-project rows, owner mention lists only red items, state round-trips", () => {
-  const res = [judgeRepo({ repo: "o/quant", alerts: [{ title: "a|b", url: "u" }], patrol: 2, blocked: [{ number: 1, url: "b", title: "t" }] }), judgeRepo({ repo: "o/pd", patrol: 72 })];
+  const res = [judgeRepo({ repo: "o/quant", alerts: [{ title: "a|b", url: "u" }], patrol: 2, asking: [{ number: 1, url: "b", title: "t" }] }), judgeRepo({ repo: "o/pd", patrol: 72 })];
   const body = reportBody(res, NOW, { level: "red", notifiedDay: "2026-12-12" });
   assert.match(body, /\*\*전체: 🔴 고칠 것 있음\*\*/);
   assert.match(body, /\| quant \| 🔴 \| 🔴 열린 알림: \[a／b\]\(u\)<br>🔴 지난 24시간 순찰 2\/72회/);
@@ -70,7 +75,7 @@ test("report and notice: per-project rows, owner mention lists only red items, s
   assert.deepEqual(readState(body), { level: "red", notifiedDay: "2026-12-12" });
   const n = notifyBody("jh", "red", res);
   assert.match(n, /^@jh 건강검진에서 고칠 것이 3개/);
-  assert.match(n, /사람 판단을 기다리는 계획.*\[#1\]\(b\)/, "2.96.0: 사람 판단 대기 계획은 멘션에 들어감");
+  assert.match(n, /답을 기다리는 카드.*\[#1\]\(b\)/, "답을 기다리는 카드는 멘션에 들어감");
   const y = judgeRepo({ repo: "o/y", patrol: 72, fails: [{ name: "ci", count: 3 }] });
   assert.doesNotMatch(notifyBody("jh", "red", [...res, y]), /실행 실패/, "yellow items are not in the ping");
   assert.match(notifyBody("jh", "recovered", res), /^@jh .*🟢/);
@@ -88,22 +93,27 @@ function fakeGh(db) {
   return gh;
 }
 
-test("checkRepo reads alerts, old blocked plans, patrol and failures (24h), and the keeper only on the hub", async () => {
+test("checkRepo reads alerts, cards waiting for an answer, patrol and failures (24h), and the keeper only on the hub", async () => {
   const old = new Date(NOW - 2 * 86400_000).toISOString(), fresh = new Date(NOW - 3600_000).toISOString();
   const gh = fakeGh({
+    "/repos/o/q/issues/361/comments": card({ phase: "ask", ask: { kind: "stop", at: NOW - 2 * 3600_000 } }), "/repos/o/q/issues/362/comments": card({ phase: "make" }),
+    "/repos/o/q/issues/363/comments": card({ phase: "ask", ask: { kind: "stop", at: NOW } }), "/repos/o/q/issues/364/comments": card({ phase: "ask", ask: { kind: "final", at: NOW - 60_000 } }),
     "/repos/o/q/issues": [
       { number: 5, title: "[알림] x", html_url: "a", labels: [{ name: "orch:alert" }], updated_at: fresh },
-      { number: 361, title: "[plan] y", html_url: "p", labels: [{ name: "orch:blocked" }], updated_at: old },
-      { number: 362, title: "[plan] z", html_url: "p2", labels: [{ name: "orch:blocked" }], updated_at: fresh },
+      { number: 361, title: "[카드] 답 기다림", html_url: "p", labels: [{ name: "orch:human" }] },
+      { number: 362, title: "[카드] 사용자가 멈춤", html_url: "p2", labels: [{ name: "orch:human" }] },
+      { number: 363, title: "[카드] 답을 받음", html_url: "p3", labels: [{ name: "orch:human" }, { name: "orch:go" }] },
+      { number: 364, title: "[카드] 사진", html_url: "p4", labels: [{ name: "orch:screen-review" }] },
       { number: 9, pull_request: {}, labels: [{ name: "orch:alert" }] },
     ],
     "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": [{ id: 1, path: ".github/workflows/orchestrator.yml", event: "schedule", created_at: fresh }],
     "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=repository_dispatch": Object.assign(new Error("nf"), { status: 404 }),
   });
-  const r = await checkRepo(gh, "o/q", NOW);
+  const r = await checkRepo(gh, "o/q", NOW, { E });
   assert.equal(r.level, "red");
-  assert.deepEqual(r.items.map((i) => i.text.slice(0, 12)), ["열린 알림: [[알림]", "지난 24시간 순찰 1", "사람 판단을 기다리는 "]);
-  assert.match(r.items[2].text, /#361/); assert.doesNotMatch(r.items.map((i) => i.text).join(" "), /#362/, "1시간 전 멈춤은 아직 PM 몫");
+  assert.deepEqual(r.items.map((i) => i.text.slice(0, 12)), ["열린 알림: [[알림]", "지난 24시간 순찰 1", "답을 기다리는 카드(2", "답을 기다리는 카드(0"]);
+  assert.deepEqual(r.items.slice(2).map((i) => i.key), [`card:o/q#361@${NOW - 2 * 3600_000}`, `card:o/q#364@${NOW - 60_000}`], "엔진이 여쭌 것만, 이미 답한 것은 뺌");
+  assert.doesNotMatch(r.items[2].text, /orch:|라벨/);
   assert.ok(!gh.calls.some(([, p]) => p.includes("keeper.yml")), "projects don't check the keeper");
   assert.ok(gh.calls.filter(([, p]) => p.includes("/actions/runs?status=")).length === 3);
   assert.equal(r.items[1].level, "red", "1 patrol in 24h, 1 in 6h");
@@ -143,7 +153,7 @@ test("publish: opens one [health] issue when not green, comments to the owner on
   assert.equal((await publish(g3, "o/h", [judgeRepo({ repo: "o/q", patrol: 72 })], NOW, () => {})).kind, "recovered");
   assert.ok(g3.calls.some(([m, p, b]) => m === "PATCH" && p === "/repos/o/h/issues/77" && b.state === "closed"));
   // 🟡로 열렸던 Issue가 🟢: 알림 없이 닫음 (#510 검수)
-  const yBody = reportBody([judgeRepo({ repo: "o/q", patrol: 72, blocked: [{ number: 5, url: "u", title: "t" }] })], NOW, { level: "yellow", notifiedDay: null });
+  const yBody = reportBody([judgeRepo({ repo: "o/q", patrol: 72, asking: [{ number: 5, url: "u", title: "t" }] })], NOW, { level: "yellow", notifiedDay: null });
   assert.equal(readState(yBody).level, "yellow");
   const g5 = fakeGh({ "/repos/o/h/issues": [{ number: 78, state: "open", body: yBody }] });
   assert.equal((await publish(g5, "o/h", [judgeRepo({ repo: "o/q", patrol: 72 })], NOW, () => {})).kind, null);
@@ -177,43 +187,7 @@ test("workflow: hub-only, read-mostly permissions, daily morning cron backup, ru
   assert.ok(tickActions(RETRO_EVERY, []).some((a) => a.file === "health.yml"));
 });
 
-test("caller drift: a project whose engine caller differs from the hub's (or is missing) is yellow and named; the hub is not checked", async () => {
-  assert.deepEqual(callerDrift({ "a.yml": "x", "b.yml": "y", "c.yml": "z" }, { "a.yml": "x", "b.yml": "OLD" }), ["b.yml", "c.yml"]);
-  assert.equal(judgeRepo({ repo: "o/a", patrol: 72, drift: [] }).level, "green");
-  const d = judgeRepo({ repo: "o/a", patrol: 72, drift: ["orchestrator.yml"] });
-  assert.equal(d.level, "yellow");
-  assert.match(d.items[0].text, /호출 파일 1개.*orchestrator\.yml.*sync-engine/);
-  const b64 = (t) => ({ content: Buffer.from(t).toString("base64") });
-  const callers = { "orchestrator.yml": "on:\n  repository_dispatch:\n", "wait.yml": "w" };
-  const fresh = new Date(NOW - 600_000).toISOString();
-  const patrol = Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: fresh }));
-  const g = fakeGh({ "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": patrol, "/repos/o/q/contents/.github/workflows/orchestrator.yml": b64("on:\n  schedule:\n"), "/repos/o/q/contents/.github/workflows/wait.yml": b64("w") });
-  const r = await checkRepo(g, "o/q", NOW, { callers });
-  assert.equal(r.level, "yellow");
-  assert.match(r.items.map((i) => i.text).join(), /orchestrator\.yml/);
-  assert.doesNotMatch(r.items.map((i) => i.text).join(), /wait\.yml/);
-  const h = fakeGh({ "/repos/o/h/actions/workflows/orchestrator.yml/runs?event=schedule": patrol });
-  await checkRepo(h, "o/h", NOW, { hub: true, callers });
-  assert.ok(!h.calls.some(([, p]) => p.includes("/contents/")), "hub callers are the source, not checked");
-  const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
-  assert.match(src, /projectCaller\(fs\.readFileSync\(`\.github\/workflows\/\$\{f\}`[^)]*\), \{ hub: reg\.hub, ref: eng\.stableRef \}\)/, "main() builds the expected callers like sync-engine does");
-  assert.match(src, /checkRepo\(gh, r, now, \{[^}]*callers: ownDrift && !usesNext\(reg, r\) \? callers : null[,}]/, "main() passes the expected callers (지킴이 Issue가 없을 때만, 2.88.0)");
-  assert.match(src, /checkRepo\(gh, r, now, \{[^}]*envDir: clones\[r\]/, "main() passes the shallow clone");
-});
-
 // 2.88.0 사용자 결정 9: 지킴이 [설정] Issue(🔴 열린 알림)와 건강검진 🟡 줄이 같은 차이를 두 번 알렸다.
-test("caller drift is reported once: an open keeper drift issue on the hub turns off health's own per-project comparison", async () => {
-  const { keeperReportsDrift, DRIFT_MARK } = await import("./health.mjs");
-  const keeper = await import("./keeper.mjs");
-  assert.equal(keeper.DRIFT_MARK, DRIFT_MARK, "지킴이와 건강검진이 같은 표시를 씀");
-  const gh = (issues, fail = false) => ({ all: async (p) => { assert.match(p, /labels=orch%3Asetup&state=open/); if (fail) throw new Error("x"); return issues; } });
-  assert.equal(await keeperReportsDrift(gh([{ body: `${DRIFT_MARK}\n- o/a` }]), "o/hub"), true);
-  assert.equal(await keeperReportsDrift(gh([{ body: "빠진 설정" }, { pull_request: {}, body: DRIFT_MARK }]), "o/hub"), false, "다른 [설정] Issue·PR은 아님");
-  assert.equal(await keeperReportsDrift(gh([], true), "o/hub"), false, "못 읽으면 직접 비교해 빠뜨리지 않음");
-  const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
-  assert.match(src, /const ownDrift = !\(await keeperReportsDrift\(gh, hubRepo\)\)/);
-  assert.match(src, /callers: ownDrift && !usesNext\(reg, r\) \? callers : null/, "지킴이 Issue가 있으면 프로젝트별 비교를 넘기지 않음");
-});
 
 test("one rejected status filter keeps the other failure counts", async () => {
   const fresh = new Date(NOW - 600_000).toISOString();
@@ -244,24 +218,6 @@ test("partial status-filter failure (non-422) is a 🟡 read failure; all-ok is 
   const e502 = () => Object.assign(new Error("bad gateway"), { status: 502 });
   const r4 = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), "/repos/o/q/actions/runs?status=": e502() }), "o/q", NOW);
   assert.equal(texts(r4).filter((t) => /읽기 실패\(502\)/.test(t)).length, 1, JSON.stringify(r4.items));
-});
-
-test("reportBody 기준 줄: 막힌 호출 조회 1000건 한계 문장이 한 번, 막힌 호출 세기 문장 뒤·밤 문장 앞", () => {
-  const S = "막힌 호출 조회는 하루 안에 갱신된 PR·댓글을 각각 최대 1000건까지만 읽어서, 그보다 많으면 일부가 빠질 수 있어요.";
-  const PREV = "권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요).";
-  for (const res of [[], [judgeRepo({ repo: "o/a", patrol: 72 })]]) {
-    const b = reportBody(res, NOW, { level: "green", notifiedDay: null });
-    assert.equal(b, reportBody(res, NOW, { level: "green", notifiedDay: null }));
-    const bases = b.split("\n").filter((l) => l.startsWith("기준:"));
-    assert.equal(bases.length, 1);
-    const line = bases[0];
-    assert.equal(line.split(S).length - 1, 1, "기준 줄 안에 정확히 1번");
-    assert.equal(b.split(S).length - 1, 1, "보고서 전체에서도 1번");
-    assert.equal(line.split(PREV).length - 1, 1);
-    assert.ok(line.indexOf(PREV) + PREV.length <= line.indexOf(S));
-    assert.ok(line.indexOf(S) < line.indexOf("밤(23~08시 KST)"));
-    assert.ok(line.includes(PREV + " " + S + " 밤(23~08시 KST)"), "문장이 줄 안에서 바로 이어짐");
-  }
 });
 
 test("unused env (2.49.0): same rule as check-projects S2, from a shallow clone; 🟡 only, never a mention", async () => {
@@ -396,21 +352,6 @@ test("branch-less failure id duplicated later with a branch stays failed (2.94.4
   // startup_failure 첫 실행 뒤 같은 id 중복도 한 번만
   const st = [run(3, 12, null, "startup_failure", 4), run(3, 12, "pm/c", "failure", 4)];
   assert.deepEqual(failGroups(st, since).map((g) => [g.key, g.ids]), [["12@*", [3]]]);
-});
-
-test("reportBody 기준 줄: 회복 확인 40묶음 한계 문장이 한 번, 'ℹ️는 참고만.' 뒤·'권한에 막힌 호출 수는' 앞 (2.94.4)", () => {
-  const S = "실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 40묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요.";
-  for (const res of [[], [judgeRepo({ repo: "o/a", patrol: 72 })]]) {
-    const b = reportBody(res, NOW, { level: "green", notifiedDay: null });
-    assert.equal(b, reportBody(res, NOW, { level: "green", notifiedDay: null }));
-    const bases = b.split("\n").filter((l) => l.startsWith("기준:"));
-    assert.equal(bases.length, 1);
-    const line = bases[0];
-    assert.equal(b.split(S).length - 1, 1);
-    assert.ok(!S.includes("|"));
-    assert.ok(line.includes("ℹ️는 참고만. " + S + " 권한에 막힌 호출 수는"), "문장이 줄 안에서 바로 이어짐");
-    assert.ok(line.indexOf("ℹ️는 참고만.") + "ℹ️는 참고만.".length <= line.indexOf(S));
-  }
 });
 
 test("quiet hours (2.71.0): no mention 23:00–07:59 KST; a red held overnight is told at the first morning check; recovery is told only for a red that was told", async () => {
@@ -564,215 +505,6 @@ test("publish (2.89.1): comment failure keeps 'not told' state so the next check
   }
 });
 
-// 2.88.0: 막힌 호출 수를 매일 점검에서 센다. 2.94.0 사람 결정(12-12)으로 읽기·출력 명령 7개를 허용했고, 더 넓힐지는 사람이 정한다.
-test("denied calls: health counts 'permission-denied calls' from the last day's PR bodies and comments; info below the line, yellow at it", async () => {
-  const { deniedCount, DENIED_WARN } = await import("./health.mjs");
-  const { formatTools } = await import("./orch/tools.mjs");
-  const line = formatTools({ counts: { Bash: 9 }, skills: [], agents: [], verify: [], denied: ["Bash(cd&&node)×3", "Monitor"] });   // 스텝 PR에 실제로 적히는 줄
-  assert.match(line, /권한에 막힌 호출 4번: `Bash\(cd&&node\)×3`, `Monitor`/);
-  assert.deepEqual(deniedCount([line, "권한에 막힌 호출: `Bash(cd&&node)×2` | 끝", null, "다른 글"]), { total: 6, top: [["Bash(cd&&node)", 5], ["Monitor", 1]] });
-  assert.equal(deniedCount([]).total, 0);
-  // 2.88.0 Codex 리뷰: 파이프가 든 명령 이름(`Bash(node|tail)`)에서 세기가 끊기던 문제
-  const piped = formatTools({ counts: { Bash: 2 }, skills: [], agents: [], verify: [], denied: ["Bash(node|tail)", "Monitor"] });
-  assert.deepEqual(deniedCount([piped]), { total: 2, top: [["Bash(node|tail)", 1], ["Monitor", 1]] });
-  const few = judgeRepo({ repo: "o/a", patrol: 72, denied: { total: 3, top: [["Monitor", 3]] } });
-  assert.equal(few.level, "green", "참고 줄은 상태를 올리지 않음");
-  assert.equal(few.items[0].level, "info");
-  assert.match(few.items[0].text, /권한에 막힌 호출 3번 \(`Monitor` 3\).*허용 목록을 넓힐지는 사람이 정함/);
-  const many = judgeRepo({ repo: "o/a", patrol: 72, denied: { total: DENIED_WARN, top: [["Bash(cd&&node)", DENIED_WARN]] } });
-  assert.equal(many.level, "yellow");
-  assert.match(many.items[0].text, /PM이 넓힐지 제안/);
-  assert.match(many.items[0].text, /허용 목록을 넓힐지는 사람이 정함/);
-  for (const r of [few, many]) {
-    assert.doesNotMatch(r.items[0].text, /지켜보는 중/);
-    assert.doesNotMatch(r.items[0].text, /그대로 두고/);
-  }
-  assert.equal(judgeRepo({ repo: "o/a", patrol: 72, denied: { total: 0, top: [] } }).items.length, 0);
-  const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
-  assert.match(src, /issues\/comments\?since=/, "checkRepo가 지난 하루 댓글을 읽음");
-  assert.match(src, /out\.denied = deniedCount\(/);
-});
-
-test("denied calls: stale 'keep watching' decision is gone from health.mjs and the manual points at 2.94.0", () => {
-  const src = fs.readFileSync(new URL("./health.mjs", import.meta.url), "utf8");
-  assert.ok(!src.includes("그대로 두고 지켜보는 중"));
-  assert.ok(!src.includes('그대로 두고 며칠 지켜보기"):'));
-  const manual = fs.readFileSync(new URL("../docs/ORCH_MANUAL.md", import.meta.url), "utf8");
-  const lines = manual.split("\n").filter((l) => l.includes("**권한에 막힌 호출(엔진 2.88.0)**"));
-  assert.equal(lines.length, 1);
-  assert.ok(lines[0].includes("2.94.0"));
-  assert.ok(!lines[0].includes('며칠 지켜보기"의 확인 방법이에요'));
-});
-
-// 2.88.1: 막힌 호출은 엔진 스텝 PR(본문 <!-- orch-run:N:S -->)의 본문과 그 PR 댓글만 센다.
-test("deniedTexts (2.88.1): only step PR bodies (opened in the window) and comments on step PRs (posted in the window)", async () => {
-  const { deniedTexts, deniedCount, STEP_PR_RE } = await import("./health.mjs");
-  const since = NOW - 86400_000;
-  const fresh = new Date(NOW - 3600_000).toISOString(), old = new Date(NOW - 2 * 86400_000).toISOString();
-  const url = (n) => `https://api.example/repos/o/q/issues/${n}`;
-  assert.match("x <!-- orch-run:12:3 --> y", STEP_PR_RE);
-  assert.doesNotMatch("<!-- orch-run:x:3 -->", STEP_PR_RE);
-  const prs = [
-    { number: 5, created_at: fresh, body: "<!-- orch-run:1:1 -->\n권한에 막힌 호출: `Bash(cd&&node)×3`" },
-    { number: 6, created_at: fresh, body: "일반 PR\n권한에 막힌 호출: `X×7`" },
-    { number: 3, created_at: old, body: "<!-- orch-run:1:2 -->\n권한에 막힌 호출: `Old×40`" },
-  ];
-  const comments = [
-    { issue_url: url(5), created_at: fresh, body: "권한에 막힌 호출: `Monitor`" },
-    { issue_url: url(5), created_at: fresh, body: "권한에 막힌 호출: `Bash(node|tail)`" },
-    { issue_url: url(9), created_at: fresh, body: "권한에 막힌 호출: `Issue×4`" },
-    { issue_url: url(6), created_at: fresh, body: "권한에 막힌 호출: `Plain×5`" },
-    { issue_url: url(3), created_at: fresh, body: "권한에 막힌 호출: `Late×2`" },
-    { issue_url: url(3), created_at: old, body: "권한에 막힌 호출: `Stale×6`" },
-  ];
-  // 최근 스텝 PR #5: 본문 3 + 댓글 2 = 5
-  assert.equal(deniedCount(deniedTexts(prs.slice(0, 2), comments.slice(0, 4), since)).total, 5);
-  // 일반 Issue #9 댓글, 표시 없는 PR #6 본문·댓글 → 0
-  assert.equal(deniedCount(deniedTexts([prs[1]], [comments[2], comments[3]], since)).total, 0);
-  // 오래된 스텝 PR #3: 본문 빠짐, 하루 안 댓글(2)만 들어감, 하루 밖 댓글 빠짐
-  const all = deniedCount(deniedTexts(prs, comments, since));
-  assert.equal(all.total, 7);
-  assert.deepEqual(all.top.map(([k]) => k).sort(), ["Bash(cd&&node)", "Bash(node|tail)", "Late", "Monitor"]);
-  // 입력 독립 처리
-  assert.equal(deniedCount(deniedTexts([prs[0]], [], since)).total, 3);
-  assert.equal(deniedCount(deniedTexts([prs[0]], null, since)).total, 3);
-  assert.deepEqual(deniedTexts(null, comments, since), [], "스텝 PR 번호 집합이 비면 댓글도 안 셈");
-  assert.deepEqual(deniedTexts(null, null, since), []);
-  assert.deepEqual(deniedTexts([], [], since), []);
-  assert.deepEqual(deniedTexts(undefined, undefined, since), []);
-});
-
-test("checkRepo denied (2.88.1): step PR bodies + their comments only; PRs by updated; read failure shows no denied line", async () => {
-  const fresh = new Date(NOW - 3600_000).toISOString(), old = new Date(NOW - 2 * 86400_000).toISOString();
-  const url = (n) => `https://api.example/repos/o/q/issues/${n}`;
-  const db = {
-    "/repos/o/q/issues/comments": [
-      { issue_url: url(1), created_at: fresh, body: "권한에 막힌 호출: `Monitor`" },
-      { issue_url: url(3), created_at: fresh, body: "권한에 막힌 호출: `Late`" },
-      { issue_url: url(9), created_at: fresh, body: "권한에 막힌 호출: `Issue×5`" },
-    ],
-    "/repos/o/q/issues": [],
-    "/repos/o/q/pulls": [
-      { number: 1, created_at: fresh, updated_at: fresh, body: "<!-- orch-run:1:1 -->\n권한에 막힌 호출: `Bash(cd&&node)×3`" },
-      { number: 3, created_at: old, updated_at: fresh, body: "<!-- orch-run:1:2 -->\n권한에 막힌 호출: `Old×40`" },
-      { number: 6, created_at: fresh, updated_at: fresh, body: "일반 PR\n권한에 막힌 호출: `Plain×7`" },
-    ],
-  };
-  const gh = fakeGh(db);
-  const r = await checkRepo(gh, "o/q", NOW);
-  const line = r.items.find((i) => /권한에 막힌 호출/.test(i.text));
-  assert.ok(line, JSON.stringify(r.items));
-  assert.match(line.text, /권한에 막힌 호출 5번 /, "본문 3 + #1 댓글 1 + #3 댓글 1");
-  assert.doesNotMatch(line.text, /Old|Plain|Issue/);
-  const pullsCall = gh.calls.find(([, p]) => p.startsWith("/repos/o/q/pulls"));
-  assert.ok(pullsCall);
-  assert.match(pullsCall[1], /sort=updated/);
-  assert.doesNotMatch(pullsCall[1], /per_page/);
-  const commentsCall = gh.calls.find(([, p]) => p.startsWith("/repos/o/q/issues/comments"));
-  assert.doesNotMatch(commentsCall[1], /per_page/);
-  // updated_at이 하루 밖인 스텝 PR은 들어오지 않음
-  const stale = fakeGh({ ...db, "/repos/o/q/pulls": [{ number: 1, created_at: old, updated_at: old, body: "<!-- orch-run:1:1 -->" }] });
-  const rs = await checkRepo(stale, "o/q", NOW);
-  assert.ok(!rs.items.some((i) => /권한에 막힌 호출/.test(i.text)), JSON.stringify(rs.items));
-  // PR 조회 실패: 읽기 실패 줄, 막힌 호출 줄 없음(0번으로 보이지 않음)
-  const fail = await checkRepo(fakeGh({ ...db, "/repos/o/q/pulls": Object.assign(new Error("boom"), { status: 502 }) }), "o/q", NOW);
-  assert.ok(fail.items.some((i) => /읽기 실패/.test(i.text)), JSON.stringify(fail.items));
-  assert.ok(!fail.items.some((i) => /권한에 막힌 호출/.test(i.text)));
-});
-
-test("denied boundary (2.88.1): 9 → info/green, 10 and 11 → yellow '하루 10번 이상'; never '번 넘음'", async () => {
-  const { DENIED_WARN } = await import("./health.mjs");
-  assert.equal(DENIED_WARN, 10);
-  const j = (total) => judgeRepo({ repo: "o/a", patrol: 72, denied: { total, top: [["Monitor", total]] } });
-  const r9 = j(9), r10 = j(10), r11 = j(11);
-  assert.equal(r9.items[0].level, "info"); assert.equal(r9.level, "green");
-  assert.equal(r10.items[0].level, "yellow"); assert.equal(r10.level, "yellow");
-  assert.match(r10.items[0].text, /하루 10번 이상/);
-  assert.equal(r11.items[0].level, "yellow"); assert.equal(r11.level, "yellow");
-  for (const r of [r9, r10, r11]) assert.doesNotMatch(r.items[0].text, /번 넘음/);
-});
-
-test("denied limit (2.95.1): step PR line carries the total, so deniedCount no longer undercounts past 8 kinds or a 900-char cut; composite Bash label counts as one kind", async () => {
-  const { deniedCount, DENIED_REST } = await import("./health.mjs");
-  const { deniedCalls, formatTools } = await import("./orch/tools.mjs");
-  const make = (denied, skills = []) => formatTools({ counts: { Bash: 1 }, skills, agents: [], verify: [], denied });
-  // A: 서로 다른 10종 → 줄에는 이름 8종 + '외 2종', 총수 10은 그대로
-  const tenKinds = deniedCalls(Array.from({ length: 10 }, (_, i) => ({ tool_name: `Tool${i}` })));
-  assert.equal(tenKinds.length, 10);
-  const a = deniedCount([make(tenKinds)]);
-  assert.equal(a.total, 10, "실제 10 → 기록 10 (2.94.x까지는 8)");
-  assert.equal(a.top.length, 9);
-  assert.deepEqual(a.top.find(([k]) => k === DENIED_REST), [DENIED_REST, 2]);
-  // B: 같은 종류 반복은 빠지지 않음
-  const mon = deniedCalls(Array.from({ length: 10 }, () => ({ tool_name: "Monitor" })));
-  assert.deepEqual(mon, ["Monitor×10"]);
-  assert.deepEqual(deniedCount([make(mon)]), { total: 10, top: [["Monitor", 10]] });
-  // C: 엔진 2.94.0 복합 표시는 한 종류
-  assert.deepEqual(deniedCount([make(["Bash(mkdir&&cat[>파일,밖 경로])×3"])]), { total: 3, top: [["Bash(mkdir&&cat[>파일,밖 경로])", 3]] });
-  // D: 빈 입력
-  assert.deepEqual(deniedCalls([]), []);
-  const d = make([]);
-  assert.ok(!d.includes("권한에 막힌 호출"));
-  assert.equal(deniedCount([d]).total, 0);
-  // E: 뒤 칸(스킬)이 길어 900자에서 잘려도 막힌 호출은 둘째 칸이라 그대로 남음
-  const e = make(["Tool0", "Tool1", "Tool2"], ["x".repeat(1000)]);
-  assert.equal(e.length, 900);
-  assert.equal(deniedCount([e]).total, 3, "실제 3 → 기록 3 (2.94.x까지는 잘려서 1 또는 0)");
-  // F: 옛 줄(총수 없음)은 적힌 것만 센다
-  assert.deepEqual(deniedCount(["권한에 막힌 호출: `Tool0`, `Monitor×2`"]), { total: 3, top: [["Monitor", 2], ["Tool0", 1]] });
-});
-
-test("checkRepo (2.88.2): a failed denied/earlier read still compares engine callers; the failure is only a read-failure line, never '0 denied'", async () => {
-  const callers = { "orchestrator.yml": "on:\n  repository_dispatch:\n" };
-  const b64 = (t) => ({ content: Buffer.from(t).toString("base64") });
-  const fresh = new Date(NOW - 600_000).toISOString();
-  const patrol = Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: fresh }));
-  const PATROL = "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule";
-  const FILE = "/repos/o/q/contents/.github/workflows/orchestrator.yml";
-  const e502 = () => Object.assign(new Error("boom"), { status: 502 });
-  const texts = (r) => r.items.map((i) => i.text);
-  const fileCalls = (g) => g.calls.filter(([m, p]) => m === "GET1" && p === FILE).length;
-  const contentsCalls = (g) => g.calls.filter(([, p]) => p.includes("/contents/")).length;
-  const expectDriftAndFailure = (g, r, label) => {
-    assert.equal(fileCalls(g), 1, label);
-    assert.ok(texts(r).some((t) => /읽기 실패\(502\)/.test(t)), `${label}: ${JSON.stringify(r.items)}`);
-    assert.ok(texts(r).some((t) => /호출 파일 1개.*orchestrator\.yml/.test(t)), `${label}: ${JSON.stringify(r.items)}`);
-    assert.ok(!texts(r).some((t) => /권한에 막힌 호출/.test(t)), label);
-    assert.equal(r.level, "yellow", label);
-  };
-  // (a) PR 조회 502, 원격 호출 파일이 다름
-  const ga = fakeGh({ [PATROL]: patrol, "/repos/o/q/pulls": e502(), [FILE]: b64("on:\n  schedule:\n") });
-  expectDriftAndFailure(ga, await checkRepo(ga, "o/q", NOW, { callers }), "(a)");
-  // (b) PR은 정상, 댓글 조회만 502 (comments 키를 issues 키보다 먼저)
-  const gb = fakeGh({ [PATROL]: patrol, "/repos/o/q/issues/comments": e502(), "/repos/o/q/issues": [], "/repos/o/q/pulls": [], [FILE]: b64("on:\n  schedule:\n") });
-  expectDriftAndFailure(gb, await checkRepo(gb, "o/q", NOW, { callers }), "(b)");
-  // (c) PR 502, 파일은 기대와 같음: 잘못된 차이 경고 없음
-  const gc = fakeGh({ [PATROL]: patrol, "/repos/o/q/pulls": e502(), [FILE]: b64(callers["orchestrator.yml"]) });
-  const rc = await checkRepo(gc, "o/q", NOW, { callers });
-  assert.ok(!texts(rc).some((t) => /호출 파일/.test(t)), JSON.stringify(rc.items));
-  assert.ok(texts(rc).some((t) => /읽기 실패/.test(t)), JSON.stringify(rc.items));
-  // (d) 허브는 호출 파일을 조회하지 않음
-  const gd = fakeGh({ "/repos/o/q/pulls": e502(), [FILE]: b64("on:\n  schedule:\n") });
-  await checkRepo(gd, "o/q", NOW, { hub: true, callers });
-  assert.equal(contentsCalls(gd), 0);
-  // (e) callers 없음(지킴이 Issue가 알림)이면 비교하지 않음
-  const ge = fakeGh({ [PATROL]: patrol, "/repos/o/q/pulls": e502(), [FILE]: b64("on:\n  schedule:\n") });
-  await checkRepo(ge, "o/q", NOW);
-  assert.equal(contentsCalls(ge), 0);
-  // (f) 앞선 열린 Issue 조회가 502여도 호출 파일 비교는 계속
-  const gf = fakeGh({ "/repos/o/q/issues/comments": [], "/repos/o/q/issues": e502(), [PATROL]: patrol, [FILE]: b64("on:\n  schedule:\n") });
-  const rf = await checkRepo(gf, "o/q", NOW, { callers });
-  assert.ok(texts(rf).some((t) => /호출 파일 1개.*orchestrator\.yml/.test(t)), JSON.stringify(rf.items));
-  assert.ok(texts(rf).some((t) => /읽기 실패\(502\)/.test(t)), JSON.stringify(rf.items));
-  // (g) 호출 파일 조회 자체가 502: 차이 줄 없이 읽기 실패, 막힌 호출 결과는 유지
-  const hour = new Date(NOW - 3600_000).toISOString();
-  const gg = fakeGh({ [PATROL]: patrol, "/repos/o/q/pulls": [{ number: 1, created_at: hour, updated_at: hour, body: "<!-- orch-run:1:1 -->\n권한에 막힌 호출: `Monitor`" }], [FILE]: e502() });
-  const rg = await checkRepo(gg, "o/q", NOW, { callers });
-  assert.ok(texts(rg).some((t) => /읽기 실패\(502\)/.test(t)), JSON.stringify(rg.items));
-  assert.ok(!texts(rg).some((t) => /호출 파일/.test(t)), JSON.stringify(rg.items));
-  assert.ok(texts(rg).some((t) => /권한에 막힌 호출/.test(t)), JSON.stringify(rg.items));
-});
-
 // Codex 지적: 오류 설명은 허용 목록(상태 코드·알려진 네트워크 오류 코드·'오류')만. 메시지 일부를 그대로 내보내는 길이 없다.
 test("safeReason: allowlist only — status, known network code or '오류'; never any part of the message", async () => {
   const { safeReason, reportFatal } = await import("./health.mjs");
@@ -814,7 +546,7 @@ test("safeReason: allowlist only — status, known network code or '오류'; nev
   ];
   for (const [e, want] of cases) assert.equal(safeReason(e), want, String(e?.message ?? e));
   // checkRepo의 읽기 실패 줄(Issue 본문에 올라감)도 같은 허용 목록
-  const leaky = await checkRepo(fakeGh({ "/repos/o/q/pulls": new Error("getaddrinfo ENOTFOUND api.example.test token= dummy") }), "o/q", NOW);
+  const leaky = await checkRepo(fakeGh({ "/repos/o/q/issues": new Error("getaddrinfo ENOTFOUND api.example.test token= dummy") }), "o/q", NOW);
   const failLine = leaky.items.find((i) => /읽기 실패/.test(i.text));
   assert.ok(failLine, JSON.stringify(leaky.items));
   assert.match(failLine.text, /읽기 실패\(ENOTFOUND\)/);
@@ -862,36 +594,15 @@ test("publish (2.89.1): comment failure logs once (no duplicate at top level), r
   }
 });
 
-test("reportBody 기준 줄은 막힌 호출 집계 한계를 항상 알린다", () => {
-  const SENT = "권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요).";
-  const state = { level: "green", notifiedDay: null };
-  const body = reportBody([judgeRepo({ repo: "o/a", patrol: 72 })], NOW, state);
-  assert.equal(body.split(SENT).length, 2, "정확히 1번");
-  const line = body.split("\n").find((l) => l.startsWith("기준:"));
-  assert.ok(line.includes(SENT));
-  assert.ok(line.indexOf("ℹ️는 참고만.") !== -1 && line.indexOf("ℹ️는 참고만.") < line.indexOf(SENT));
-  assert.ok(line.indexOf(SENT) < line.indexOf("밤(23~08시 KST)"));
-  assert.ok(!SENT.includes("|"));
-  const r9 = judgeRepo({ repo: "o/a", patrol: 72, denied: { total: 9, top: [["Monitor", 9]] } });
-  assert.equal(r9.level, "green");
-  assert.equal(r9.items[0].level, "info");
-  assert.equal(reportBody([r9], NOW, state).split(SENT).length, 2);
-  assert.equal(reportBody([], NOW, state).split(SENT).length, 2, "빈 입력");
-  assert.equal(reportBody([r9], NOW, state), reportBody([r9], NOW, state), "멱등");
-  assert.deepEqual(readState(body), state);
-});
-
 test("reportBody 기준 줄은 순찰 부족의 🟡 예외를 판정과 같게 알린다", () => {
-  const PAT = "순찰이 24시간에 36회 미만(단 일시정지 중이거나 최근 6시간 순찰이 9회 이상이면 🟡)·지킴이 꺼짐·3시간 넘게 사람 판단을 기다리는 계획(PM 자동 재개가 끝난 뒤)은 🔴";
-  const SENT = "권한에 막힌 호출 수는 스텝 PR에 적힌 줄만 세요(엔진 2.95.1부터 줄에 총수가 적혀 다 세고, 이름을 못 적은 9종째부터는 '그 밖'으로 묶어요. 그 전 줄은 많은 순 8종까지만 적혀 실제보다 적을 수 있어요).";
+  const PAT = "순찰이 24시간에 36회 미만(단 일시정지 중이거나 최근 6시간 순찰이 9회 이상이면 🟡)·지킴이 꺼짐·답을 기다리는 카드는 🔴";
   const state = { level: "green", notifiedDay: null };
   const body = reportBody([judgeRepo({ repo: "o/a", patrol: 72 })], NOW, state);
   const line = body.split("\n").find((l) => l.startsWith("기준:"));
   assert.ok(line.includes(PAT));
   assert.equal(body.split(PAT).length, 2, "정확히 1번");
   assert.ok(line.indexOf(PAT) < line.indexOf("ℹ️는 참고만."));
-  assert.ok(line.indexOf("ℹ️는 참고만.") < line.indexOf(SENT));
-  assert.ok(line.indexOf(SENT) < line.indexOf("밤(23~08시 KST)"));
+  assert.ok(line.indexOf("ℹ️는 참고만.") < line.indexOf("밤(23~08시 KST)"));
   assert.equal(reportBody([], NOW, state).split(PAT).length, 2, "빈 입력");
   assert.equal(reportBody([], NOW, state), reportBody([], NOW, state), "멱등");
   assert.equal(judgeRepo({ repo: "o/a", patrol: 20, patrolRecent: 0, paused: true }).level, "yellow");
@@ -903,7 +614,7 @@ test("reportBody 기준 줄은 순찰 부족의 🟡 예외를 판정과 같게 
 });
 
 
-test("2.95.1 checkRepo: 열린 Issue 조회가 실패해도 순찰·지킴이·막힌 호출은 따로 센다", async () => {
+test("2.95.1 checkRepo: 열린 Issue 조회가 실패해도 순찰·지킴이는 따로 센다", async () => {
   const fresh = new Date(NOW - 3600_000).toISOString();
   const gh = fakeGh({
     "/repos/o/h/issues": Object.assign(new Error("x"), { status: 502 }),
@@ -916,7 +627,6 @@ test("2.95.1 checkRepo: 열린 Issue 조회가 실패해도 순찰·지킴이·�
   assert.ok(texts.some((t) => /지난 24시간 순찰 1\/72회/.test(t)), "순찰이 적은 것도 보인다");
   assert.ok(texts.some((t) => /순찰 지킴이\(keeper\.yml\)가 꺼져 있음/.test(t)), "지킴이 점검도 돈다");
   assert.equal(r.level, "red");
-  assert.ok(gh.calls.some(([, p]) => p.includes("/pulls?state=all")), "막힌 호출 조회도 한다");
   // 실행 조회가 실패해도 열린 알림은 보인다
   const g2 = fakeGh({
     "/repos/o/q/issues": [{ number: 5, title: "[알림] x", html_url: "a", labels: [{ name: "orch:alert" }], updated_at: fresh }],
@@ -927,45 +637,6 @@ test("2.95.1 checkRepo: 열린 Issue 조회가 실패해도 순찰·지킴이·�
   assert.ok(!r2.items.some((i) => /순찰 0\//.test(i.text)), "못 읽은 순찰을 0회로 보이지 않는다");
 });
 
-
-test("2.214.0 PM 진단이 AI 한도가 풀리기를 기다리는 계획은 3시간이 넘어도 사람 몫으로 알리지 않음(#919)", async () => {
-  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
-  const issue = (number, extra) => ({ number, title: `[plan] ${number}`, html_url: `u${number}`, labels: [{ name: "orch:blocked" }], updated_at: at(0.1),
-    body: `<!-- orch-state:v1 ${JSON.stringify({ v: 1, status: "blocked", blockedAt: at(5), updatedAt: at(5), ...extra })} -->` });
-  const gh = fakeGh({ "/repos/o/t/issues": [
-    issue(1, { pmWaitUntil: at(-2) }),                       // 2시간 뒤 풀림 → 기다리는 중
-    issue(2, { pmWaitUntil: at(1) }),                        // 한 시간 전에 풀렸는데 진단이 안 옴 → 알림
-    issue(3, { pmWaitUntil: at(-2), unblockAt: at(4) }),     // 이미 진단함 → 알림
-    issue(4, {}),
-  ] });
-  const r = await checkRepo(gh, "o/t", NOW);
-  assert.deepEqual(r.items.filter((i) => /사람 판단을 기다리는 계획/.test(i.text)).map((i) => /#(\d+)/.exec(i.text)[1]), ["2", "3", "4"]);
-});
-
-test("2.96.0 사람 판단 대기 계획: 멈춘 지 3시간이면 🔴·멘션, 시각은 중단 시각(blockedAt) 기준", async () => {
-  // 재발 방지: 2026-12-06~11 퀀트 계획 10개(#361 등)가 'PM 점검 — 사람 판단 필요' 댓글만 남긴 채 4~5일 멈췄고,
-  // 건강검진은 24시간 넘어야 🟡(멘션 없음)이었다. 12-12 ai-teaching #296도 03:36Z 멈춤 → 12:05Z에야 사람이 재개(8.5시간).
-  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
-  const st = (blockedAt) => `<!-- orch-state:v1 ${JSON.stringify({ v: 1, status: "blocked", blockedAt, updatedAt: blockedAt })} -->`;
-  const issue = (number, blockedAt, updated_at = at(0.1)) => ({ number, title: `[plan] ${number}`, html_url: `u${number}`, labels: [{ name: "orch:blocked" }], body: st(blockedAt), updated_at });
-  const gh = fakeGh({ "/repos/o/t/issues": [
-    issue(296, at(4)),           // 4시간 전 멈춤, 방금 댓글이 달려 updated_at은 새것 → 그래도 알림
-    issue(361, at(5 * 24)),      // 5일 멈춤 → 알림
-    issue(400, at(1)),           // 1시간 전 멈춤 → 아직 PM 자동 재개 몫
-    { ...issue(401, at(9)), labels: [] },   // 멈춤 표시 없음(취소·재개됨) → 아님
-  ] });
-  const r = await checkRepo(gh, "o/t", NOW);
-  const waits = r.items.filter((i) => /사람 판단을 기다리는 계획/.test(i.text));
-  assert.deepEqual(waits.map((i) => /#(\d+)/.exec(i.text)[1]), ["296", "361"]);
-  assert.ok(waits.every((i) => i.level === "red"));
-  assert.match(waits[0].text, /멈춘 지 4시간 넘음/); assert.match(waits[1].text, /멈춘 지 120시간 넘음/);
-  assert.match(waits[0].text, /orch:go\(재개\)나 orch:cancel\(취소\)/);
-  // 낮(09:30 KST)엔 바로 주인 멘션, 같은 날 다시는 안 함, 밤엔 아침까지 미룸
-  assert.equal(decideNotify({ level: "green" }, overall([r]), NOW), "red");
-  assert.equal(decideNotify({ level: "red", notifiedDay: kstDay(NOW) }, overall([r]), NOW), null);
-  assert.equal(decideNotify({ level: "green" }, overall([r]), Date.parse("2026-12-11T15:00:00Z")), null, "00:00 KST는 조용한 시간");
-  assert.match(notifyBody("jh", "red", [r]), /#296.*\n.*#361/s);
-});
 
 // 2.144.3: 회복 판정·실패 집계·환경변수 판정에서 '모름'(같은 시각 성공·개수만 있는 응답·시각 없는 실패·깨진 impact-map)을 회복이나 '문제 없음'으로 치지 않는다.
 const hAt = (h) => new Date(NOW - h * 3600_000).toISOString();
@@ -1413,48 +1084,7 @@ test("2.146.6 fixedFailIds 경계: 아주 큰·작은 시각과 1ms 차이로 S�
   assert.deepEqual(await fix(new Date(t3 - 1).toISOString()), [1], "3h 실패보다 1ms 이름");
 });
 
-test("2.144.6 deniedTexts 깨진 시각: 0·배열 created_at은 센다, 유효하지만 since보다 이르면 뺀다", () => {
-  const since = NOW - 86400_000;
-  const url = "https://api.example/repos/o/q/issues/1";
-  const prs = (created_at) => [{ number: 1, created_at, body: "<!-- orch-run:1:1 -->\nPR본문" }];
-  const cm = (created_at) => [{ issue_url: url, created_at, body: "댓글" }];
-  for (const bad of [0, ["x"], "2026-02-30T00:00:00Z"]) {
-    assert.deepEqual(deniedTexts(prs(bad), [], since).length, 1, JSON.stringify(bad));
-    assert.deepEqual(deniedTexts(prs(hAt(1)), cm(bad), since), [prs(0)[0].body, "댓글"], JSON.stringify(bad));
-  }
-  const early = new Date(since - 1).toISOString();
-  assert.deepEqual(deniedTexts(prs(early), cm(early), since), []);
-});
-
-test("2.144.6 checkRepo 깨진 updated_at: 스텝 PR이 목록에서 버려지지 않고 본문 n번+댓글 1번 집계, 하루 경계 포함/제외", async () => {
-  const fresh = new Date(NOW - 3600_000).toISOString(), old = new Date(NOW - 2 * 86400_000).toISOString();
-  const url = "https://api.example/repos/o/q/issues/1";
-  const mk = (pr) => ({
-    "/repos/o/q/issues/comments": [{ issue_url: url, created_at: fresh, body: "권한에 막힌 호출: `Monitor`" }],
-    "/repos/o/q/issues": [],
-    "/repos/o/q/pulls": [pr],
-  });
-  const prBase = { number: 1, created_at: fresh, body: "<!-- orch-run:1:1 -->\n권한에 막힌 호출: `X×4`" };
-  const line = (r) => r.items.find((i) => /권한에 막힌 호출/.test(i.text));
-  const cases = [["0", 0], ["배열", ["x"]], ["없는 날짜", "2026-02-30T00:00:00Z"], ["null", null]];
-  for (const [name, updated_at] of cases) {
-    const r = await checkRepo(fakeGh(mk({ ...prBase, updated_at })), "o/q", NOW);
-    assert.match(line(r)?.text ?? "", /권한에 막힌 호출 5번 /, `updated_at ${name}: ${JSON.stringify(r.items)}`);
-  }
-  const rk = await checkRepo(fakeGh(mk({ ...prBase })), "o/q", NOW);
-  assert.match(line(rk)?.text ?? "", /권한에 막힌 호출 5번 /, "updated_at 키 누락");
-  const edge = await checkRepo(fakeGh(mk({ ...prBase, updated_at: new Date(NOW - 86400_000).toISOString() })), "o/q", NOW);
-  assert.match(line(edge)?.text ?? "", /권한에 막힌 호출 5번 /, "딱 하루 전은 포함");
-  // 같은 PR의 최신 댓글을 남겨 둔다: PR 필터가 이 PR을 잘못 포함하면 댓글이 집계돼 줄이 생긴다.
-  const gOut = fakeGh(mk({ ...prBase, created_at: old, updated_at: new Date(NOW - 86400_001).toISOString() }));
-  const out = await checkRepo(gOut, "o/q", NOW);
-  assert.ok(!line(out), JSON.stringify(out.items));
-  const gh = fakeGh(mk({ ...prBase, updated_at: 0 }));
-  await checkRepo(gh, "o/q", NOW);
-  assert.equal(gh.calls.filter(([, p]) => p.startsWith("/repos/o/q/pulls")).length, 1, "호출 수 늘지 않음");
-});
-
-// 2.146.7: 순찰·실행 실패·지킴이·호출 파일 조회를 서로 독립시킨다. 조회 하나가 실패해도 이미 읽은 결과는 버리지 않고,
+// 2.146.7: 순찰·실행 실패·지킴이 조회를 서로 독립시킨다. 조회 하나가 실패해도 이미 읽은 결과는 버리지 않고,
 // 일부만 읽힌 값은 '문제 없음'·'순찰 적음'으로 단정하지 않고 판정 없이 읽기 실패 🟡로만 보인다.
 test("2.146.7 checkRepo 부분 실패: 순찰·실행 실패·지킴이·호출 파일 조회를 서로 독립, 모르면 판정 없이 읽기 실패", async () => {
   const fresh = new Date(NOW - 600_000).toISOString();
@@ -1547,76 +1177,32 @@ test("2.146.7 checkRepo 부분 실패: 순찰·실행 실패·지킴이·호출 
   assert.match(r6d.items[0].text, /^순찰 지킴이/);
   assert.equal(r6d.level, "red");
 
-  // 7. 호출 파일: 파일마다 따로. 오류인 파일은 차이로 세지 않음. 두 순서 모두
-  const callers = { "a.yml": "A", "b.yml": "B" };
-  const r7a = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), [FILE("a.yml")]: e502(), [FILE("b.yml")]: b64("B-old") }), "o/q", NOW, { callers });
-  assert.ok(texts(r7a).some((t) => /엔진 호출 파일 1개가 허브와 다름 \(b\.yml\)/.test(t)), show(r7a));
-  assert.equal(count(r7a, /읽기 실패\(502\)/), 1, show(r7a));
-  const r7b = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), [FILE("a.yml")]: b64("A-old"), [FILE("b.yml")]: e502() }), "o/q", NOW, { callers });
-  assert.ok(texts(r7b).some((t) => /엔진 호출 파일 1개.*\(a\.yml\)/.test(t)), show(r7b));
-  assert.equal(count(r7b, /읽기 실패\(502\)/), 1, show(r7b));
-  const r7c = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), [FILE("a.yml")]: e502(), [FILE("b.yml")]: e502() }), "o/q", NOW, { callers });
-  assert.ok(!texts(r7c).some((t) => /엔진 호출 파일/.test(t)), show(r7c));
-  assert.equal(r7c.items.length, 1, show(r7c));
-  assert.match(r7c.items[0].text, /^읽기 실패\(502\)/);
-
-  // 8. 주소가 든 오류: 새 fail 경로 두 곳(ⓐ repository_dispatch 순찰 조회, ⓑ 호출 파일 조회) 모두 주소를 숨긴다
+  // 8. 주소가 든 오류: 순찰 조회 실패도 주소를 숨긴다
   const r8a = await checkRepo(fakeGh({ [PATROL_KEY]: patrolN(10, "schedule"), [RD_KEY]: leak() }), "o/q", NOW);
-  const r8b = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh), [FILE("a.yml")]: b64("A"), [FILE("b.yml")]: leak() }), "o/q", NOW, { callers });
-  for (const [label, r] of [["8a", r8a], ["8b", r8b]]) {
+  for (const [label, r] of [["8a", r8a]]) {
     assert.ok(!JSON.stringify(r.items).includes("api.example.test"), `${label}: ${show(r)}`);
     assert.ok(!JSON.stringify(r).includes("api.example.test"), label);
     assert.equal(count(r, /읽기 실패\(ECONNRESET\)/), 1, `${label}: ${show(r)}`);
   }
   noPatrol(r8a, "8a");
-  assert.ok(!texts(r8b).some((t) => /엔진 호출 파일/.test(t)), show(r8b));
 });
 
-test("2.193.0 사람 몫이 분명한 중단은 3시간을 기다리지 않고 바로 🔴 — PM '사람 판단 필요' 결론(이번 중단 표시·믿을 작성자만), 최종 PR·지워진 통합 브랜치", async () => {
-  // 재발 방지: 퀀트 #693이 12-23 01:33 멈추고 01:35 PM이 '사람 판단 필요(보호 파일 PM PR 먼저)'로 결론 냈는데, 3시간 규칙이라 04:33 넘어서야 알림이 갈 자리였다.
-  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
-  const st = (blockedAt, extra = {}) => `<!-- orch-state:v1 ${JSON.stringify({ v: 1, status: "blocked", blockedAt, updatedAt: blockedAt, ...extra })} -->`;
-  const issue = (number, blockedAt, extra) => ({ number, title: `[plan] ${number}`, html_url: `u${number}`, labels: [{ name: "orch:blocked" }], body: st(blockedAt, extra), updated_at: at(0.1) });
-  const human = (blockedAt, login = "o") => ({ user: { login }, body: `<!-- orch:pm -->\n<!-- pm-unblock:${blockedAt} -->\n### 🤖 Claude(Opus) PM 점검 — 사람 판단 필요\n보호 경로 PM PR 먼저` });
-  const b1 = at(0.5), b2 = at(0.5), b3 = at(0.5), b4 = at(1), b5 = at(0.2), b6 = at(0.3);
-  const gh = fakeGh({
-    "/repos/o/t/issues/693/comments": [human(b1)],                         // PM 결론 → 바로
-    "/repos/o/t/issues/694/comments": [human(at(30))],                     // 앞 중단의 결론(다른 중단 시각) → 아직 아님
-    "/repos/o/t/issues/695/comments": [human(b3, "stranger")],             // 남이 흉내 낸 댓글 → 아님
-    "/repos/o/t/issues/696/comments": [{ user: { login: "o" }, body: `<!-- orch:pm-resume -->\n<!-- pm-unblock:${b4} -->\n### 🤖 PM 자동 재개` }],   // 자동 재개 → 아님
-    "/repos/o/t/issues/698/comments": new Error("댓글 못 읽음"),            // 못 읽으면 알리지 않고 읽기 실패로(모름을 '문제 없음'으로 안 침)
-    "/repos/o/t/issues": [issue(693, b1), issue(694, b2), issue(695, b3), issue(696, b4), issue(697, b5, { blockKind: "final" }), issue(698, b6)],
-  });
-  const r = await checkRepo(gh, "o/t", NOW);
-  const waits = r.items.filter((i) => /사람 판단을 기다리는 계획/.test(i.text));
-  assert.deepEqual(waits.map((i) => /#(\d+)/.exec(i.text)[1]), ["693", "697"]);
-  assert.ok(waits.every((i) => i.level === "red"));
-  assert.match(waits[0].text, /PM이 사람 판단 필요로 결론, 멈춘 지 0시간/);
-  assert.match(waits[1].text, /최종 PR 문제\(사람 판단\)/);
-  assert.ok(r.items.some((i) => /읽기 실패|못 읽음|오류/.test(i.text)), "698 댓글을 못 읽은 것은 드러남");
-  // 3시간 넘은 계획은 댓글을 읽지 않고(예전 규칙) 그대로 알림 — 호출이 늘지 않음
-  const gh2 = fakeGh({ "/repos/o/t/issues": [issue(800, at(4))] });
-  const r2 = await checkRepo(gh2, "o/t", NOW);
-  assert.match(r2.items.find((i) => /#800/.test(i.text)).text, /멈춘 지 4시간 넘음/);
-  assert.ok(!gh2.calls.some(([, p]) => /\/issues\/800\/comments/.test(p)));
-});
-
-test("2.193.0 같은 날 이미 알린 빨강이어도 멈춘 계획·열린 알림 줄이 새로 생기면 다시 멘션(🆕 표시), 숫자만 바뀐 빨강·사라졌다 남은 줄은 다시 안 알림, 밤엔 미룸", async () => {
-  // 재발 방지(2.193.0 스스로 검수): decideNotify가 '오늘 알린 빨강'이면 null이라, 다른 빨강이 남아 있는 날 새로 멈춘 계획은 다음 날까지 멘션이 없었다.
+test("2.193.0 같은 날 이미 알린 빨강이어도 답을 기다리는 카드·열린 알림 줄이 새로 생기면 다시 멘션(🆕 표시), 숫자만 바뀐 빨강·사라졌다 남은 줄은 다시 안 알림, 밤엔 미룸", async () => {
+  // 재발 방지(2.193.0 스스로 검수): decideNotify가 '오늘 알린 빨강'이면 null이라, 다른 빨강이 남아 있는 날 새로 여쭌 카드는 다음 날까지 멘션이 없었다.
   const day = Date.parse("2026-12-13T05:00:00Z");   // 14:00 KST
   const r1 = [judgeRepo({ repo: "o/q", patrol: 72, alerts: [{ title: "a", url: "ua" }] })];
-  const r2 = [judgeRepo({ repo: "o/q", patrol: 72, alerts: [{ title: "a", url: "ua" }], blocked: [{ number: 693, url: "u693", title: "장부", hours: 0, why: "PM이 사람 판단 필요로 결론" }] })];
+  const r2 = [judgeRepo({ repo: "o/q", patrol: 72, alerts: [{ title: "a", url: "ua" }], asking: [{ number: 693, url: "u693", title: "장부", hours: 0, at: 1 }] })];
   const s1 = nextState(null, "red", "red", day, redKeys(r1));
   assert.deepEqual(s1.toldKeys, ["alert:o/q:ua"]);
-  assert.deepEqual(redKeys(r2), ["alert:o/q:ua", "blocked:o/q#693@"]);
+  assert.deepEqual(redKeys(r2), ["alert:o/q:ua", "card:o/q#693@1"]);
   assert.equal(decideNotify(s1, "red", day + 60_000, redKeys(r1)), null, "같은 빨강 그대로면 같은 날 다시 안 알림");
-  assert.equal(decideNotify(s1, "red", day + 60_000, redKeys(r2)), "red", "새로 멈춘 계획이면 같은 날이어도 알림");
+  assert.equal(decideNotify(s1, "red", day + 60_000, redKeys(r2)), "red", "새 물음이면 같은 날이어도 알림");
   assert.equal(decideNotify(s1, "red", Date.parse("2026-12-13T15:00:00Z"), redKeys(r2)), null, "밤(00시 KST)은 아침까지 미룸");
-  assert.match(notifyBody("jh", "red", r2, newKeys(s1, redKeys(r2))), /새로 생긴 것 1개\(🆕\)\.[\s\S]*🆕 사람 판단을 기다리는 계획\(PM이 사람 판단 필요로 결론/);
+  assert.match(notifyBody("jh", "red", r2, newKeys(s1, redKeys(r2))), /새로 생긴 것 1개\(🆕\)\.[\s\S]*🆕 답을 기다리는 카드/);
   assert.ok(!/🆕 열린 알림/.test(notifyBody("jh", "red", r2, newKeys(s1, redKeys(r2)))));
   // 알린 뒤엔 둘 다 알린 것으로, 하나가 사라지면 남은 것만 기억(다시 생기면 새로 알림)
   const s2 = nextState(s1, "red", "red", day + 60_000, redKeys(r2));
-  assert.deepEqual(s2.toldKeys, ["alert:o/q:ua", "blocked:o/q#693@"]);
+  assert.deepEqual(s2.toldKeys, ["alert:o/q:ua", "card:o/q#693@1"]);
   const s3 = nextState(s2, "red", null, day + 120_000, redKeys(r1));
   assert.deepEqual(s3.toldKeys, ["alert:o/q:ua"]);
   assert.equal(decideNotify(s3, "red", day + 180_000, redKeys(r2)), "red", "사라졌다 다시 생긴 계획은 다시 알림");
@@ -1632,28 +1218,18 @@ test("2.193.0 같은 날 이미 알린 빨강이어도 멈춘 계획·열린 알
   assert.equal(out.kind, "red");
   const posted = g.calls.filter(([m, p]) => m === "POST" && /\/issues\/9\/comments$/.test(p));
   assert.equal(posted.length, 1);
-  assert.match(posted[0][2].body, /🆕 사람 판단을 기다리는 계획/);
+  assert.match(posted[0][2].body, /🆕 답을 기다리는 카드/);
   const last = g.calls.filter(([m, p]) => m === "PATCH" && /\/issues\/9$/.test(p)).at(-1)[2].body;
-  assert.deepEqual(readState(last).toldKeys, ["alert:o/q:ua", "blocked:o/q#693@"]);
+  assert.deepEqual(readState(last).toldKeys, ["alert:o/q:ua", "card:o/q#693@1"]);
 });
 
-test("2.193.0 checkRepo: PM 자동 재개를 3번 다 써서 사람만 남은 계획도 3시간 전에 바로 알림", async () => {
-  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
-  const b = at(0.5);
-  const st = `<!-- orch-state:v1 ${JSON.stringify({ v: 1, status: "blocked", blockedAt: b, updatedAt: b })} -->`;
-  const resume = { user: { login: "o" }, body: "<!-- orch:pm-resume -->\n<!-- pm-unblock:x -->\n### 🤖 Codex PM 자동 재개\n원인" };
-  const gh = fakeGh({ "/repos/o/t/issues/50/comments": [resume, resume, resume], "/repos/o/t/issues": [{ number: 50, title: "[plan] 50", html_url: "u50", labels: [{ name: "orch:blocked" }], body: st, updated_at: at(0.1) }] });
-  const r = await checkRepo(gh, "o/t", NOW);
-  assert.match(r.items.find((i) => /#50/.test(i.text)).text, /PM 자동 재개 3번을 다 씀/);
-});
-
-test("2.193.0 [겹침] 알림 상태(pending·toldKeys) 모든 순서: 점검 A(멈춘 계획 1)·B(1·2)·A 다시를 세 순서 × 댓글 성공·실패 8가지로 실제 publish에 잇달아 — 알린 뒤 상태는 그 점검의 열쇠, 실패 뒤엔 다음 점검이 다시 알림, 같은 줄 🆕는 이어지는 동안 한 번", async () => {
+test("2.193.0 [겹침] 알림 상태(pending·toldKeys) 모든 순서: 점검 A(카드 1)·B(1·2)·A 다시를 세 순서 × 댓글 성공·실패 8가지로 실제 publish에 잇달아 — 알린 뒤 상태는 그 점검의 열쇠, 실패 뒤엔 다음 점검이 다시 알림, 같은 줄 🆕는 이어지는 동안 한 번", async () => {
   // 건강검진은 동시에 둘이 돌지 않는다(health.yml concurrency orch-health, cancel-in-progress false — 진행 중에 온 호출은 기다렸다가 새 상태를 읽고 돈다).
   // 그래서 '예약됐지만 아직 시작 전'·'진행 중'에 온 같은 호출은 앞 점검이 끝난 뒤 차례로 도는 경우와 같다 → 앞 점검이 성공한 뒤·실패한 뒤로 모두 시험한다.
   const wf = fs.readFileSync(new URL("../.github/workflows/health.yml", import.meta.url), "utf8");
   assert.match(wf, /concurrency:\n\s+group: orch-health\n\s+cancel-in-progress: false/);
   const day = Date.parse("2026-12-13T05:00:00Z");   // 14:00 KST
-  const res = (nums) => [judgeRepo({ repo: "o/q", patrol: 72, blocked: nums.map((n) => ({ number: n, url: `u${n}`, title: `p${n}`, hours: 0, why: "PM이 사람 판단 필요로 결론" })) })];
+  const res = (nums) => [judgeRepo({ repo: "o/q", patrol: 72, asking: nums.map((n) => ({ number: n, url: `u${n}`, title: `p${n}`, hours: 0, at: 1 })) })];
   const calls = { A: [1], B: [1, 2] };
   for (const order of [["A", "B", "A"], ["B", "A", "A"], ["A", "A", "B"]]) {
     for (let mask = 0; mask < 8; mask++) {
@@ -1668,7 +1244,7 @@ test("2.193.0 [겹침] 알림 상태(pending·toldKeys) 모든 순서: 점검 A(
         for (let k = 0; k < order.length; k++) {
           for (let t = 0; t < ticks; t++) await Promise.resolve();
           const nums = calls[order[k]];
-          const keys = nums.map((n) => `blocked:o/q#${n}@`);
+          const keys = nums.map((n) => `card:o/q#${n}@1`);
           for (const key of [...told.keys()]) if (!keys.includes(key)) told.delete(key);   // 사라진 줄은 다시 생기면 새로 알림
           failNext = ((mask >> k) & 1) === 1;
           const posted = [];
@@ -1689,7 +1265,7 @@ test("2.193.0 [겹침] 알림 상태(pending·toldKeys) 모든 순서: 점검 A(
           if (prevFailed && keys.some((x) => !(before?.toldKeys ?? []).includes(x))) assert.equal(out.kind, "red", `${order}/${mask}/${k} 실패로 못 알린 줄은 다음 점검이 알림`);
           if (out.kind === "red") {
             assert.equal(posted.length, 1);
-            for (const key of keys) if (posted[0].includes(`🆕 사람 판단을 기다리는 계획(PM이 사람 판단 필요로 결론, 멈춘 지 0시간): [#${key.split("#")[1]}]`)) told.set(key, (told.get(key) ?? 0) + 1);
+            for (const key of keys) if (posted[0].includes(`🆕 답을 기다리는 카드(0시간째): [#${key.split("#")[1].split("@")[0]}]`)) told.set(key, (told.get(key) ?? 0) + 1);
           }
           assert.deepEqual(readState(body).toldKeys, keys, `${order}/${mask}/${k} 알린 뒤(또는 이미 알린 채) 상태는 이번 열쇠`);
           for (const [key, n] of told) assert.ok(n <= 1, `${key} 🆕가 이어지는 동안 두 번`);
@@ -1700,73 +1276,40 @@ test("2.193.0 [겹침] 알림 상태(pending·toldKeys) 모든 순서: 점검 A(
   }
 });
 
-test("2.193.0 [되풀이]·[실패] 열쇠는 중단마다(같은 계획이 재개됐다 새로 멈추면 같은 날도 다시 알림), 읽기 실패한 저장소의 앞 열쇠는 '모름'으로 남겨 다음 점검이 같은 중단을 🆕로 다시 알리지 않음(#900 검수)", async () => {
-  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
-  const st = (blockedAt) => `<!-- orch-state:v1 ${JSON.stringify({ v: 1, status: "blocked", blockedAt, updatedAt: blockedAt })} -->`;
-  const human = (blockedAt) => ({ user: { login: "o" }, body: `<!-- orch:pm -->\n<!-- pm-unblock:${blockedAt} -->\n### 🤖 Codex PM 점검 — 사람 판단 필요\n이유` });
-  const plan = (blockedAt) => ({ number: 693, title: "[plan] 693", html_url: "u693", labels: [{ name: "orch:blocked" }], body: st(blockedAt), updated_at: at(0.05) });
+test("2.193.0 [되풀이]·[실패] 열쇠는 물음마다(같은 카드가 새로 여쭈면 같은 날도 다시 알림), 읽기 실패한 저장소의 앞 열쇠는 '모름'으로 남겨 다음 점검이 같은 물음을 🆕로 다시 알리지 않음(#900 검수)", async () => {
+  const at = (h) => NOW - h * 3600_000;
+  const plan = () => ({ number: 693, title: "[카드] 693", html_url: "u693", labels: [{ name: "orch:human" }] }), human = (at) => card({ phase: "ask", ask: { kind: "stop", at } })[0];
   const day = NOW;   // health.test 기준 시각(낮)
-  // (1) 10:00 첫 중단을 알림 → 점검 없이 재개 → 새 blockedAt으로 다시 멈춤 → 점검: 다시 알림, 🆕
+  // (1) 10:00 첫 물음을 알림 → 답을 받음 → 새로 여쭘 → 점검: 다시 알림, 🆕
   const b1 = at(1.5), b2 = at(0.2);
-  const r1 = await checkRepo(fakeGh({ "/repos/o/q/issues/693/comments": [human(b1)], "/repos/o/q/issues": [plan(b1)] }), "o/q", day);
+  const r1 = await checkRepo(fakeGh({ "/repos/o/q/issues/693/comments": [human(b1)], "/repos/o/q/issues": [plan(b1)] }), "o/q", day, { E });
   const s1 = nextState(null, "red", "red", day, redKeys([r1]));
-  assert.deepEqual(s1.toldKeys, [`blocked:o/q#693@${b1}`]);
-  const r2 = await checkRepo(fakeGh({ "/repos/o/q/issues/693/comments": [human(b1), human(b2)], "/repos/o/q/issues": [plan(b2)] }), "o/q", day + 60_000);
-  assert.equal(decideNotify(s1, "red", day + 60_000, redKeys([r2])), "red", "같은 계획의 새 중단은 같은 날도 다시 알림");
-  assert.match(notifyBody("o", "red", [r2], newKeys(s1, redKeys([r2]))), /🆕 사람 판단을 기다리는 계획/);
-  // (2) 알린 뒤 다음 점검에서 그 계획 댓글만 못 읽음(열린 알림 때문에 전체는 빨강) → 그다음 점검이 다시 읽으면 🆕 다시 알림 없음
+  assert.deepEqual(s1.toldKeys, [`card:o/q#693@${b1}`]);
+  const r2 = await checkRepo(fakeGh({ "/repos/o/q/issues/693/comments": [human(b1), human(b2)], "/repos/o/q/issues": [plan(b2)] }), "o/q", day + 60_000, { E });
+  assert.equal(decideNotify(s1, "red", day + 60_000, redKeys([r2])), "red", "같은 카드의 새 물음은 같은 날도 다시 알림");
+  assert.match(notifyBody("o", "red", [r2], newKeys(s1, redKeys([r2]))), /🆕 답을 기다리는 카드/);
+  // (2) 알린 뒤 다음 점검에서 그 카드 댓글만 못 읽음(열린 알림 때문에 전체는 빨강) → 그다음 점검이 다시 읽으면 🆕 다시 알림 없음
   const alert = { "/repos/o/q/issues?labels": [] };
   const withAlert = (extra) => fakeGh({ ...extra, "/repos/o/q/issues": [plan(b1), { number: 7, title: "[alert] x", html_url: "ua", labels: [{ name: "orch:alert" }], body: "", updated_at: at(1) }] });
-  const rA = await checkRepo(withAlert({ "/repos/o/q/issues/693/comments": [human(b1)] }), "o/q", day);
+  const rA = await checkRepo(withAlert({ "/repos/o/q/issues/693/comments": [human(b1)] }), "o/q", day, { E });
   const sA = nextState(null, "red", "red", day, redKeys([rA]), unknownRepos([rA]));
   assert.equal(sA.toldKeys.length, 2);
-  const rB = await checkRepo(withAlert({ "/repos/o/q/issues/693/comments": Object.assign(new Error("x"), { status: 502 }) }), "o/q", day + 60_000);
+  const rB = await checkRepo(withAlert({ "/repos/o/q/issues/693/comments": Object.assign(new Error("x"), { status: 502 }) }), "o/q", day + 60_000, { E });
   assert.ok(rB.error, "댓글을 못 읽은 것이 결과에 남음");
   assert.equal(decideNotify(sA, "red", day + 60_000, redKeys([rB])), null);
   const sB = nextState(sA, "red", null, day + 60_000, redKeys([rB]), unknownRepos([rB]));
   assert.deepEqual(sB.toldKeys.sort(), sA.toldKeys.sort(), "모르는 저장소의 앞 열쇠는 남김");
-  const rC = await checkRepo(withAlert({ "/repos/o/q/issues/693/comments": [human(b1)] }), "o/q", day + 120_000);
-  assert.equal(decideNotify(sB, "red", day + 120_000, redKeys([rC])), null, "같은 중단을 🆕로 다시 알리지 않음");
+  const rC = await checkRepo(withAlert({ "/repos/o/q/issues/693/comments": [human(b1)] }), "o/q", day + 120_000, { E });
+  assert.equal(decideNotify(sB, "red", day + 120_000, redKeys([rC])), null, "같은 물음을 🆕로 다시 알리지 않음");
   // 읽기에 성공한 저장소에서 사라진 열쇠는 지움(그대로 동작)
   const sD = nextState(sB, "red", null, day, ["alert:o/q:ua"], []);
   assert.deepEqual(sD.toldKeys, ["alert:o/q:ua"]);
 });
 
-test("2.193.0 [경로] 사람 몫 중단 종류마다 맞는 이유(final·branch·plan), 이미 orch:go로 재개해 차례를 기다리는 계획(orch:wait)은 3시간 전 바로 알림에서 뺌(#902 검수)", async () => {
-  // 재발 방지: 계획 JSON이 깨져 멈춘 계획(blockKind 'plan')을 '지워진 통합 브랜치'로 적어 주인이 엉뚱한 곳을 찾게 했고,
-  // 재개해 차례를 기다리는 계획(deferStart가 멈춤 표시를 남기고 orch:wait만 붙임)에도 30분 뒤 'orch:go 붙이라'고 멘션했다.
-  assert.deepEqual(Object.keys(HUMAN_KIND_WHY).sort(), [...HUMAN_BLOCK_KINDS].sort(), "사람 몫 중단 종류가 늘면 이유도 같이");
-  const at = (h) => new Date(NOW - h * 3600_000).toISOString();
-  const st = (blockedAt, extra = {}) => `<!-- orch-state:v1 ${JSON.stringify({ v: 1, status: "blocked", blockedAt, updatedAt: blockedAt, ...extra })} -->`;
-  const issue = (number, blockedAt, extra, labels = ["orch:blocked"]) => ({ number, title: `[plan] ${number}`, html_url: `u${number}`, labels: labels.map((name) => ({ name })), body: st(blockedAt, extra), updated_at: at(0.1) });
-  const human = (blockedAt) => ({ user: { login: "o" }, body: `<!-- orch:pm -->\n<!-- pm-unblock:${blockedAt} -->\n### 🤖 PM 점검 — 사람 판단 필요` });
-  const w1 = at(40 / 60), w2 = at(1), w3 = at(4);   // 30분~3시간(parked) 구간이어야 새 줄을 시험함
-  const gh = fakeGh({
-    "/repos/o/t/issues/11/comments": [], "/repos/o/t/issues/12/comments": [], "/repos/o/t/issues/13/comments": [],
-    "/repos/o/t/issues/21/comments": [human(w1)], "/repos/o/t/issues/22/comments": [], "/repos/o/t/issues/24/comments": [human(w1)],
-    "/repos/o/t/issues": [
-      issue(11, at(0.2), { blockKind: "final" }), issue(12, at(0.2), { blockKind: "branch" }), issue(13, at(0.2), { blockKind: "plan" }),
-      issue(21, w1, {}, ["orch:blocked", "orch:wait"]),                        // PM 결론이 있어도 이미 재개해 기다리는 중 → 아직 안 알림
-      issue(22, w2, { blockKind: "final" }, ["orch:blocked", "orch:wait"]),    // 처음부터 사람 몫 종류라도 재개해 기다리면 안 알림
-      issue(23, w3, {}, ["orch:blocked", "orch:wait"]),                        // 3시간 넘은 기다림은 예전 규칙 그대로 알림
-      issue(24, w1, { blockKind: "final" }, ["orch:blocked", "orch:go"]),     // orch:go를 붙였는데 엔진이 아직 시작 전 — 재개한 것이라 바로 안 알림
-    ],
-  });
-  const r = await checkRepo(gh, "o/t", NOW);
-  const waits = r.items.filter((i) => /사람 판단을 기다리는 계획/.test(i.text));
-  const why = (n) => waits.find((i) => new RegExp(`#${n}\\b`).test(i.text))?.text ?? "";
-  assert.deepEqual(waits.map((i) => /#(\d+)/.exec(i.text)[1]).sort(), ["11", "12", "13", "23"]);
-  assert.match(why(11), /최종 PR 문제\(사람 판단\)/);
-  assert.match(why(12), /지워진 통합 브랜치\(사람 판단\)/);
-  assert.match(why(13), /계획 형식 문제\(사람 판단\)/);
-  assert.ok(!/통합 브랜치/.test(why(13)), "계획 형식 문제를 브랜치 문제로 적지 않음");
-  assert.ok(!gh.calls.some(([, p]) => /\/issues\/2[124]\/comments/.test(p)), "재개해 기다리는 계획은 댓글도 읽지 않음");
-});
-
-test("2.193.0 [실패] 유일한 빨강(멈춘 계획)이 읽기 실패로 노랑이 됐다 돌아와도 같은 날 다시 멘션하지 않음 — 실제 publish 잇달아, 열쇠 없는 빨강·정말 나은 뒤는 예전처럼(#903 검수)", async () => {
+test("2.193.0 [실패] 유일한 빨강(카드)이 읽기 실패로 노랑이 됐다 돌아와도 같은 날 다시 멘션하지 않음 — 실제 publish 잇달아, 열쇠 없는 빨강·정말 나은 뒤는 예전처럼(#903 검수)", async () => {
   const day = Date.parse("2026-12-13T05:00:00Z");   // 14:00 KST
-  const blocked = (at) => ({ number: 693, url: "u693", title: "장부", hours: 0, at, why: "PM이 사람 판단 필요로 결론" });
-  const red = (at = "t1") => [judgeRepo({ repo: "o/q", patrol: 72, blocked: [blocked(at)] })];
+  const asked = (at) => ({ number: 693, url: "u693", title: "장부", hours: 0, at });
+  const red = (at = "t1") => [judgeRepo({ repo: "o/q", patrol: 72, asking: [asked(at)] })];
   const failed = [judgeRepo({ repo: "o/q", patrol: 72, error: "502" })];          // 댓글을 못 읽어 계획 줄이 빠지고 노랑
   const calm = [judgeRepo({ repo: "o/q", patrol: 10, paused: true })];   // 읽기 실패 없는 노랑(일시정지 중 순찰 적음)
   assert.equal(overall(calm), "yellow");
@@ -1790,10 +1333,10 @@ test("2.193.0 [실패] 유일한 빨강(멈춘 계획)이 읽기 실패로 노�
   // 읽기 실패 없는 노랑을 거친 뒤(정말 그 줄이 사라짐) 다시 생기면 예전처럼 알림
   assert.deepEqual((await run([red(), calm, red()])).kinds, ["red", null, "red"]);
   // 열쇠 없는 빨강(순찰 적음)이 섞이면 같은 날 되돌아와도 예전처럼 알림
-  const low = [judgeRepo({ repo: "o/q", patrol: 3, blocked: [blocked("t1")] })];
+  const low = [judgeRepo({ repo: "o/q", patrol: 3, asking: [asked("t1")] })];
   assert.deepEqual((await run([low, failed, low])).kinds, ["red", null, "red"]);
   // 다음 날 아침은 같은 줄이어도 하루 한 번 알림 그대로
-  assert.equal(decideNotify({ level: "yellow", notifiedDay: kstDay(day), toldKeys: ["blocked:o/q#693@t1"] }, "red", day + 86400_000, ["blocked:o/q#693@t1"]), "red");
+  assert.equal(decideNotify({ level: "yellow", notifiedDay: kstDay(day), toldKeys: ["card:o/q#693@t1"] }, "red", day + 86400_000, ["card:o/q#693@t1"]), "red");
 });
 
 // 2.204.0: 일시정지를 막 풀면 저장소 넷이 모두 '순찰 4/72회 — 절반도 못 돎'으로 주인을 불렀다(2026-12-18 09:36, 12-22 09:57 KST).
@@ -1850,79 +1393,6 @@ test("2.204.0 [실패·경계·없음] main 자동 검사가 실패한 채면 3�
   assert.equal(await keyOf(cancelled, okRun), "mainci:o/r:55", "취소된 실행이 쌓여도 실패가 보임");
 });
 
-test("2.198.0 [시간] 사진 확인만 기다리는 계획은 바로 빨강(부탁마다 한 번) — 확인됐거나 부탁 기록이 없으면 아님", async () => {
-  // 재발 방지: 사진 확인은 보통 3~4분인데 부탁이 GitHub에만 남아 퀀트 #710이 49분, #594가 144분 멈췄다.
-  const { screenAsksOf, judgeRepo } = await import("./health.mjs");
-  const { stateMarker } = await import("./orch/core.mjs");
-  const now = Date.parse("2026-12-23T05:00:00Z");
-  const mk = (n, labels, st) => ({ number: n, html_url: `https://g/o/q/issues/${n}`, title: `plan ${n}`, labels: labels.map((name) => ({ name })), body: st ? `x\n${stateMarker({ v: 1, issue: n, ...st })}` : "x" });
-  const ask = { status: "finalizing", screenAskFp: "fp", screenAskAt: "2026-12-23T04:33:00Z" };
-  const open = [
-    mk(710, ["orch:run", "orch:screen-review"], ask),
-    mk(711, ["orch:run", "orch:screen-review", "orch:screen-ok"], ask),          // 이미 확인
-    mk(712, ["orch:run", "orch:screen-review"], { status: "finalizing" }),       // 부탁 기록 없음(옛 라벨만)
-    mk(713, ["orch:screen-review"], ask),                                         // 진행 중 아님
-    mk(714, ["orch:run", "orch:screen-review"], { ...ask, screenAskAt: "깨진 시각" }),
-  ];
-  open.push(mk(715, ["orch:run", "orch:screen-review", "orch:screen-ok"], ask));                  // 확인 라벨이 앞 부탁 것
-  open.push(mk(716, ["orch:run", "orch:screen-review", "orch:blocked"], { ...ask, status: "blocked" })); // 멈춘 계획
-  const okAt = { 711: Date.parse("2026-12-23T04:40:00Z"), 715: Date.parse("2026-12-22T10:00:00Z") };
-  const got = screenAsksOf(open, now, okAt);
-  assert.deepEqual(got.map((s) => s.number), [710, 714, 715], "부탁 뒤 확인(711)·멈춘 계획(716)은 빼고, 앞 부탁의 확인 라벨(715)은 아직 기다림");
-  assert.deepEqual(screenAsksOf([open[1]], now).map((s) => s.number), [], "확인 라벨 시각을 모르면 확인된 것으로 봄");
-  assert.equal(got[0].mins, 27);
-  assert.equal(got[1].mins, null, "깨진 시각은 분을 모름");
-  assert.deepEqual(screenAsksOf([], now), []);
-  // [경계] 아주 먼 미래(시계 어긋남)면 0분, 아주 옛날이면 큰 값이어도 유한한 분
-  const far = screenAsksOf([mk(720, ["orch:run", "orch:screen-review"], { ...ask, screenAskAt: "9999-12-31T00:00:00Z" })], now);
-  assert.equal(far[0].mins, 0);
-  const old = screenAsksOf([mk(721, ["orch:run", "orch:screen-review"], { ...ask, screenAskAt: "1970-01-01T00:00:00Z" })], now);
-  assert.ok(Number.isFinite(old[0].mins) && old[0].mins > 1e7);
-  assert.deepEqual(screenAsksOf(null, now), []);
-  const r = judgeRepo({ repo: "o/q", screenAsks: got.slice(0, 1) });
-  assert.equal(r.level, "red");
-  assert.match(r.items[0].text, /사진 확인을 기다리는 계획\(27분째\).*#710.*orch:screen-ok/);
-  assert.equal(r.items[0].key, "screen:o/q#710@2026-12-23T04:33:00Z", "새 부탁(시각이 다르면)마다 새 열쇠");
-  // 빨강이 사진 대기뿐이면 본문에 표식 → 허브 자동 계획이 실패 알림으로 보지 않음
-  const { reportBody, onlyScreenReds, SCREEN_ONLY_MARK } = await import("./health.mjs");
-  const { failureIssueInfo } = await import("./orch/plan-next.mjs");
-  assert.equal(onlyScreenReds([r]), true);
-  const body = reportBody([r], now, {});
-  assert.ok(body.includes(SCREEN_ONLY_MARK));
-  assert.deepEqual(failureIssueInfo([{ number: 1, title: "[health] 매일 건강검진", labels: [{ name: "orch:health" }], body }]), [], "사진 대기만이면 실패 알림 아님");
-  const mixed = judgeRepo({ repo: "o/q", screenAsks: got.slice(0, 1), alerts: [{ title: "x", url: "u" }] });
-  assert.equal(onlyScreenReds([mixed]), false);
-  assert.ok(!reportBody([mixed], now, {}).includes(SCREEN_ONLY_MARK));
-  assert.equal(failureIssueInfo([{ number: 1, title: "[health] 매일 건강검진", labels: [{ name: "orch:health" }], body: reportBody([mixed], now, {}) }]).length, 1, "다른 빨강이 섞이면 예전처럼 실패 알림");
-  assert.equal(onlyScreenReds([]), false);
-  // 사진 확인 대기만으로 빨강이었으면 확인 뒤 '다시 이상 없음' 멘션을 하지 않음(부탁마다 알림 한 번), 다른 빨강이 섞였으면 예전처럼
-  const { decideNotify, nextState } = await import("./health.mjs");
-  const day = Date.parse("2026-12-23T03:00:00Z");   // 12:00 KST
-  const k = ["screen:o/q#710@2026-12-23T04:33:00Z"];
-  const s1 = nextState(null, "red", decideNotify(null, "red", day, k, 0), day, k, [], 0);
-  assert.equal(s1.screenOnly, true);
-  assert.equal(decideNotify(s1, "green", day + 3600e3, [], 0), null, "확인 뒤 회복 멘션 없음");
-  const s2 = nextState(null, "red", "red", day, [...k, "blocked:o/q#9@x"], [], 0);
-  assert.equal(decideNotify(s2, "green", day + 3600e3, [], 0), "recovered", "멈춘 계획도 있었으면 예전처럼");
-  const s3 = nextState(null, "red", "red", day, k, [], 1);
-  assert.equal(decideNotify(s3, "green", day + 3600e3, [], 0), "recovered", "이름 없는 빨강도 있었으면 예전처럼");
-  // 멈춘 계획이 먼저 풀리고 사진 대기만 남아도(이어진 빨강), 나으면 회복 알림 — 풀리는 순서와 상관없이(검수 #916)
-  const m1 = nextState(null, "red", "red", day, [...k, "blocked:o/q#9@x"], [], 0);
-  const m2 = nextState(m1, "red", decideNotify(m1, "red", day + 1800e3, k, 0), day + 1800e3, k, [], 0);
-  assert.notEqual(m2.screenOnly, true);
-  assert.equal(decideNotify(m2, "green", day + 3600e3, [], 0), "recovered");
-  // 사진 대기 빨강을 알린 뒤 그 저장소 읽기가 한 번 실패(노랑)했다 돌아와도 같은 부탁을 다시 알리지 않음(검수 #916)
-  const r1 = nextState(null, "red", "red", day, k, [], 0);
-  const r2 = nextState(r1, "yellow", decideNotify(r1, "yellow", day + 1800e3, [], 0), day + 1800e3, [], ["o/q"], 0);
-  assert.deepEqual(r2.toldKeys, k, "읽기 실패한 저장소의 사진 대기 열쇠는 남김");
-  assert.equal(decideNotify(r2, "red", day + 3600e3, k, 0), null, "같은 부탁 다시 멘션 안 함");
-  // 다른 저장소가 빨강이라 전체가 빨강으로 이어져도 같음
-  const o = ["blocked:o/z#1@y"];
-  const q1 = nextState(null, "red", "red", day, [...k, ...o], [], 0);
-  const q2 = nextState(q1, "red", decideNotify(q1, "red", day + 1800e3, o, 0), day + 1800e3, o, ["o/q"], 0);
-  assert.equal(decideNotify(q2, "red", day + 3600e3, [...k, ...o], 0), null);
-});
-
 test("2.219.0 [경로·없음·되풀이] Codex 로그인이 풀리면 허브 줄이 빨강이 되어 주인을 한 번 부르고, 못 읽거나 정상이면 그대로", async () => {
   const { readCodexLogin, addCodexLogin } = await import("./health.mjs"), { writeMarker } = await import("./orch/markers.mjs");
   const gh = (body) => ({ get: async () => { if (body instanceof Error) throw body; return body == null ? [] : [{ number: 1, body }]; } });
@@ -1941,7 +1411,7 @@ test("2.219.0 [경로·없음·되풀이] Codex 로그인이 풀리면 허브 �
   assert.equal(told.length, 1, "같은 날 되풀이하지 않음"); assert.match(told[0], /Codex 로그인이 풀림/);
   // 못 읽은 점검은 나은 것이 아니다: 회복 알림도, 다음 점검의 재알림도, 닫기도 없음 — 다른 빨강이 함께 있어도
   await check(null, 4); assert.equal(told.length, 1); assert.equal(issue.state, "open"); await check(true, 5); assert.equal(told.length, 1, "알린 빨강 → 못 읽음 → 다시 빨강");
-  const other = { repo: "o/b", level: "red", items: [{ level: "red", key: "blocked:o/b#1", text: "멈춤" }] };
+  const other = { repo: "o/b", level: "red", items: [{ level: "red", key: "card:o/b#1", text: "멈춤" }] };
   await check(null, 6, [other]); assert.equal(told.length, 2, "새 빨강만 알림"); await check(true, 7, [other]); assert.equal(told.length, 2);
   assert.match(issue.body, /기준: 열린 알림 Issue·Codex 로그인이 풀림/); // 사용량 읽기가 로그인과 상관없이 실패해도 기록이 '정상'으로 바뀌지 않음(기록 → 읽기 → 알림까지 이어서)
   const { codexQuota } = await import("./orch/usage.mjs"); let rec = codexQuota({ ok: false, needsLogin: true, error: "로그인 필요" }, null, "T1");

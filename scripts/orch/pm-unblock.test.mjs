@@ -122,8 +122,6 @@ test("2.193.0 pmSaysHuman·tellHub: 이번 중단의 '사람 판단 필요' 결�
   assert.match(logs[0], /실패\(다음 정기 점검이 알림\): 403/);
   const wf = fs.readFileSync(new URL("../../.github/workflows/engine-pm-unblock.yml", import.meta.url), "utf8");
   assert.ok(wf.includes(`https://github.com/${HUB_REPO}.git`));
-  const health = fs.readFileSync(new URL("../../.github/workflows/health.yml", import.meta.url), "utf8");
-  assert.match(health, new RegExp(`repository_dispatch:\\n\\s+types: \\[${HEALTH_EVENT}\\]`), "허브 건강검진이 그 이름의 repository_dispatch를 받음");
   assert.ok(!/\/actions\/workflows\/health\.yml\/dispatches/.test(fs.readFileSync(new URL("./pm-unblock.mjs", import.meta.url), "utf8")), "Actions 쓰기가 필요한 호출로 돌아가지 않음");
   // humanReason: PM 결론, 또는 PM 자동 재개를 다 써서 사람만 남음(decideUnblock이 댓글 없이 건너뛰는 경우)
   const resume = c(`${RESUME_MARK}\n<!-- pm-unblock:x -->\n### 🤖 Codex PM 자동 재개\n원인`);
