@@ -6,7 +6,7 @@ import path from "node:path";
 import { github } from "./gh.mjs";
 import { parseCard } from "./card.mjs";
 import { REASONS, route, reviewersOf } from "./scope.mjs";
-import { MODES, talk } from "./claude.mjs";
+import { MODES, claude, talk } from "./claude.mjs";
 import { OUT, pay } from "./meter.mjs";
 import { cutFirst, goOn, passed, track } from "./next.mjs";
 import { againPrompt, cardCheckPrompt, makePrompt, reviewPrompt, wrapPrompt } from "./prompts.mjs";
@@ -74,16 +74,19 @@ const steps = {
       r = await talk("make", prompt, ".orch/done.json", { resume: r?.session, minutes: left() });
       if (r.until || r.auth || r.missing) break;
       g = gate({ card, answers, done: readJson(".orch/done.json"), base });
-      const found = secrets();
-      if (found.length) g.problems.push(`공개 저장소에 올릴 수 없는 값이 있어요. 지우거나 드러나지 않게 바꿔 주세요. 가짜 값이 분명하면 그 줄에 pii-allow를, 진짜인데 꼭 있어야 하면 stop에 적어요: ${hitWords(found)}`);
-      if (!found.length && (g.stop || !g.problems.length)) break;   // 올리면 안 되는 값은 여쭙기 전에 먼저 고친다
-      console.log(`[gate] 돌려줌 ${rounds + 1}: ${g.problems.map((p) => p.split("\n")[0]).join(" / ")}`);
-      t = track(t, { left: g.problems });
+      const found = secrets(), bad = found.length ? [...g.problems, hitText(found)] : g.problems;
+      if (!found.length && (g.stop || !bad.length)) break;   // 올리면 안 되는 값은 여쭙기 전에 먼저 고친다
+      console.log(`[gate] 돌려줌 ${rounds + 1}: ${bad.map((p) => p.split("\n")[0]).join(" / ")}`);
+      t = track(t, { left: bad });
       if (t.stuck || left() < 15) break;
-      prompt = againPrompt(g.problems);
+      prompt = againPrompt(bad);
     }
     git(["add", "-A"]);
-    const hits = secrets();
+    let hits = secrets();
+    if (hits.length && r.session && !r.until && !r.auth) {   // 시간이 다 됐어도, 올리면 안 되는 값은 만든 AI가 이 자리에서 고치고 끝낸다
+      await claude("make", againPrompt([hitText(hits)]), { resume: r.session, minutes: 10 });
+      git(["add", "-A"]); hits = secrets();
+    }
     // 공개 저장소의 보관함은 누구나 받을 수 있으니, 비밀값이 보이는 파일과 글만 빼고 넘긴다. 나머지는 버리지 않는다.
     restore(base, [...new Set(hits.map((h) => h.file))]);
     save("work.patch", git(["diff", "--cached", "--binary", base, ...mine]));
@@ -214,6 +217,7 @@ const steps = {
 };
 
 const moved = (gh, s) => { s.reuse = "moved"; note(s, "그사이 main이 바뀌어 맞춰서 다시 냄"); return wake(gh, n, s, "make"); };
+const hitText = (hits) => `공개 저장소에 올릴 수 없는 값이 있어요. 지우거나 드러나지 않게 바꿔 주세요. 가짜 값이 분명하면 그 줄에 pii-allow를, 진짜인데 꼭 있어야 하면 stop에 적어요: ${hitWords(hits)}`;
 const hitWords = (hits) => hits.slice(0, 10).map((h) => `${h.file} ${h.line}번째 줄 ${h.name}`).join(", ");
 const kst = (ms) => new Date(ms + 9 * 3600e3).toISOString().slice(5, 16).replace("T", " ");
 const changedWords = (card, s) => (s.done?.examples ?? []).filter((e) => e.kind === "바뀜").slice(0, 4).map((e) => `- ${e.example}`).join("\n") + "\n";
