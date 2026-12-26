@@ -30,10 +30,11 @@ const covers = (r, f) => (r.tool === "node"
 
 const RUNS = /(^|\/)test_[^/]+\.py$|_test\.py$|\.(test|spec)\.[a-z]+$/;   // 시험 폴더의 도우미는 시험이 아니라 코드다
 const lit = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-/** 그 파일을 부르거나 읽는 글. 이름만 같은 낱말(run, kr 같은)은 아니다: 파이썬은 '폴더.이름'이나 import, 나머지는 '이름.확장자'나 확장자 없는 import. */
+/** 그 파일을 부르거나 읽는 글. 이름만 같은 낱말(run, kr 같은)은 아니다: 파이썬은 '폴더.이름'이나 import(`__init__.py`를 부르는 이름은 그 폴더), 나머지는 '이름.확장자'나 확장자 없는 import. */
 const calls = (f) => {
-  const { name, base, dir } = path.parse(f), n = lit(name), up = lit(path.basename(dir));
-  return f.endsWith(".py") ? new RegExp(`\\b${up}[./]${n}\\b|\\b${up} import (\\([^)]*|[^\\n]*)\\b${n}\\b|^\\s*(import|from) ${n}\\b`, "m") : new RegExp(`(^|[^\\w])${lit(base)}($|[^\\w])|/${n}["'\`]`);
+  const { name, base, dir } = path.parse(f.replace(/\/__init__\.py$/, ".py")), n = lit(name), up = lit(path.basename(dir));
+  if (!f.endsWith(".py")) return new RegExp(`(^|[^\\w])${lit(base)}($|[^\\w])|/${n}["'\`]`);
+  return new RegExp([`^\\s*(import|from) ${n}\\b`, ...(up ? [`\\b${up}[./]${n}\\b`, `\\b${up} import (\\([^)]*|[^\\n]*)\\b${n}\\b`] : [])].join("|"), "m");
 };
 /** 바뀐 시험 파일과, 바뀐 코드를 부르거나 읽는 시험 파일. 바뀐 시험이 먼저다. */
 export function linked(files, cwd) {

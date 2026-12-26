@@ -42,6 +42,7 @@ test("이어진 시험은 그 코드를 부르거나 읽는 것뿐: 이름만 �
   r.put("tests/test_a.py", "from lab.track import run as TR\n"); r.put("tests/test_b.py", "# run it\nx = {'run': 1}\nsubprocess.run(x)\n"); r.put("tests/test_c.py", "p = 'lab/track/run.py'\n");
   r.put("tests/test_d.py", "from lab.track import (book,\n  run)\n"); r.put("tests/test_e.py", "import helper\n"); r.put("tests/helper.py", "y = 1\n"); r.put("test/card.test.ts", 'import { a } from "./card";\n');
   assert.deepEqual(linked(["lab/track/run.py"], r.cwd), ["tests/test_a.py", "tests/test_c.py", "tests/test_d.py"]);
+  assert.deepEqual([linked(["lab/track/__init__.py"], r.cwd), linked(["run.py"], r.cwd)], [["tests/test_a.py", "tests/test_c.py", "tests/test_d.py"], []]);   // 폴더의 __init__.py는 그 폴더 이름으로 부른다
   assert.deepEqual([linked(["tests/helper.py"], r.cwd), linked(["test/card.ts"], r.cwd)], [["tests/test_e.py"], ["test/card.test.ts"]]);
 });
 test("카드 밖 파일·메모·보호된 곳은 걸러 되돌린다. 까닭을 적은 코드는 둔다", () => {
