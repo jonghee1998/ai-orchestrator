@@ -1,15 +1,16 @@
 "use client";
 // '구조' 탭: 맨 위는 엔진 흐름 그림(EngineFigure, 늘 펼쳐짐), 그 아래는 /api/architecture 로 읽은
-// 다른 저장소의 docs/architecture.json 카드. 카드는 기본 접힘, 펼침 상태는 localStorage 'orch.arch.open'.
+// 다른 저장소의 구조 카드: docs/figure.json이 있으면 엔진과 같은 그림(FigureView), 없으면 docs/architecture.json의 글과 표. 카드는 기본 접힘, 펼침 상태는 localStorage 'orch.arch.open'.
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { Card, PageTitle } from "@/components/ui";
 import { ChevronIcon } from "@/components/icons";
 import { useAuthedJson } from "@/components/live/useAuthedJson";
-import { EngineFigure } from "./EngineFigure";
+import { EngineFigure, FigureView } from "./EngineFigure";
 import { boxLineCount, boxMaxChars, fitLine, readArchOpen, toggleArchOpen, writeArchOpen, ARCH_FONT, ARCH_LINE_H } from "@/lib/orch/archOpen";
+import type { Figure } from "@/lib/orch/figure";
 import type { ArchBlock, ArchBox, Architecture } from "@/lib/orch/model";
 
-type ArchRepo = { repo: string; architecture: Architecture | null; error: string | null };
+type ArchRepo = { repo: string; figure: Figure | null; architecture: Architecture | null; error: string | null };
 const short = (repo: string) => repo.split("/")[1] ?? repo;
 
 const KICKER = "text-[11px] font-semibold uppercase tracking-[0.08em] text-accent";
@@ -145,10 +146,12 @@ export function LiveArchitectureScreen() {
     const j = body as { repos?: unknown } | null;
     return status === 200 && j && Array.isArray(j.repos) ? (j as { repos: ArchRepo[] }) : null;
   });
-  const [sheet, setSheet] = useState<string | null>(null);
+  const [sheet, setSheet] = useState<{ of: string; id: string } | null>(null);   // 판은 화면에 하나: 어느 그림(of)의 어느 칸(id)
+  const sheetOf = (of: string) => ({ open: sheet?.of === of ? sheet.id : null, setOpen: (id: string | null) => setSheet(id ? { of, id } : null) });
   const [open, setOpen] = useState<string[]>([]);
   useEffect(() => { setOpen(readArchOpen(() => window.localStorage)); }, []);
   function toggle(id: string) {
+    if (sheet?.of === id) setSheet(null);
     setOpen((prev) => {
       const next = toggleArchOpen(prev, id);
       writeArchOpen(() => window.localStorage, next);
@@ -158,14 +161,14 @@ export function LiveArchitectureScreen() {
   return (
     <div className="space-y-3">
       <PageTitle title="구조" subtitle="단계를 누르면 규칙, 변경 유형을 누르면 분류 기준 표시" />
-      <EngineFigure open={sheet} setOpen={setSheet} />
+      <EngineFigure {...sheetOf("engine")} />
       {state.kind === "ok" ? state.data.repos.map((r) => {
-        const a = r.architecture;
-        const note = r.error ? `구조 읽기 실패 · ${r.error}` : a ? (a.purpose ?? "목적 문구 없음") : "구조 문서 없음(docs/architecture.json)";
+        const a = r.architecture, f = r.figure;
+        const note = r.error ? `구조 읽기 실패 · ${r.error}` : f ? (f.hint ?? f.title) : a ? (a.purpose ?? "목적 문구 없음") : "구조 문서 없음(docs/architecture.json)";
         const name = short(r.repo);
         return (
           <ProjectCard key={r.repo} id={r.repo} name={name} note={note} noteTone={r.error ? "danger" : "muted"} open={open.includes(r.repo)} onToggle={() => toggle(r.repo)} testId={`arch-project-${name}`}>
-            {a ? <ExternalSections a={a} /> : <p className="text-[13px] text-text-muted">{r.error ? "구조 문서를 읽지 못했습니다." : "이 저장소에는 docs/architecture.json 이 없습니다."}</p>}
+            {f ? <FigureView f={f} {...sheetOf(r.repo)} /> : a ? <ExternalSections a={a} /> : <p className="text-[13px] text-text-muted">{r.error ? "구조 문서를 읽지 못했습니다." : "이 저장소에는 docs/architecture.json 이 없습니다."}</p>}
           </ProjectCard>
         );
       }) : (

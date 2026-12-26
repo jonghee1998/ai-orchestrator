@@ -1,0 +1,454 @@
+{
+ "v": 2,
+ "title": "시험 프로젝트 구조",
+ "hint": "칸을 누르면 자세히, 종류를 누르면 거치는 단계 표시",
+ "who": {
+  "user": "사용자",
+  "ai": "AI",
+  "app": "프로그램"
+ },
+ "off": "미가동",
+ "sections": [
+  {
+   "name": "매일",
+   "note": "예약 실행",
+   "types": [
+    {
+     "key": "price",
+     "name": "가격",
+     "sub": "15:30",
+     "by": "시험",
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    },
+    {
+     "key": "news",
+     "name": "뉴스",
+     "sub": "07:00",
+     "by": "시험",
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    },
+    {
+     "key": "rate",
+     "name": "환율",
+     "sub": "16:00",
+     "by": "시험",
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "id": "fetch",
+     "who": "app",
+     "name": "수집",
+     "sub": "평일 07:00",
+     "by": "시험",
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "study",
+     "who": "ai",
+     "name": "조사",
+     "sub": "하루 세 번",
+     "by": "시험",
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "db",
+     "who": "app",
+     "name": "저장소",
+     "sub": "최근 1년",
+     "by": "시험",
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "files",
+     "who": "app",
+     "name": "파일",
+     "sub": "지난 기록",
+     "by": "시험",
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "daily",
+     "who": "ai",
+     "name": "글쓰기",
+     "sub": "매일 08:00",
+     "by": "시험",
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "later",
+     "who": "app",
+     "name": "결과 확인",
+     "sub": "2027년부터",
+     "by": "시험",
+     "off": true,
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "screen",
+     "who": "user",
+     "name": "화면",
+     "sub": "여섯 개",
+     "by": "시험",
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    }
+   ],
+   "flow": [
+    "types",
+    {
+     "two": [
+      "fetch",
+      "study"
+     ]
+    },
+    {
+     "group": [
+      "db",
+      "files"
+     ],
+     "name": "저장",
+     "note": "실험도 여기서 읽음",
+     "side": "both"
+    },
+    {
+     "two": [
+      "daily",
+      "later"
+     ]
+    },
+    {
+     "one": [
+      "screen"
+     ],
+     "from": "daily"
+    }
+   ]
+  },
+  {
+   "name": "실험",
+   "note": "요청할 때만",
+   "pick": "one",
+   "types": [
+    {
+     "key": "stock",
+     "name": "종목 순위",
+     "sub": "매달",
+     "by": "시험",
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ],
+     "short": "종목"
+    },
+    {
+     "key": "theme",
+     "name": "테마",
+     "sub": "매주",
+     "by": "시험",
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "id": "idea",
+     "who": "user",
+     "name": "아이디어",
+     "sub": "채팅",
+     "by": "시험",
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "design",
+     "who": "ai",
+     "name": "설계",
+     "sub": "조건 고정",
+     "by": "시험",
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "learn",
+     "who": "ai",
+     "name": "학습",
+     "sub": "미국 자료만",
+     "by": "시험",
+     "on": [
+      "stock"
+     ],
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "past",
+     "who": "app",
+     "name": "과거 확인",
+     "sub": "2015~2024",
+     "by": "시험",
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "fresh",
+     "who": "app",
+     "name": "새 자료",
+     "sub": "한 번만",
+     "by": "시험",
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "judge",
+     "who": "ai",
+     "name": "판정",
+     "sub": "기준 여덟 개",
+     "by": "시험",
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "paper",
+     "who": "app",
+     "name": "모의",
+     "sub": "통과 없음",
+     "by": "시험",
+     "off": true,
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    },
+    {
+     "id": "real",
+     "who": "user",
+     "name": "투입",
+     "sub": "코드 없음",
+     "by": "시험",
+     "off": true,
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    }
+   ],
+   "flow": [
+    [
+     "idea",
+     "design"
+    ],
+    "types",
+    [
+     "learn"
+    ],
+    {
+     "group": [
+      "past",
+      "fresh"
+     ],
+     "name": "시험",
+     "note": "지수와 비교",
+     "side": "arrow"
+    },
+    [
+     "judge"
+    ],
+    [
+     "paper",
+     "real"
+    ]
+   ],
+   "back": {
+    "to": "idea",
+    "from": [
+     "judge"
+    ]
+   },
+   "paths": {
+    "": {
+     "skip": [],
+     "summary": "종류를 누르면 거치는 단계 표시"
+    },
+    "stock": {
+     "skip": [],
+     "summary": "종목 순위 · 학습 있음"
+    },
+    "theme": {
+     "skip": [
+      "learn"
+     ],
+     "summary": "테마 · 학습 없음"
+    }
+   }
+  }
+ ],
+ "feed": {
+  "from": "files",
+  "to": "past"
+ },
+ "common": [
+  {
+   "name": "기준",
+   "items": [
+    {
+     "id": "pass",
+     "name": "통과 조건",
+     "sub": "여덟 개 모두",
+     "by": "시험",
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "전체 공통",
+   "items": [
+    {
+     "id": "check",
+     "name": "자동 점검",
+     "sub": "매일",
+     "by": "시험",
+     "sheet": [
+      {
+       "name": "하는 일",
+       "list": [
+        "시험용 설명\n둘째 문장"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

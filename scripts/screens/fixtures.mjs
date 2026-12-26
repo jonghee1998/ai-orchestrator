@@ -10,6 +10,8 @@ export const REPO3 = "example/orch-third"; // 구조 탭 전용 가짜 저장소
 export const REPO4 = "example/orch-fourth"; // 구조 탭 전용 가짜 저장소: docs/architecture.json 조회 500 → '구조 읽기 실패'
 /** 구조 탭 그림의 자료: 엔진이 내보내는 engine/figure.json 과 같은 모양(figure.json). 상황판은 허브의 engine-live 갈래에서 읽는다. */
 export const FIGURE = JSON.parse(fs.readFileSync(new URL("./figure.json", import.meta.url), "utf8"));
+/** 프로젝트 그림의 자료(그 저장소의 docs/figure.json)와 같은 모양. 화면이 그리는 모양을 하나씩 다 담았다. */
+export const PROJECT_FIGURE = JSON.parse(fs.readFileSync(new URL("./project-figure.json", import.meta.url), "utf8"));
 export const FIGURE_PATH = "/repos/jonghee1998/ai-orchestrator/contents/engine/figure.json";
 /** contents API 의 파일 응답. */
 export const contentsBody = (json) => ({ type: "file", encoding: "base64", content: Buffer.from(JSON.stringify(json, null, 1)).toString("base64") });
