@@ -4,7 +4,7 @@
 set -euo pipefail
 export APART=$1 APART_PATH=$PATH APART_HOME=$HOME; shift
 mkdir -p "$APART"/{new,work,tmp}
-exec sudo --preserve-env unshare --mount bash -c '
+exec sudo --preserve-env="$(compgen -e | paste -sd,)" unshare --mount bash -c '
   set -euo pipefail
   mount -t overlay overlay -o "lowerdir=$1,upperdir=$APART/new,workdir=$APART/work" "$1"
   cd "$1"; user=$2 group=$3; shift 3
