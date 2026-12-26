@@ -26,7 +26,7 @@ async function shots(gh, runId) {
   return out.size ? out : null;
 }
 /** 폰 사파리 → 폰 크롬 → 나머지 차례. */
-const rank = (n) => (/webkit/.test(n) ? 0 : 1) + (/-390\.png$/.test(n) ? 0 : /-3\d\d\.png$/.test(n) ? 2 : 4);
+const rank = (n) => (/-390\.png$|^mobile-/.test(n) ? 0 : /-3\d\d\.png$/.test(n) ? 2 : 4) + (/webkit/.test(n) ? 0 : 1);
 
 export function diffShots(before, after) {
   const names = [...new Set([...(before?.keys() ?? []), ...after.keys()])];
