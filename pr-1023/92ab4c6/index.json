@@ -1,0 +1,423 @@
+{
+  "schema": 1,
+  "repo": "jonghee1998/ai-orchestrator",
+  "pr": 1023,
+  "sha": "92ab4c6967a794fe882f787d4b0acbf7ba7af042",
+  "dir": "pr-1023/92ab4c6",
+  "runId": "51737967408",
+  "publishedAt": "2026-12-25T06:19:51.021Z",
+  "files": [
+    {
+      "name": "agents-webkit-390.png",
+      "path": "pr-1023/92ab4c6/agents-webkit-390.png",
+      "browser": "webkit",
+      "width": 390,
+      "route": "agents",
+      "bytes": 189039
+    },
+    {
+      "name": "agents-webkit-360.png",
+      "path": "pr-1023/92ab4c6/agents-webkit-360.png",
+      "browser": "webkit",
+      "width": 360,
+      "route": "agents",
+      "bytes": 187573
+    },
+    {
+      "name": "agents-390.png",
+      "path": "pr-1023/92ab4c6/agents-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "agents",
+      "bytes": 156324
+    },
+    {
+      "name": "agents-codex-limited-390.png",
+      "path": "pr-1023/92ab4c6/agents-codex-limited-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "agents-codex-limited",
+      "bytes": 161162
+    },
+    {
+      "name": "agents-read-390.png",
+      "path": "pr-1023/92ab4c6/agents-read-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "agents-read",
+      "bytes": 147183
+    },
+    {
+      "name": "architecture-390.png",
+      "path": "pr-1023/92ab4c6/architecture-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "architecture",
+      "bytes": 32677
+    },
+    {
+      "name": "architecture-expanded-390.png",
+      "path": "pr-1023/92ab4c6/architecture-expanded-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "architecture-expanded",
+      "bytes": 916299
+    },
+    {
+      "name": "briefing-390.png",
+      "path": "pr-1023/92ab4c6/briefing-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "briefing",
+      "bytes": 103858
+    },
+    {
+      "name": "briefing-unreadable-1-390.png",
+      "path": "pr-1023/92ab4c6/briefing-unreadable-1-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "briefing-unreadable-1",
+      "bytes": 182339
+    },
+    {
+      "name": "briefing-unreadable-2-390.png",
+      "path": "pr-1023/92ab4c6/briefing-unreadable-2-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "briefing-unreadable-2",
+      "bytes": 139888
+    },
+    {
+      "name": "patch-notes-390.png",
+      "path": "pr-1023/92ab4c6/patch-notes-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "patch-notes",
+      "bytes": 9451417,
+      "cropped": {
+        "rows": 67797,
+        "height": 136320
+      }
+    },
+    {
+      "name": "projects-390.png",
+      "path": "pr-1023/92ab4c6/projects-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "projects",
+      "bytes": 139479
+    },
+    {
+      "name": "projects-collapsed-390.png",
+      "path": "pr-1023/92ab4c6/projects-collapsed-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "projects-collapsed",
+      "bytes": 109372
+    },
+    {
+      "name": "projects-expanded-390.png",
+      "path": "pr-1023/92ab4c6/projects-expanded-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "projects-expanded",
+      "bytes": 282146
+    },
+    {
+      "name": "agents-360.png",
+      "path": "pr-1023/92ab4c6/agents-360.png",
+      "browser": "chromium",
+      "width": 360,
+      "route": "agents",
+      "bytes": 155709
+    },
+    {
+      "name": "architecture-360.png",
+      "path": "pr-1023/92ab4c6/architecture-360.png",
+      "browser": "chromium",
+      "width": 360,
+      "route": "architecture",
+      "bytes": 32505
+    },
+    {
+      "name": "architecture-expanded-360.png",
+      "path": "pr-1023/92ab4c6/architecture-expanded-360.png",
+      "browser": "chromium",
+      "width": 360,
+      "route": "architecture-expanded",
+      "bytes": 903793
+    },
+    {
+      "name": "briefing-360.png",
+      "path": "pr-1023/92ab4c6/briefing-360.png",
+      "browser": "chromium",
+      "width": 360,
+      "route": "briefing",
+      "bytes": 103573
+    },
+    {
+      "name": "patch-notes-360.png",
+      "path": "pr-1023/92ab4c6/patch-notes-360.png",
+      "browser": "chromium",
+      "width": 360,
+      "route": "patch-notes",
+      "bytes": 9458486,
+      "cropped": {
+        "rows": 71736,
+        "height": 146613
+      }
+    },
+    {
+      "name": "projects-360.png",
+      "path": "pr-1023/92ab4c6/projects-360.png",
+      "browser": "chromium",
+      "width": 360,
+      "route": "projects",
+      "bytes": 138579
+    },
+    {
+      "name": "projects-collapsed-360.png",
+      "path": "pr-1023/92ab4c6/projects-collapsed-360.png",
+      "browser": "chromium",
+      "width": 360,
+      "route": "projects-collapsed",
+      "bytes": 108571
+    },
+    {
+      "name": "projects-expanded-360.png",
+      "path": "pr-1023/92ab4c6/projects-expanded-360.png",
+      "browser": "chromium",
+      "width": 360,
+      "route": "projects-expanded",
+      "bytes": 280872
+    },
+    {
+      "name": "projects-phases-360.png",
+      "path": "pr-1023/92ab4c6/projects-phases-360.png",
+      "browser": "chromium",
+      "width": 360,
+      "route": "projects-phases",
+      "bytes": 112496
+    },
+    {
+      "name": "agents-430.png",
+      "path": "pr-1023/92ab4c6/agents-430.png",
+      "browser": "chromium",
+      "width": 430,
+      "route": "agents",
+      "bytes": 156328
+    },
+    {
+      "name": "architecture-430.png",
+      "path": "pr-1023/92ab4c6/architecture-430.png",
+      "browser": "chromium",
+      "width": 430,
+      "route": "architecture",
+      "bytes": 32572
+    },
+    {
+      "name": "architecture-expanded-430.png",
+      "path": "pr-1023/92ab4c6/architecture-expanded-430.png",
+      "browser": "chromium",
+      "width": 430,
+      "route": "architecture-expanded",
+      "bytes": 940363
+    },
+    {
+      "name": "briefing-430.png",
+      "path": "pr-1023/92ab4c6/briefing-430.png",
+      "browser": "chromium",
+      "width": 430,
+      "route": "briefing",
+      "bytes": 103872
+    },
+    {
+      "name": "projects-430.png",
+      "path": "pr-1023/92ab4c6/projects-430.png",
+      "browser": "chromium",
+      "width": 430,
+      "route": "projects",
+      "bytes": 139145
+    },
+    {
+      "name": "projects-collapsed-430.png",
+      "path": "pr-1023/92ab4c6/projects-collapsed-430.png",
+      "browser": "chromium",
+      "width": 430,
+      "route": "projects-collapsed",
+      "bytes": 109137
+    }
+  ],
+  "skipped": [
+    {
+      "name": "patch-notes-430.png",
+      "reason": "전체 크기 한도(25165824바이트)"
+    },
+    {
+      "name": "projects-expanded-430.png",
+      "reason": "전체 크기 한도(25165824바이트)"
+    }
+  ],
+  "shots": [
+    {
+      "name": "agents-360.png",
+      "pixels": "fdf33322375e1701de0957d49754a05c347626b067072e1e70d8bb32a9a1a3f4"
+    },
+    {
+      "name": "agents-390.png",
+      "pixels": "7d48b1826145c6d739871e7a97686884dfb763b8dc6996360b9da4d47707f1c7"
+    },
+    {
+      "name": "agents-430.png",
+      "pixels": "078953d4c492d3260537e7668667d0ee0a8e0af3a883785f41b92e590513bfec"
+    },
+    {
+      "name": "agents-codex-limited-390.png",
+      "pixels": "c7d9a68c12b8d7814c38758a239e175bdc09b6ba2b990e640a02901ec5ca6f0c"
+    },
+    {
+      "name": "agents-read-390.png",
+      "pixels": "5b377a30084b1d191420d9692d9b7e2d7e6a065a7d88b8d63536994da5c38810"
+    },
+    {
+      "name": "agents-webkit-360.png",
+      "pixels": "163643d560ac2bc5fa35af388dcebc669921b164ef4f931369b8bab85948b786"
+    },
+    {
+      "name": "agents-webkit-390.png",
+      "pixels": "367cee4353be5699f55c7840b70456574eeab5c914c94e9cd07c41cc8accf2b7"
+    },
+    {
+      "name": "architecture-360.png",
+      "pixels": "c3a1cd64a86f2abf06fec1ea3c9997d844be41be2b6066ec57b4fe0ef2e59512"
+    },
+    {
+      "name": "architecture-390.png",
+      "pixels": "ca266703548f3e9c468a1c70ce5c3ef28bcd0867f7ddd25be5dc3fb1c56ba454"
+    },
+    {
+      "name": "architecture-430.png",
+      "pixels": "c7ca97bde61971d0fdbe4767dfc6d53441f3c257b34639d1c38bf28308b22676"
+    },
+    {
+      "name": "architecture-expanded-360.png",
+      "pixels": "952b4e715524eac2ee17d989b1a11c898bd863455f812d3478df61b99144e30d"
+    },
+    {
+      "name": "architecture-expanded-390.png",
+      "pixels": "1e3765fc878063b46f742f6c742fc66c4920c59c73f3efd8d594bcab8c11c427"
+    },
+    {
+      "name": "architecture-expanded-430.png",
+      "pixels": "d807c4f54f70ba377365a7b7da851a64a2e9a9f8cda58c5c0e55d9653511d5ac"
+    },
+    {
+      "name": "briefing-360.png",
+      "pixels": "081cc8a4f265e30bbf4cb7b28821c1e7c7292a05f451cf0c5db239d5639ea525"
+    },
+    {
+      "name": "briefing-390.png",
+      "pixels": "b0ffb8e841d57ba51f27b757dcd97564edddd2b9910745cd853720af2fe7e8e7"
+    },
+    {
+      "name": "briefing-430.png",
+      "pixels": "d4beff75910a4d0528b4ef0f921a3f6de8439f4728477e24a56a4b2a89d38105"
+    },
+    {
+      "name": "briefing-unreadable-1-390.png",
+      "pixels": "07ef57a549dfdf049c4bf81d9c6aeda18f0a37585d820151af93e9631a910c1d"
+    },
+    {
+      "name": "briefing-unreadable-2-390.png",
+      "pixels": "27cf571474cba8f0e96fac5198bb0af615e2d028a279c5f506e9907febf4a707"
+    },
+    {
+      "name": "patch-notes-360.png",
+      "pixels": "957300caa0b9c47ac83248053ff623a78ba37930af4663d2a4df89e49e0f4c58"
+    },
+    {
+      "name": "patch-notes-390.png",
+      "pixels": "01462e79aa12646cbe5caec91d58c9276e709e6a4b365c50a320f791cb7c17e7"
+    },
+    {
+      "name": "patch-notes-430.png",
+      "pixels": "257fef26f75168bc1f2c69d26bd9e0ad73064fe5fe2769d0fcf7f0d6c59f77cf"
+    },
+    {
+      "name": "projects-360.png",
+      "pixels": "f55a1a5065716ffa035848ac72b77a533677d1845419a3379ecd0f7e93d4d1f2"
+    },
+    {
+      "name": "projects-390.png",
+      "pixels": "183c3f8abcbb4461038ed24ea4bce11af1bad62dfe097d4143bec9c170921f92"
+    },
+    {
+      "name": "projects-430.png",
+      "pixels": "de532a800d37339c48086fa5279cf6c2dc057022bda750a4959ad51052ce79a5"
+    },
+    {
+      "name": "projects-collapsed-360.png",
+      "pixels": "0837203d368076353e9c79e7578e9f7b8c731e1a7d4abdc7b5a2669f7cde6816"
+    },
+    {
+      "name": "projects-collapsed-390.png",
+      "pixels": "89956b186c6044cee19379b1c58c242aa26be6b77034b1f484ac86508cbac0c8"
+    },
+    {
+      "name": "projects-collapsed-430.png",
+      "pixels": "28e2781584c294019eccbc4adcb6dd0497efa9d375ad4dce065e95e9f9c50bb6"
+    },
+    {
+      "name": "projects-expanded-360.png",
+      "pixels": "f37063ce255d12bbe738c4eb0d89238254a039f506b836c384c31b3f56864dfb"
+    },
+    {
+      "name": "projects-expanded-390.png",
+      "pixels": "05c1c3d9c0cb9932a5c2e5472f03d2d018da38d6f845da7e3f7d08c85233f9cd"
+    },
+    {
+      "name": "projects-expanded-430.png",
+      "pixels": "495b903fedfb2d148634506a48a778920dfe9401678c14606287ae6f334dd07c"
+    },
+    {
+      "name": "projects-phases-360.png",
+      "pixels": "adbc9e7aaaf9aceb2ad4293a6069e750189118578b516dfa1e34cef5e54c3265"
+    }
+  ],
+  "covers": [
+    "src/app/agents/page.tsx",
+    "src/app/architecture/page.tsx",
+    "src/app/briefing/page.tsx",
+    "src/app/patch-notes/page.tsx",
+    "src/app/projects/page.tsx",
+    "src/components/LoginCard.tsx",
+    "src/components/icons.tsx",
+    "src/components/live/refresh.ts",
+    "src/components/live/session.ts",
+    "src/components/live/useAuthedJson.ts",
+    "src/components/orch/IdeasPanel.tsx",
+    "src/components/orch/OrchPanels.tsx",
+    "src/components/ui.tsx",
+    "src/components/workspace/Account.tsx",
+    "src/components/workspace/ArchitectureScreen.tsx",
+    "src/components/workspace/LiveScreens.tsx",
+    "src/components/workspace/ProjectArchitecture.tsx",
+    "src/components/workspace/archDiagrams.ts",
+    "src/lib/orch/agents.ts",
+    "src/lib/orch/archOpen.ts",
+    "src/lib/orch/collapse.ts",
+    "src/lib/orch/lifecycle.ts",
+    "src/lib/orch/mergeRepos.ts",
+    "src/lib/orch/model.ts",
+    "src/lib/orch/readNotes.ts",
+    "src/lib/orch/refresh.ts",
+    "src/lib/orch/switchUi.ts",
+    "src/lib/orch/weeklyLock.ts",
+    "src/lib/orch/workName.ts",
+    "src/lib/patchnotes.ts",
+    "src/lib/refresh/center.ts",
+    "src/lib/refresh/live-loader.ts",
+    "src/lib/session/client.ts",
+    "src/lib/time/kst.ts"
+  ]
+}

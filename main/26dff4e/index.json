@@ -1,0 +1,387 @@
+{
+  "schema": 1,
+  "repo": "jonghee1998/ai-orchestrator",
+  "pr": 0,
+  "sha": "26dff4ef6f79f97b9553c02ede9c506310f1b511",
+  "dir": "main/26dff4e",
+  "runId": "51510779517",
+  "publishedAt": "2026-12-24T04:41:45.861Z",
+  "files": [
+    {
+      "name": "agents-webkit-390.png",
+      "path": "main/26dff4e/agents-webkit-390.png",
+      "browser": "webkit",
+      "width": 390,
+      "route": "agents",
+      "bytes": 188843
+    },
+    {
+      "name": "agents-webkit-360.png",
+      "path": "main/26dff4e/agents-webkit-360.png",
+      "browser": "webkit",
+      "width": 360,
+      "route": "agents",
+      "bytes": 187260
+    },
+    {
+      "name": "agents-390.png",
+      "path": "main/26dff4e/agents-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "agents",
+      "bytes": 156614
+    },
+    {
+      "name": "agents-codex-limited-390.png",
+      "path": "main/26dff4e/agents-codex-limited-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "agents-codex-limited",
+      "bytes": 160706
+    },
+    {
+      "name": "agents-read-390.png",
+      "path": "main/26dff4e/agents-read-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "agents-read",
+      "bytes": 147560
+    },
+    {
+      "name": "architecture-390.png",
+      "path": "main/26dff4e/architecture-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "architecture",
+      "bytes": 32677
+    },
+    {
+      "name": "architecture-expanded-390.png",
+      "path": "main/26dff4e/architecture-expanded-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "architecture-expanded",
+      "bytes": 916299
+    },
+    {
+      "name": "briefing-390.png",
+      "path": "main/26dff4e/briefing-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "briefing",
+      "bytes": 104126
+    },
+    {
+      "name": "briefing-unreadable-1-390.png",
+      "path": "main/26dff4e/briefing-unreadable-1-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "briefing-unreadable-1",
+      "bytes": 182818
+    },
+    {
+      "name": "briefing-unreadable-2-390.png",
+      "path": "main/26dff4e/briefing-unreadable-2-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "briefing-unreadable-2",
+      "bytes": 140228
+    },
+    {
+      "name": "patch-notes-390.png",
+      "path": "main/26dff4e/patch-notes-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "patch-notes",
+      "bytes": 9505326,
+      "cropped": {
+        "rows": 67594,
+        "height": 131915
+      }
+    },
+    {
+      "name": "projects-390.png",
+      "path": "main/26dff4e/projects-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "projects",
+      "bytes": 139479
+    },
+    {
+      "name": "projects-collapsed-390.png",
+      "path": "main/26dff4e/projects-collapsed-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "projects-collapsed",
+      "bytes": 109545
+    },
+    {
+      "name": "projects-expanded-390.png",
+      "path": "main/26dff4e/projects-expanded-390.png",
+      "browser": "chromium",
+      "width": 390,
+      "route": "projects-expanded",
+      "bytes": 282259
+    },
+    {
+      "name": "agents-360.png",
+      "path": "main/26dff4e/agents-360.png",
+      "browser": "chromium",
+      "width": 360,
+      "route": "agents",
+      "bytes": 156090
+    },
+    {
+      "name": "architecture-360.png",
+      "path": "main/26dff4e/architecture-360.png",
+      "browser": "chromium",
+      "width": 360,
+      "route": "architecture",
+      "bytes": 32505
+    },
+    {
+      "name": "architecture-expanded-360.png",
+      "path": "main/26dff4e/architecture-expanded-360.png",
+      "browser": "chromium",
+      "width": 360,
+      "route": "architecture-expanded",
+      "bytes": 903793
+    },
+    {
+      "name": "briefing-360.png",
+      "path": "main/26dff4e/briefing-360.png",
+      "browser": "chromium",
+      "width": 360,
+      "route": "briefing",
+      "bytes": 103918
+    },
+    {
+      "name": "patch-notes-360.png",
+      "path": "main/26dff4e/patch-notes-360.png",
+      "browser": "chromium",
+      "width": 360,
+      "route": "patch-notes",
+      "bytes": 9501477,
+      "cropped": {
+        "rows": 71502,
+        "height": 141796
+      }
+    },
+    {
+      "name": "projects-360.png",
+      "path": "main/26dff4e/projects-360.png",
+      "browser": "chromium",
+      "width": 360,
+      "route": "projects",
+      "bytes": 138578
+    },
+    {
+      "name": "projects-collapsed-360.png",
+      "path": "main/26dff4e/projects-collapsed-360.png",
+      "browser": "chromium",
+      "width": 360,
+      "route": "projects-collapsed",
+      "bytes": 108755
+    },
+    {
+      "name": "projects-expanded-360.png",
+      "path": "main/26dff4e/projects-expanded-360.png",
+      "browser": "chromium",
+      "width": 360,
+      "route": "projects-expanded",
+      "bytes": 280981
+    },
+    {
+      "name": "projects-phases-360.png",
+      "path": "main/26dff4e/projects-phases-360.png",
+      "browser": "chromium",
+      "width": 360,
+      "route": "projects-phases",
+      "bytes": 112496
+    },
+    {
+      "name": "agents-430.png",
+      "path": "main/26dff4e/agents-430.png",
+      "browser": "chromium",
+      "width": 430,
+      "route": "agents",
+      "bytes": 156704
+    },
+    {
+      "name": "architecture-430.png",
+      "path": "main/26dff4e/architecture-430.png",
+      "browser": "chromium",
+      "width": 430,
+      "route": "architecture",
+      "bytes": 32572
+    },
+    {
+      "name": "architecture-expanded-430.png",
+      "path": "main/26dff4e/architecture-expanded-430.png",
+      "browser": "chromium",
+      "width": 430,
+      "route": "architecture-expanded",
+      "bytes": 940363
+    },
+    {
+      "name": "briefing-430.png",
+      "path": "main/26dff4e/briefing-430.png",
+      "browser": "chromium",
+      "width": 430,
+      "route": "briefing",
+      "bytes": 104339
+    },
+    {
+      "name": "projects-430.png",
+      "path": "main/26dff4e/projects-430.png",
+      "browser": "chromium",
+      "width": 430,
+      "route": "projects",
+      "bytes": 139144
+    },
+    {
+      "name": "projects-collapsed-430.png",
+      "path": "main/26dff4e/projects-collapsed-430.png",
+      "browser": "chromium",
+      "width": 430,
+      "route": "projects-collapsed",
+      "bytes": 109312
+    }
+  ],
+  "skipped": [
+    {
+      "name": "patch-notes-430.png",
+      "reason": "전체 크기 한도(25165824바이트)"
+    },
+    {
+      "name": "projects-expanded-430.png",
+      "reason": "전체 크기 한도(25165824바이트)"
+    }
+  ],
+  "shots": [
+    {
+      "name": "agents-360.png",
+      "pixels": "c7003391a0f3fd7d6bf97d009b2eee52a8319693c218cfc239920ed9d33d558e"
+    },
+    {
+      "name": "agents-390.png",
+      "pixels": "f97162b4af50517a3e4c50a7783faf3e0792af83359e0c6141d960127d3c799a"
+    },
+    {
+      "name": "agents-430.png",
+      "pixels": "2ec2b285fbeaf79964f2008d77bd680a094efc36e457ec9729dfaa370e772163"
+    },
+    {
+      "name": "agents-codex-limited-390.png",
+      "pixels": "6c453f850ee77ad63b07f362c65564bfb6c520832896a86b3ecf437d950e3ebf"
+    },
+    {
+      "name": "agents-read-390.png",
+      "pixels": "457645246fa81e4ec1c50b8645c5ed5d90763ab1847e52ee8a9a18a412728c6d"
+    },
+    {
+      "name": "agents-webkit-360.png",
+      "pixels": "05fda5bfd69303a082daed7db2e8f02124cde86d054239f59f2301f5de4bd24b"
+    },
+    {
+      "name": "agents-webkit-390.png",
+      "pixels": "7952d910141c7af451965e2bd81124caaa6538d807c636fabf80c0b1fb487367"
+    },
+    {
+      "name": "architecture-360.png",
+      "pixels": "c3a1cd64a86f2abf06fec1ea3c9997d844be41be2b6066ec57b4fe0ef2e59512"
+    },
+    {
+      "name": "architecture-390.png",
+      "pixels": "ca266703548f3e9c468a1c70ce5c3ef28bcd0867f7ddd25be5dc3fb1c56ba454"
+    },
+    {
+      "name": "architecture-430.png",
+      "pixels": "c7ca97bde61971d0fdbe4767dfc6d53441f3c257b34639d1c38bf28308b22676"
+    },
+    {
+      "name": "architecture-expanded-360.png",
+      "pixels": "952b4e715524eac2ee17d989b1a11c898bd863455f812d3478df61b99144e30d"
+    },
+    {
+      "name": "architecture-expanded-390.png",
+      "pixels": "1e3765fc878063b46f742f6c742fc66c4920c59c73f3efd8d594bcab8c11c427"
+    },
+    {
+      "name": "architecture-expanded-430.png",
+      "pixels": "d807c4f54f70ba377365a7b7da851a64a2e9a9f8cda58c5c0e55d9653511d5ac"
+    },
+    {
+      "name": "briefing-360.png",
+      "pixels": "30658a8d5485ee38ceefa9208a46b2f2de54fa1f00f3b9c11540cfb1d5bfb973"
+    },
+    {
+      "name": "briefing-390.png",
+      "pixels": "65b4e567cae04d4b850d7dcb6e3d4f3188d4b23795875ac518e56e7c2931c22a"
+    },
+    {
+      "name": "briefing-430.png",
+      "pixels": "940b22f586f9555d4fd58363bee41f0751b62196fd43227c3003449b64f74d47"
+    },
+    {
+      "name": "briefing-unreadable-1-390.png",
+      "pixels": "3f16fa810b91b61c1ccccbc162cacbcfbf4d908335da350f993f7b70a76ec59c"
+    },
+    {
+      "name": "briefing-unreadable-2-390.png",
+      "pixels": "4b7f1ef2c24396150f4891ed42b0c8e3a2e86525ce26dfc1d0632388a6e628dd"
+    },
+    {
+      "name": "patch-notes-360.png",
+      "pixels": "ed1deedfb7a71108d93b07f49a45ed0f63fed4622f619598c318f3769aefbebb"
+    },
+    {
+      "name": "patch-notes-390.png",
+      "pixels": "7619e4a262c1a38bd64c281e2fc17ee7f71ddc9a8efed98adc0fa752b2d2e86b"
+    },
+    {
+      "name": "patch-notes-430.png",
+      "pixels": "f89c0a6951e6fd83f574c1602f591ed35611a1450873508d261f0c6b9b7ac61a"
+    },
+    {
+      "name": "projects-360.png",
+      "pixels": "c23efb66a64193ced3055052c1381467c64dc9dc7a85110b5c03fdcc6b45ca79"
+    },
+    {
+      "name": "projects-390.png",
+      "pixels": "c15f91cdb3a840734ec2e4c982e8649ee464fc8939e8f79eb1d19f774c06d503"
+    },
+    {
+      "name": "projects-430.png",
+      "pixels": "3627fe883b0e7bf34e7f39d53161ae86356d84d202076ad8f9d25f262d6319ec"
+    },
+    {
+      "name": "projects-collapsed-360.png",
+      "pixels": "b8edb522a05e2643d98a0d38ea8640a0823752e02ff5842c4864789aea16e8f2"
+    },
+    {
+      "name": "projects-collapsed-390.png",
+      "pixels": "4d6864aabe4601594879c729e40c1cb7c722c702609ebfd59db556aef91338d5"
+    },
+    {
+      "name": "projects-collapsed-430.png",
+      "pixels": "0a2ef52a73ee25f59378dcebc6ebd03a6aefd10c94b4be5685d808e206ffea31"
+    },
+    {
+      "name": "projects-expanded-360.png",
+      "pixels": "00508ae399ad7ae9c4b783b96fc8d704b1348e505bc1de5f785de542d9df8f0e"
+    },
+    {
+      "name": "projects-expanded-390.png",
+      "pixels": "c544cef644604bf126cccc045c4e7ff59b176a84485e5569953a39a47eefdaff"
+    },
+    {
+      "name": "projects-expanded-430.png",
+      "pixels": "9ac004b8b70a116f9c6346a69f6112614f68c24be8b9f10fea5853ac6c371ef0"
+    },
+    {
+      "name": "projects-phases-360.png",
+      "pixels": "adbc9e7aaaf9aceb2ad4293a6069e750189118578b516dfa1e34cef5e54c3265"
+    }
+  ]
+}
