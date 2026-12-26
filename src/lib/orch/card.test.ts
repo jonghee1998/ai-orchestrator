@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
-import { cardState, isCard, parseCardRun, pastRun } from "./card";
-import past from "./past-plans.json";
+import { cardState, isCard, parseCardRun } from "./card";
+import { nowText, parseFigure, stepName, usageText } from "./figure";
 
 const body = "### 무엇을\n테두리\n\n### 지금 → 바뀐 뒤\n- 회색 → 파랑\n";
 const say = (state: object, login = "o") => ({ body: `<!-- orch-card ${JSON.stringify(state)} -->\n- 시작`, user: { login } });
@@ -77,11 +77,49 @@ test("승인: 시작을 시키지 않은 카드에만 값이 있고, 카드 글�
   for (const r of [run(["orch:go"], null), run(["orch:human"], null), run([], null, "closed")]) assert.equal(r.approve, undefined);
 });
 
-test("지난 계획은 뽑아 둔 파일에서만 읽는다: 끝난 것만, 로드맵 단계와 함께", () => {
-  const url = "https://github.com/x", repo = "jonghee1998/ai-teaching";
-  const p = pastRun(repo, { number: 347, html_url: url })!;
-  assert.deepEqual([p.status, p.phase, p.url, p.needsUser], ["done", "7", url, false]);
-  assert.deepEqual([pastRun(repo, { number: 1, html_url: url }), pastRun("o/r", { number: 347, html_url: url })], [null, null]);
-  const stopped = past["jonghee1998/Quant-Auto-Trade"].find((x) => x.status === "cancelled")!;
-  assert.equal(pastRun("jonghee1998/Quant-Auto-Trade", { number: stopped.number, html_url: url }), null);
+const NOW = 10_000_000, ago = (min: number) => NOW - min * 60_000;
+const at = (labels: string[], state: object | null, b = body) => parseCardRun("o/r", issue(labels, "open", b), state ? [say(state)] : [], NOW)!;
+
+test("구현 시작 8분, $1.10: 유형 화면·동작, 지금 단계 make, 걸린 분 8, 비용 1.1, 기록은 마지막 5줄", () => {
+  const log = ["만들기 시작", "가", "나", "다", "라", "마", "바"];
+  const r = at(["orch:run"], { phase: "make", round: 1, t0: ago(8), waited: 0, cost: 1.1, answers: { see: true, do: true, store: false, risk: false }, log });
+  assert.deepEqual([r.show, r.at, r.kinds, r.minutes, r.cost, r.retries], ["work", "make", ["see", "do"], 8, 1.1, 0]);
+  assert.deepEqual(r.log, log.slice(-5));
+  // 상태에 answers가 없으면 카드 본문의 네 답(보이는 것 예 · 하는 일 아니오 …)
+  assert.deepEqual(at(["orch:run"], { phase: "make", t0: ago(1), log: [] }, SAMPLES["만드는 중"].issue.body).kinds, ["see"]);
+  assert.equal(at(["orch:run"], { phase: "make", t0: ago(1), log: [] }, "### 지금 → 바뀐 뒤\n- 가 → 나").kinds, null, "네 답을 읽을 수 없으면 유형을 모른다");
+  // 걸린 분: 물은 때까지만 세고(ask.at), 기다린 시간(waited)은 뺀다
+  const asked = at([], { phase: "ask", t0: ago(30), waited: 5 * 60_000, ask: { kind: "stop", at: ago(10) }, log: [] });
+  assert.equal(asked.minutes, 15);
+  assert.equal(at(["orch:run"], { phase: "make", cost: 0 }).minutes, null, "시작 때를 모르면 분을 만들지 않는다");
+});
+
+test("사진 확인을 기다리는 작업: 병합 승인 단계에서 답 필요, 물은 것과 이어갈 길이 있다. 시작 전은 분·비용이 없다", () => {
+  const photo = seen("물음 final 사진");
+  assert.deepEqual([photo.show, photo.at, photo.reason, photo.next], ["ask", "final", "바뀐 화면 사진을 보고 합칠지 여쭤요", "채팅에서 답하면 이어서 진행"]);
+  // 그 밖의 상태가 어느 단계에서 어떤 모양인가: [모양, 그림의 단계, 분이 있나]
+  const want: Record<string, [string, string | null, boolean]> = {
+    "시작 안 함": ["approve", "check", false], "시작 시킴": ["queue", "check", false], "잠겨서 시작 못 함": ["queue", "check", false],
+    "만드는 중": ["work", "make", true], "검수 중": ["work", "review", true], "마무리 중": ["work", "merge", true], "두 번째로 고치는 중": ["work", "make", true],
+    "한도를 기다림": ["limit", "make", true], "사용자가 멈춤": ["stop", "make", true],
+    "물음 card": ["ask", "check", true], "물음 before": ["ask", "before", true], "물음 stop": ["ask", "make", true], "물음 rise": ["ask", "make", true],
+    "물음 stuck": ["ask", "make", true], "물음 big": ["ask", "make", true], "물음 final 위험": ["ask", "final", true], "물음에 답함": ["got", "make", true],
+  };
+  const got = Object.fromEntries(Object.keys(want).map((k) => { const r = seen(k); return [k, [r.show, r.at, r.minutes !== null]]; }));
+  assert.deepEqual(got, want);
+  assert.equal(seen("시작 시킴").cost, null);
+  assert.deepEqual([run(["orch:run"], { phase: "plan" }).show, run(["orch:run"], { phase: "plan" }).at], ["unknown", null]);
+});
+
+test("시안에 없는 상태의 글: 한도 기다림·멈춤은 '· 단계', 시작 전은 분·비용 없음, 모르는 상태는 상태 글, 비용이 0이면 분만", () => {
+  const f = parseFigure(fs.readFileSync("scripts/screens/figure.json", "utf8"));
+  const text = (name: string) => { const r = seen(name); return [nowText(r, stepName(f, r.at)), usageText(r)]; };
+  assert.deepEqual(text("한도를 기다림"), ["한도 기다림 · 구현", "6분"]);
+  assert.deepEqual(text("사용자가 멈춤"), ["멈춤 · 구현", "7분"]);
+  assert.deepEqual(text("시작 안 함"), ["승인 대기", null]);
+  assert.deepEqual(text("시작 시킴"), ["차례 기다림", null]);
+  assert.deepEqual(text("물음 final 사진"), ["답 필요 · 병합 승인", "6분"]);
+  const odd = run(["orch:run"], { phase: "plan" });
+  assert.deepEqual([nowText(odd, null), usageText(odd)], ["모르는 상태 plan", null]);
+  assert.deepEqual([usageText({ show: "work", minutes: 8.2, cost: 1.1 }), usageText({ show: "work", minutes: null, cost: 0 }), nowText({ show: "limit", statusLabel: "x" }, null)], ["8분 · $1.10", "확인하지 못했어요", "한도 기다림"]);
 });

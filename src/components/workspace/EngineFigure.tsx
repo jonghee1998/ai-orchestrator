@@ -4,6 +4,7 @@
 import { Fragment, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Card } from "@/components/ui";
 import { useAuthedJson } from "@/components/live/useAuthedJson";
+import { BottomSheet, SheetHead } from "./BottomSheet";
 import { keepFigure, layout, pathOf, rowSteps, type Box, type Figure, type FigureAnswer, type FigureHead, type FigureSection, type FigureStep, type FigureType, type SheetRow, type Who } from "@/lib/orch/figure";
 
 const ICONS: Record<Who | "close" | "go", ReactNode> = {
@@ -133,8 +134,7 @@ function SheetCell({ row }: { row: SheetRow }) {
 /** 그림 하나와 그 판. open은 판이 열린 칸. */
 export function FigureView({ f, open, setOpen }: { f: Figure; open: string | null; setOpen: (id: string | null) => void }) {
   const [sel, setSel] = useState<string[]>([]);
-  const [navHeight, setNavHeight] = useState(0);
-  const root = useRef<HTMLDivElement>(null), sheet = useRef<HTMLElement>(null), sheetId = useId();
+  const root = useRef<HTMLDivElement>(null), sheetId = useId();
   const s = [...f.sections.flatMap((x) => [...x.types.map((t) => ({ ...t, id: t.key })), ...x.steps]), ...f.common.flatMap((c) => c.items)].find((x) => x.id === open);
   const buttonOf = (id: string) => root.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
   const show = (id: string) => setOpen(id === open ? null : id);
@@ -144,28 +144,7 @@ export function FigureView({ f, open, setOpen }: { f: Figure; open: string | nul
     setSel(on ? sel.filter((k) => k !== key) : section.pick === "one" ? [key] : [...sel, key]);
     setOpen(on ? (open === key ? null : open) : key);
   }
-
-  // 판은 하단 탭 바로 위에 뜬다. 탭 높이는 기기(홈 표시줄)마다 달라 재서 쓴다.
-  useEffect(() => {
-    const nav = document.querySelector<HTMLElement>('nav[aria-label="주 메뉴"]');
-    if (!nav) return;
-    const ro = new ResizeObserver(() => setNavHeight(nav.getBoundingClientRect().height));
-    ro.observe(nav, { box: "border-box" });
-    return () => ro.disconnect();
-  }, []);
-  // 판을 열면 맨 위부터 보이고, 누른 칸이 판에 가리면 보이는 곳까지 올린다.
-  useEffect(() => {
-    if (!open || !sheet.current) return;
-    sheet.current.scrollTop = 0;
-    const b = buttonOf(open)?.getBoundingClientRect(), top = sheet.current.getBoundingClientRect().top;
-    if (b && (b.bottom > top - 16 || b.top < 12)) window.scrollBy({ top: b.bottom - top + 48, behavior: matchMedia("(prefers-reduced-motion:reduce)").matches ? "auto" : "smooth" });
-  }, [open]);
-  useEffect(() => {
-    if (!open) return;
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(null); };
-    document.addEventListener("keydown", esc);
-    return () => document.removeEventListener("keydown", esc);
-  }, [open, setOpen]);
+  const close = () => { setOpen(null); if (s) buttonOf(s.id)?.focus({ preventScroll: true }); };
 
   return (
     <div ref={root} className="space-y-3 text-[14px] leading-[1.45] tracking-[-0.01em]">
@@ -185,35 +164,36 @@ export function FigureView({ f, open, setOpen }: { f: Figure; open: string | nul
           </Card>
         </section>
       ))}
-      <style>{"@keyframes figure-sheet-up{from{transform:translateY(24px)}}"}</style>
-      <section ref={sheet} id={sheetId} data-testid="figure-sheet" hidden={!s} aria-live="polite" style={{ bottom: navHeight }}
-        className="fixed inset-x-0 z-10 mx-auto max-h-[min(330px,52vh)] max-w-app animate-[figure-sheet-up_.2s_cubic-bezier(.16,1,.3,1)] overflow-y-auto overscroll-contain rounded-t-[18px] bg-bg-card pb-4 pl-4 pr-2 pt-1.5 shadow-[0_-1px_2px_rgba(17,20,24,.05),0_-8px_28px_rgba(17,20,24,.12)] motion-reduce:animate-none">
+      <BottomSheet id={sheetId} testId="figure-sheet" open={s ? s.id : null} onClose={close} anchor={() => (open ? buttonOf(open) : null)}>
         {s && (
           <>
-            <div className="flex items-center gap-2">
-              <h2 className="text-[18px] font-[750] tracking-[-0.02em]">{s.name}</h2>
-              <p className="flex-1 text-[12px] text-text-muted">{s.by}</p>
-              <button type="button" aria-label="닫기" onClick={() => { setOpen(null); buttonOf(s.id)?.focus({ preventScroll: true }); }} className="grid h-11 w-11 shrink-0 place-items-center text-text-muted"><Icon name="close" /></button>
-            </div>
+            <SheetHead title={s.name} sub={s.by} onClose={close} />
             <dl className="grid grid-cols-[64px_1fr] gap-x-2 gap-y-[9px] pr-2">
               {s.sheet.map((r, i) => <Fragment key={i}><dt className="text-[12px] leading-5 text-text-muted">{r.name}</dt><SheetCell row={r} /></Fragment>)}
             </dl>
           </>
         )}
-      </section>
+      </BottomSheet>
     </div>
   );
 }
 
-/** open(판이 열린 칸)은 화면이 들고 있다: 판이 떠 있는 동안 화면 맨 아래에 여백을 두기 위해서다. */
-export function EngineFigure({ open, setOpen }: { open: string | null; setOpen: (id: string | null) => void }) {
+/** 그림 자료를 읽는 훅(구조 탭과 프로젝트 탭이 같이 쓴다). loading: 처음 읽는 중. figure: 읽은 그림(다시 읽기에 실패해도 마지막 것). why: 읽지 못했을 때의 까닭(그림이 있어도 새로 읽기에 실패했으면 있다). */
+export function useEngineFigure(): { loading: boolean; figure: Figure | null; why: string | null } {
   const { state, error } = useAuthedJson<FigureAnswer>("/api/engine-figure", (status, body) => {
     const j = body as FigureAnswer | null;
     return status === 200 && j && (j.figure || j.error) ? j : null;
   }, undefined, { merge: (prev, next) => ({ data: keepFigure(prev, next), stale: false }) });
-  if (state.kind === "loading") return <Card><p className="text-[13px] text-text-muted" data-testid="figure-state">엔진 구조를 불러오는 중입니다.</p></Card>;
+  if (state.kind === "loading") return { loading: true, figure: null, why: null };
   const figure = state.kind === "ok" ? state.data.figure : null;
   const why = error ?? (state.kind === "ok" ? state.data.error : state.kind === "error" ? state.detail : state.kind === "unconfigured" ? "서버 설정 없음" : "로그인 필요");
+  return { loading: false, figure, why: why || (figure ? null : "읽지 못함") };
+}
+
+/** open(판이 열린 칸)은 화면이 들고 있다: 판이 떠 있는 동안 화면 맨 아래에 여백을 두기 위해서다. */
+export function EngineFigure({ open, setOpen }: { open: string | null; setOpen: (id: string | null) => void }) {
+  const { loading, figure, why } = useEngineFigure();
+  if (loading) return <Card><p className="text-[13px] text-text-muted" data-testid="figure-state">엔진 구조를 불러오는 중입니다.</p></Card>;
   if (!figure) return <Card><p className="text-[13px] text-danger" data-testid="figure-state">엔진 구조 읽기 실패 · {why}</p></Card>;
   return (
     <>

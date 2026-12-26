@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
 import path from "node:path";
-import { ROADMAP_APP_LABEL_MAX, appFromEnv, ROADMAP_NOTE_MAX, ROADMAP_TITLE_MAX, SELF_REPO, phaseStatus, deployEveryFromVars, isSelfRepo, parseRoadmap, roadmapCount, type OrchRun, type OrchStatus, type RoadmapItem } from "./model";
+import { ROADMAP_APP_LABEL_MAX, appFromEnv, ROADMAP_NOTE_MAX, ROADMAP_TITLE_MAX, SELF_REPO, phaseStatus, deployEveryFromVars, isSelfRepo, parseRoadmap, roadmapCount, roadmapLine, type OrchRun, type OrchStatus, type RoadmapItem } from "./model";
 import { readRepo } from "./github";
 
 const REPO = "o/r";
@@ -262,4 +262,13 @@ test("phaseStatus: run status overrides, no run keeps value, cancelled keeps, in
   const out = phaseStatus(input, [run(5, "done")]);
   assert.equal(JSON.stringify(input), snap);
   assert.notEqual(out[0], input[0]);
+});
+
+test("로드맵 줄 글: 진행 단계가 있으면 'N단계 중 k단계'(끝나지 않은 첫 단계), 다 끝나면 모두 완료, 없으면 인프라·확장 개수", () => {
+  const ph = (...st: RoadmapItem["status"][]): RoadmapItem[] => st.map((status, i) => ({ id: `P${i + 1}`, title: `단계${i + 1}`, status, note: null, ref: null, tasks: [] }));
+  const rm = (phases: RoadmapItem[], setup: RoadmapItem[] = [], expansion: RoadmapItem[] = []) => ({ setup, expansion, phases });
+  assert.equal(roadmapLine(rm(ph("done", "done", "doing", "todo", "todo")), []), "5단계 중 3단계");
+  assert.equal(roadmapLine(rm(ph("done", "na", "todo")), []), "3단계 중 3단계");
+  assert.equal(roadmapLine(rm(ph("done", "done")), []), "2단계 모두 완료");
+  assert.equal(roadmapLine(rm([], ph("done", "doing", "todo", "na"), ph("todo", "todo")), []), "인프라 1/3 · 확장 0/2");
 });

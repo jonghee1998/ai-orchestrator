@@ -26,7 +26,7 @@ rounded:
 
 # Design System: AI Orchestrator
 
-2026-11-22 사용자가 확정한 밝은 디자인입니다. 정답 시안은 **`docs/design/projects-mock.html`**(HTML)과 `docs/design/projects-mock.png`(390px 캡처)입니다. 값(색·크기·간격·문구)은 시안에서 그대로 옮깁니다. 시안의 #285·#267·#268은 예시 데이터입니다. 문서와 코드가 다르면 코드가 기준입니다. `scripts/design-docs.test.mjs`가 색 토큰과 globals.css 고정값이 코드와 같은지 검사합니다.
+2026-11-22 사용자가 확정한 밝은 디자인입니다. 정답 시안은 **`docs/design/projects-mock.html`**(HTML, 프로젝트 탭은 2026-12-26 다시 확정)입니다. 옛 390px 캡처는 지웠습니다. 값(색·크기·간격·문구)은 시안에서 그대로 옮깁니다. 시안의 #285·#267·#268은 예시 데이터입니다. 문서와 코드가 다르면 코드가 기준입니다. `scripts/design-docs.test.mjs`가 색 토큰과 globals.css 고정값이 코드와 같은지 검사합니다.
 
 출처 약어:
 
@@ -37,6 +37,8 @@ rounded:
 - `src/components/icons.tsx` — 공용 SVG 아이콘, 상태 아이콘
 - `src/components/BottomNav.tsx` — 하단 탭
 - `src/components/orch/OrchPanels.tsx` — 작업 카드, tone 함수, 버튼, 스위치, 접기, 사용량 막대
+- `src/components/orch/ProjectCards.tsx` — 프로젝트 탭의 프로젝트 카드(작업 칸·막대·줄 셋)와 판 안의 글
+- `src/components/workspace/BottomSheet.tsx` — 하단 탭 위에 뜨는 판의 틀(구조 탭과 프로젝트 탭이 같이 씀)
 
 ## Overview
 
@@ -173,7 +175,7 @@ Card만 옅은 그림자를 씁니다: `0 1px 2px rgba(17,20,24,.04), 0 4px 16px
 | 그 밖 (진행 중 등) | `bg-accent-dim text-accent` |
 
 - 저절로 이어질 멈춤(blockedWait `pm`·`resume`)은 '멈춤 · PM 진단 대기'·'멈춤 · 재개 대기'로 쓰고, 사용자 확인 필요 수에는 세지 않지만 '결정 필요' 목록에는 남긴다. 다음 글에 `orch:go` 안내는 없다. blockedWait가 없는 blocked(시각을 못 읽은 값 포함)는 '중단 · 판단 필요' 빨간 배지.
-- 대기(held)가 있는 작업은 단계 줄 글머리에 '대기 · '를 붙인다(구현·검수·수정·재검수 중일 때만).
+- 프로젝트 탭 작업 칸: '지금' 글은 그림의 단계 이름(파랑), 답이 필요하면 갈색 칸에 '답 필요 · 병합 승인', 한도 기다림·사용자가 멈춤은 '한도 기다림 · 구현'·'멈춤 · 구현' 회색 글, 모르는 상태는 빨강. 막대는 그 작업이 거치는 단계 수만큼 칸이 있고(단계 줄 이야기는 구조 탭의 엔진 그림 자료 하나에서만 옴), 지난 칸 검정 · 지금 칸 파랑(답이 필요하면 갈색) · 나머지 회색이다.
 
 ### 계획 감사 배지 (`BADGE_TONE`)
 

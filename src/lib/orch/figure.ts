@@ -1,5 +1,6 @@
 // 구조 탭의 그림(엔진과 프로젝트): figure.json의 타입, 모양 확인, 자리 잡기. 엔진은 허브 engine-live 갈래의 engine/figure.json, 프로젝트는 각 저장소의 docs/figure.json.
 // 글·차례·건너뛰는 단계는 모두 자료에 있고, 여기서는 확인하고 자리만 잡는다. 순수 함수.
+import type { OrchRun } from "./model";
 
 export const WHO = ["user", "ai", "app"] as const;
 export type Who = (typeof WHO)[number];
@@ -144,6 +145,58 @@ export const keepFigure = (prev: FigureAnswer, next: FigureAnswer): FigureAnswer
 
 /** 고른 유형의 길. 길을 고르는 구역이 아니면 undefined. */
 export const pathOf = (s: FigureSection, sel: readonly string[]): FigurePath | undefined => s.paths?.[s.types.map((t) => t.key).filter((k) => sel.includes(k)).join(",")];
+
+/** 작업 칸의 막대 한 칸: 같은 번호의 단계는 한 칸(이름은 ' · '로 이음). ids는 그 칸에 든 단계. */
+export type BarCell = { ids: string[]; name: string };
+
+/**
+ * 그 유형(see·do·store·risk 가운데 '예'인 것)의 일이 거치는 길을 막대 칸으로: 길을 고르는 구역(pick)의 pathOf(...).num 차례대로.
+ * 길에 num이 없거나 자료에 그 유형의 길이 없으면 null(막대와 단계 목록 없이 지금 상태 글만).
+ */
+export function barOf(f: Figure, kinds: readonly string[]): BarCell[] | null {
+  const section = f.sections.find((s) => s.pick), num = section && pathOf(section, kinds)?.num;
+  if (!section || !num) return null;
+  const name = (id: string) => section.steps.find((x) => x.id === id)?.name ?? id;
+  const cells = new Map<number, string[]>();
+  for (const [id, n] of Object.entries(num)) cells.set(n, [...(cells.get(n) ?? []), id]);
+  return [...cells].sort((a, b) => a[0] - b[0]).map(([, ids]) => ({ ids, name: ids.map(name).join(" · ") }));
+}
+
+/** 지금 단계 at가 든 막대 칸의 차례(0부터). 검수(review)가 길에 없으면 자동 검사(ci)로 본다. 어디에도 없으면 -1. */
+export function cellOf(bar: readonly BarCell[], at: string | null): number {
+  const find = (id: string) => bar.findIndex((c) => c.ids.includes(id));
+  const i = at === null ? -1 : find(at);
+  return i >= 0 || at !== "review" ? i : find("ci");
+}
+
+/** 단계 id의 이름(그림의 어느 구역이든). */
+export const stepName = (f: Figure, id: string | null): string | null => f.sections.flatMap((s) => s.steps).find((x) => x.id === id)?.name ?? null;
+/** 유형 key의 이름(화면·동작 …). */
+export const typeName = (f: Figure, key: string): string => f.sections.flatMap((s) => s.types).find((t) => t.key === key)?.name ?? key;
+
+/** 막대에 지금 칸을 칠하는 작업인가(시작 전이거나 모르는 상태면 모두 빈 칸). */
+export const lit = (r: Pick<OrchRun, "show">): boolean => !["approve", "queue", "unknown"].includes(r.show);
+
+/** 작업 칸의 '지금' 글. step은 그림에서 읽은 지금 단계의 이름(그림을 못 읽었으면 null: 상태 글만). */
+export function nowText(r: Pick<OrchRun, "show" | "statusLabel">, step: string | null): string {
+  switch (r.show) {
+    case "ask": return `답 필요 · ${step ?? r.statusLabel}`;
+    case "got": return step ? `답 받음 · ${step}` : r.statusLabel;
+    case "limit": return step ? `한도 기다림 · ${step}` : "한도 기다림";
+    case "stop": return step ? `멈춤 · ${step}` : "멈춤";
+    case "approve": return "승인 대기";
+    case "queue": return "차례 기다림";
+    case "unknown": return r.statusLabel;
+    default: return step ?? r.statusLabel;
+  }
+}
+
+/** '8분 · $1.10', 비용이 아직 0이면 '8분'. 시작 전이면 없다. 시간을 모르면 '확인하지 못했어요'. */
+export function usageText(r: Pick<OrchRun, "show" | "minutes" | "cost">): string | null {
+  if (!lit(r)) return null;
+  const time = r.minutes === null ? "확인하지 못했어요" : `${Math.round(r.minutes)}분`;
+  return r.cost ? `${time} · $${r.cost.toFixed(2)}` : time;
+}
 
 export type Box = { x: number; y: number; w: number; h: number };
 export type FigureHead = [x: number, y: number, way: "down" | "up" | "right" | "left"];

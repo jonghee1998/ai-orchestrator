@@ -119,7 +119,7 @@
     {
       "id": "로드맵·구조 형식",
       "when": [
-        "src/lib/orch/lifecycle.ts",
+        "src/components/orch/ProjectCards.tsx",
         "src/app/api/architecture/**"
       ],
       "except": [

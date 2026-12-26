@@ -3,9 +3,7 @@ import test from "node:test";
 import fs from "node:fs";
 import path from "node:path";
 import { AGENT_ORDER, activeAgents, agentMeta, projectWorks, type AgentItem, type AgentRow } from "./agents";
-import { stageBoard } from "./lifecycle";
-import { parseAiJobs, plannerRuns, type Idea } from "./model";
-import { parseCardRun } from "./card";
+import { parseAiJobs, plannerRuns } from "./model";
 import { idleGroups, idleProjectText } from "./readNotes";
 import { NAME_LINE_MAX, issueName, jobName, plainOf, workName } from "./workName";
 
@@ -112,12 +110,6 @@ test("idleProjectText: 그 프로젝트를 못 읽었을 때만 확인 불가, �
   assert.equal(idleProjectText(undefined), "쉬는 중");
 });
 
-test("lifecycle: stageBoard title은 카드 이름, 아이디어는 제목", () => {
-  const idea: Idea = { repo: REPO, number: 9, url: "u9", title: "아이디어 제목", mine: "", createdAt: null, closed: false, status: "collecting", review: null };
-  const card = parseCardRun(REPO, { number: 7, html_url: "u7", title: `[카드] ${PLAIN}`, body: "### 지금 → 바뀐 뒤\n가 → 나", state: "open", user: { login: "o" } }, [])!;
-  assert.deepEqual(stageBoard({ runs: [card], ideas: [idea] }).flatMap((c) => c.items).map((i) => [i.kind, i.title]), [["idea", "아이디어 제목"], ["run", PLAIN]]);
-});
-
 test("OrchPanels 원문: 작업 이름은 WorkName 안에서만 그리고 자르는 클래스가 없다", () => {
   const src = fs.readFileSync(path.join(process.cwd(), "src/components/orch/OrchPanels.tsx"), "utf8");
   const CUT = /truncate|line-clamp|text-ellipsis|overflow-hidden|whitespace-nowrap/;
@@ -126,19 +118,23 @@ test("OrchPanels 원문: 작업 이름은 WorkName 안에서만 그리고 자르
   assert.doesNotMatch(def, CUT);
   assert.match(def, /data-testid="orch-work-name"/);
   assert.match(def, /min-w-0 break-words/);
-  // 쓰는 자리 다섯: 지금 일하는 AI · 결정 필요 · 승인 대기 계획 · 프로젝트 작업 카드 · 단계 묶음 항목
+  // 쓰는 자리 셋: 지금 일하는 AI · 결정 필요 · 승인 대기 계획 (프로젝트 탭의 작업 칸은 ProjectCards.tsx)
   const uses = [...src.matchAll(/<WorkName\b([^>]*)>([^<]*)<\/WorkName>/g)];
-  assert.deepEqual(uses.map((m) => m[2]).sort(), ["#{number} {item.title}", "{it.name}", "{item.title}", "{r.name}", "{r.name}"]);
+  assert.deepEqual(uses.map((m) => m[2]).sort(), ["{it.name}", "{r.name}", "{r.name}"]);
   // '지금 일하는 AI'만 한 줄이고, 누르면 온전히 펴진다
   for (const m of uses) {
     if (m[2] === "{it.name}") assert.match(m[1], /"truncate .*group-open:whitespace-normal"/, m[0]);
     else assert.doesNotMatch(m[1], CUT, m[0]);
   }
   // WorkName 밖에서는 '목표' 줄을 보일지 비교할 때만 쓴다
-  const rest = src.replace(/<WorkName\b[^>]*>[^<]*<\/WorkName>/g, "").replace(/\b(r|p)\.goal !== \1\.name\b/g, "");
+  const rest = src.replace(/<WorkName\b[^>]*>[^<]*<\/WorkName>/g, "");
   assert.doesNotMatch(rest, /\b(r|p|it|b)\.name\b|\bitem\.title\b/);
-  assert.equal(src.match(/\{(r|p)\.goal !== \1\.name && <p className="[^"]*break-words text-xs text-text-muted">목표 · \{\1\.goal\}<\/p>\}/g)?.length, 1, "RunDetails의 목표 줄");
-  assert.equal(src.match(/\{(r|p)\.goal\}/g)?.length, 1, "goal은 목표 줄에서만 그린다");
+  assert.equal(src.match(/\{(r|p)\.goal\}/g)?.length ?? 0, 0, "goal은 화면에 그리지 않는다");
+  // 프로젝트 탭의 작업 칸도 이름을 자르지 않는다
+  const card = fs.readFileSync(path.join(process.cwd(), "src/components/orch/ProjectCards.tsx"), "utf8");
+  const tag = /<b data-testid="orch-work-name"[^>]*>/.exec(card)?.[0];
+  assert.ok(tag, "작업 칸 이름");
+  assert.doesNotMatch(tag, CUT);
   // '지금 일하는 AI'의 긴 설명은 접힌 곳(</summary> 뒤)에만 있다
   assert.match(src, /<span className="min-w-0 break-words">\{short\(p\.repo\)\}<\/span>/, "프로젝트 이름은 저장소 이름 그대로(줄임말 금지, 사용자 12-24)");
   const work = /\nfunction AgentWork\([\s\S]*?\n\}\n/.exec(src)?.[0] ?? "";

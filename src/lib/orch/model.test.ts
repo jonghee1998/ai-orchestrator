@@ -309,11 +309,9 @@ test("plannerAgentOf: 정상 응답이지만 일하는 AI 없음", () => {
   assert.deepEqual(plannerAgentOf({ jobs: [{ status: "completed" }, { status: "in_progress", steps: [{ name: "Claude b", status: "in_progress" }] }] }), { ok: true, agent: "claude" });
 });
 
-import { stepRef, runStepText } from "./model";
+import { runStepText } from "./model";
 
-test("stepRef·runStepText: 글자 그대로", () => {
-  assert.equal(stepRef(2, 3), "Step 2/3");
-  assert.equal(stepRef(2, 0), "Step 2");
+test("runStepText: 글자 그대로", () => {
   assert.equal(runStepText({ status: "waiting", nowSteps: [], total: 4, passed: 0 }), "4개 스텝");
   assert.equal(runStepText({ status: "reviewing", nowSteps: [2], total: 2, passed: 1 }), "스텝 1/2 통과 · 지금 2번");
   assert.equal(runStepText({ status: "done", nowSteps: [], total: 2, passed: 2 }), "스텝 2/2 통과");

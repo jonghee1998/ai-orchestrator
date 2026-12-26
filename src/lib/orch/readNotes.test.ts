@@ -6,7 +6,6 @@ import { AGENT_ORDER } from "./agents";
 import type { UsageView } from "./model";
 import { PATCH_NOTES } from "../patchnotes";
 import {
-  columnUnknown, phaseHeadText, phaseUpcomingText, remainingHeadText,
   agentsReadLines, decisionsCountText, decisionsEmptyText, idleText, retroEmptyText, runsReadLines, usageEmptyText, usageReadLines,
 } from "./readNotes";
 
@@ -86,51 +85,6 @@ test("readNotes: docs/changes에 DESIGN.md를 가리키는 engine false 기록�
   assert.ok(hit.length >= 1);
 });
 
-const ERRS = { none: {}, runs: { runsError: "HTTP 500" }, ideas: { ideasError: "배열 아님" } };
-
-test("readNotes: columnUnknown 표", () => {
-  // 칸 1(검토)=ideasError, 2·3·4(계획·개발·통합)=runsError
-  const want: Record<string, boolean[]> = {
-    none: [false, false, false, false],
-    runs: [false, true, true, true],
-    ideas: [true, false, false, false],
-  };
-  let count = 0;
-  for (const [name, e] of Object.entries(ERRS)) for (const n of [1, 2, 3, 4]) {
-    assert.equal(columnUnknown(e, n), want[name][n - 1], `${name} 칸${n}`);
-    count++;
-  }
-  assert.equal(count, 12);
-  assert.equal(columnUnknown({ runsError: null, ideasError: null }, 2), false);
-  assert.equal(columnUnknown({ runsError: "   " }, 2), true, "공백만 있는 글자도 오류 글자");
-});
-
-test("readNotes: remainingHeadText 글자 그대로", () => {
-  const rows: [string, object][] = [["none", {}], ["runs", ERRS.runs]];
-  const want = (left: number | null, unknown: boolean) =>
-    left === null ? (unknown ? "남은 할 일 확인 불가" : "남은 할 일 없음") : unknown ? `남은 할 일 ${left}과정 · 일부 확인 불가` : `남은 할 일 ${left}과정`;
-  for (const left of [null, 0, 26]) for (const [name, e] of rows) assert.equal(remainingHeadText(left, e), want(left, name !== "none"), `${left} ${name}`);
-  assert.equal(remainingHeadText(null, {}), "남은 할 일 없음");
-  assert.equal(remainingHeadText(26, {}), "남은 할 일 26과정");
-  assert.equal(remainingHeadText(0, {}), "남은 할 일 0과정");
-  assert.equal(remainingHeadText(26, ERRS.runs), "남은 할 일 26과정 · 일부 확인 불가");
-  // ideasError만 있으면 모름으로 치지 않는다
-  assert.equal(remainingHeadText(null, ERRS.ideas), "남은 할 일 없음");
-  assert.equal(remainingHeadText(26, ERRS.ideas), "남은 할 일 26과정");
-});
-
-test("readNotes: phaseHeadText 네 경우와 phaseUpcomingText", () => {
-  const c = { done: 2, total: 6 };
-  assert.equal(phaseHeadText(c, false, {}), "");
-  assert.equal(phaseHeadText(c, false, ERRS.runs), "");
-  assert.equal(phaseHeadText(c, true, {}), "단계 2/6 완료 · ");
-  assert.equal(phaseHeadText(c, true, ERRS.runs), "단계 확인 불가 · ");
-  assert.equal(phaseHeadText(c, true, ERRS.ideas), "단계 2/6 완료 · ");
-  assert.equal(phaseUpcomingText(ERRS.runs), "확인 불가");
-  assert.equal(phaseUpcomingText({}), "예정");
-  assert.equal(phaseUpcomingText(ERRS.ideas), "예정");
-});
-
 // 숫자별 비교: a<b면 음수
 const cmpVer = (a: string, b: string) => {
   const x = a.split(".").map(Number);
@@ -168,17 +122,11 @@ test("readNotes: 문서 표 — 프로젝트 행", () => {
   const read = (p: string) => fs.readFileSync(path.join(process.cwd(), p), "utf8");
   const row = read("docs/ORCH_MANUAL.md").split("\n").filter((l) => l.startsWith("| 프로젝트 |"));
   assert.equal(row.length, 1);
-  for (const t of ["남은 할 일 확인 불가", "단계 확인 불가"]) assert.ok(row[0].includes(t), t);
+  for (const t of ["작업 불러오기 실패", "확인 불가", "읽기 실패"]) assert.ok(row[0].includes(t), t);
 });
 
-test("readNotes: 소스 — 칸·줄 모름 표시", () => {
-  for (const f of ["columnUnknown(", "remainingHeadText(", "phaseHeadText(", "phaseUpcomingText("]) assert.ok(panels.includes(f), f);
-  for (const t of ["개발 남은 일 확인 불가", "일부 확인 불가", "읽지 못해 확인할 수 없습니다"]) assert.ok(panels.includes(t), t);
-  // StageProcess는 모름이고 항목 0개면 그려지지 않는다
-  assert.match(panels, /const unknown = columnUnknown\(v, c\.n\) && c\.items\.length === 0;/);
-  assert.match(panels, /\{!unknown && <StageProcess c=\{c\} \/>\}/);
-  assert.match(panels, /unknown \? "\?" : c\.items\.length/);
-  assert.match(panels, /unknown \? "\?" : n \?\? 0/);
-  // 정상일 때 글은 그대로
-  for (const t of ["개발 남은 일 없음", "이 단계에서 남은 일 없음", "지금 없음", "예정 단계", "단계별"]) assert.ok(panels.includes(t), t);
+test("readNotes: 소스 — 프로젝트 탭은 못 읽은 것을 없음이라 하지 않는다", () => {
+  const cards = fs.readFileSync(path.join(process.cwd(), "src/components/orch/ProjectCards.tsx"), "utf8");
+  for (const t of ["작업 불러오기 실패 · ", "아이디어 불러오기 실패 · ", "로드맵 읽기 실패 · ", "단계 읽기 실패 · ", "확인 불가", "읽기 실패", "진행 중인 작업 없음"]) assert.ok(cards.includes(t), t);
+  assert.match(cards, /v\.runsError \? <p[^>]*text-danger[^>]*>작업 불러오기 실패/);
 });
