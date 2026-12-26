@@ -1,6 +1,6 @@
 # 아이디어함: 소유자가 쓴 "[idea] 항목" Issue(본문 = 사용자 의견)에 Codex와 Claude(PM)가 의견을 내고 종합 의견 댓글 1개를 남긴다.
 # 읽기 전용(코드 변경 없음). Codex를 못 쓰면 Claude 의견만으로 종합하고 "Codex 의견 대기"로 표시 → Codex가 되면 다시 실행(force 없이도 채움).
-# Codex 로그인은 usage·plan-review와 같은 암호화 캐시를 쓰므로 Codex 스텝 앞뒤에서 잠금(codex-lock.mjs)을 잡는다(2.17.0).
+# Codex 로그인은 엔진의 `run: login`으로 꺼내 쓰기만 한다(새로 받는 곳은 엔진의 desk 하나).
 name: idea-review
 run-name: "idea-review #${{ inputs.issue || github.event.issue.number }}"
 
@@ -22,8 +22,7 @@ jobs:
       (startsWith(github.event.issue.title, '[idea]') &&
        github.event.issue.user.login == github.repository_owner &&
        github.event.sender.login == github.repository_owner)
-    # Job-level so events this job skips never take the pending slot. 2.17.0: per idea — the Codex steps take
-    # the codex-lock.mjs lock instead of the shared orch-usage group.
+    # Job-level so events this job skips never take the pending slot.
     concurrency:
       group: idea-review-${{ inputs.issue || github.event.issue.number }}
       cancel-in-progress: false
@@ -32,7 +31,6 @@ jobs:
     permissions:
       contents: read
       issues: write
-      actions: write   # prune old encrypted-login cache entries
       id-token: write  # claude-code-action
     steps:
       - uses: actions/checkout@v4
@@ -65,78 +63,24 @@ jobs:
           ALLOW_REASON: ${{ steps.allow.outputs.reason }}
 
       # ---- Codex opinion (read-only sandbox)
-      - name: codex CLI 0.177.1 (cache)
+      - name: Codex login
         if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.codex == 'true'
-        uses: actions/cache@v4
-        with:
-          path: ~/.orch-cli/codex
-          key: orch-cli-codex-0.177.1-${{ runner.os }}-${{ runner.arch }}
-      - name: codex CLI 0.177.1 (install if not cached)
-        if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.codex == 'true'
-        env:
-          CLI_VERSION: '0.177.1'
-        run: |
-          [ -x ~/.orch-cli/codex/bin/codex ] || npm i -g --prefix ~/.orch-cli/codex "@openai/codex@$CLI_VERSION" >/dev/null 2>&1
-          echo "$HOME/.orch-cli/codex/bin" >> "$GITHUB_PATH"
-      - name: Codex login lock
-        id: codexlock
-        if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.codex == 'true'
-        run: node scripts/lib/codex-lock.mjs acquire
-        env:
-          BOT_PAT: ${{ secrets.BOT_PAT }}
-          WAIT_MIN: '10'
-      - name: Restore encrypted Codex login
-        if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.codex == 'true' && steps.codexlock.outputs.held == 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.orch/codex-auth.enc
-          key: codex-auth-latest
-          restore-keys: codex-auth-
+        uses: jonghee1998/ai-orchestrator/engine@engine-live   # 꺼내 쓰기만 한다. 새로 받는 곳은 엔진의 desk 하나
+        with: { run: login }
+        env: { CODEX_AUTH_KEY: "${{ secrets.CODEX_AUTH_KEY }}" }
       - name: Codex opinion
         id: codex
         if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.codex == 'true'
         continue-on-error: true
-        env:
-          CODEX_AUTH_KEY: ${{ secrets.CODEX_AUTH_KEY }}
         run: |
-          umask 077
-          [ "${CODEX_LOCK:-}" != busy ] || { echo "note=Codex 사용 중(다른 작업이 로그인을 쓰는 중, 잠금 대기 시간 초과)" >> "$GITHUB_OUTPUT"; exit 0; }
-          [ -f ~/.orch/codex-auth.enc ] || { echo "note=Codex 로그인 없음" >> "$GITHUB_OUTPUT"; exit 0; }
-          mkdir -p ~/.codex
-          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:CODEX_AUTH_KEY -in ~/.orch/codex-auth.enc -out ~/.codex/auth.json 2>/dev/null \
-            || { rm -f ~/.codex/auth.json; echo "note=Codex 로그인 복호화 실패" >> "$GITHUB_OUTPUT"; exit 0; }
-          before=$(sha256sum ~/.codex/auth.json | cut -c1-64)
+          [ -f ~/.codex/auth.json ] || { echo "note=Codex 로그인 없음" >> "$GITHUB_OUTPUT"; exit 0; }
           codex exec -s read-only --skip-git-repo-check \
             --output-schema "$RUNNER_TEMP/idea-schema.json" \
             -o "$RUNNER_TEMP/codex-idea.json" \
             "$(cat "$RUNNER_TEMP/idea-codex-prompt.md")" > "$RUNNER_TEMP/codex.log" 2>&1 || echo "note=Codex 실행 실패(한도 또는 오류)" >> "$GITHUB_OUTPUT"
-          after=$(sha256sum ~/.codex/auth.json 2>/dev/null | cut -c1-64)
-          if [ -n "$after" ] && [ "$before" != "$after" ]; then
-            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:CODEX_AUTH_KEY -in ~/.codex/auth.json -out ~/.orch/codex-auth.enc
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
       - name: Remove Codex credentials from the runner
         if: always()
         run: rm -rf ~/.codex
-      - name: Save refreshed encrypted login
-        if: steps.codex.outputs.changed == 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.orch/codex-auth.enc
-          key: codex-auth-${{ github.run_id }}
-      - name: Prune old login cache entries
-        if: steps.codex.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          KEEP: codex-auth-${{ github.run_id }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=codex-auth-&per_page=100" --jq '.actions_caches[] | select(.key != env.KEEP) | .id' \
-            | while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" --silent || true; done
-      - name: Release Codex login lock
-        if: always() && steps.codexlock.outputs.held == 'true'
-        run: node scripts/lib/codex-lock.mjs release
-        env:
-          BOT_PAT: ${{ secrets.BOT_PAT }}
 
       # ---- Claude (PM) opinion + synthesis
       - name: Build Claude prompt (with Codex opinion if any)

@@ -29,15 +29,15 @@
 | `engine-pm-merge.yml` | `pm-merge.mjs`: PR 댓글, 소유자 토큰으로 squash 반영(`PUT /pulls/N/merge`). 검수 잡 디스패치는 워크플로 토큰 | Contents·Issues·Pull requests 읽기·쓰기 |
 | `engine-pm-unblock.yml` | `pm-unblock.mjs`: 계획 Issue 읽기·고치기·댓글·라벨, 연결된 PR의 PR 인라인 리뷰 댓글 조회(`prepare`: `/pulls/{pr}/comments` — 실패하면 빈 목록으로 넘어가 PM이 인라인 지적 없이 판단함)와 PR 대화 댓글 읽기. Codex 잠금. 2.193.0: '사람 판단 필요' 결론 직후 **허브** 저장소에 `repository_dispatch`(`orch-health`, `tellHub`)로 건강검진을 바로 부름 — 허브 Contents 쓰기가 없으면 기록만 남고 정기 점검(3시간마다)이 알림 | Contents 읽기·쓰기·Actions 읽기(잠금), Issues 읽기·쓰기, Pull requests 읽기. 허브: Contents 읽기·쓰기(dispatch) |
 | `final-sync.yml` | 호출 파일 → `engine-final-sync.yml`에 넘김 | 엔진 본문과 같음 |
-| `idea-review.yml` | 허브 전용. Codex 잠금만 | Contents 읽기·쓰기, Actions 읽기 |
+| `idea-review.yml` | 허브 전용. 주간 사용량 라벨 `orch:claude-week` 쓰기(엔진 `run: spent`) | 허브 Issues 읽기·쓰기(라벨) |
 | `orchestrator.yml` | 호출 파일 → `engine-orchestrator.yml`에 넘김 | 엔진 본문과 같음 |
 | `plan-next.yml` | 호출 파일 → `engine-plan-next.yml`에 넘김 | 엔진 본문과 같음 |
 | `plan-review.yml` | 호출 파일 → `engine-plan-review.yml`에 넘김 | 엔진 본문과 같음 |
 | `plan-revise.yml` | 호출 파일 → `engine-plan-revise.yml`에 넘김 | 엔진 본문과 같음 |
 | `pm-merge.yml` | 호출 파일 → `engine-pm-merge.yml`에 넘김 | 엔진 본문과 같음 |
 | `pm-unblock.yml` | 호출 파일 → `engine-pm-unblock.yml`에 넘김 | 엔진 본문과 같음 |
-| `retro.yml` | 허브 전용. `retro.mjs`: 소유자 이름으로 `[idea]` Issue 올리기(아이디어 검토가 바로 붙게). Codex 잠금. 회고 Issue 쓰기·지난 회고 닫기·`idea-review` 다시 걸기는 워크플로 토큰 | Contents 읽기·쓰기·Actions 읽기(잠금), Issues 읽기·쓰기 |
-| `usage.yml` | Codex 잠금, 주간 사용량 라벨 `orch:claude-week` 쓰기(엔진 `run: spent`). 스냅샷 Issue·PR 조회는 워크플로 토큰 | Contents 읽기·쓰기·Actions 읽기(잠금), 허브 Issues 읽기·쓰기(라벨) |
+| `retro.yml` | 허브 전용. `retro.mjs`: 소유자 이름으로 `[idea]` Issue 올리기(아이디어 검토가 바로 붙게). 회고 Issue 쓰기·지난 회고 닫기·`idea-review` 다시 걸기는 워크플로 토큰 | Issues 읽기·쓰기 |
+| `usage.yml` | 주간 사용량 라벨 `orch:claude-week` 쓰기(엔진 `run: spent`). 스냅샷 Issue·PR 조회는 워크플로 토큰 | 허브 Issues 읽기·쓰기(라벨) |
 
 ## 2. 저장소별 권한표
 

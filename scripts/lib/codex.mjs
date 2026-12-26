@@ -1,5 +1,5 @@
 // Codex를 쓰는 곳은 허브의 셋뿐이다: 사용량 읽기(usage.yml), 아이디어 의견(idea-review.yml), 주간 회고(retro.yml).
-// 지금 써도 되는지는 3시간마다 읽어 orch:usage Issue에 적어 두는 사용량 하나로 정한다. 로그인을 차례로 쓰는 잠금은 codex-lock.mjs.
+// 지금 써도 되는지는 3시간마다 읽어 orch:usage Issue에 적어 두는 사용량 하나로 정한다. 로그인은 엔진의 `run: login`이 꺼내 준다.
 //   node scripts/lib/codex.mjs <out.json>   codex app-server에 남은 양을 물어 숫자만 적는다(로그인된 ~/.codex/auth.json이 있어야 함)
 import fs from "node:fs";
 import { spawn } from "node:child_process";
