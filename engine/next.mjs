@@ -1,5 +1,4 @@
 // 끝나지 않은 일을 다루는 단 한 곳. 모든 자리는 '됨', '아직 안 된 것(left)', '안 끝남(size)' 가운데 하나만 내고, 이어 갈지 멈출지는 여기서만 정한다.
-import { money } from "./meter.mjs";
 import { LABEL, ask, note, spent } from "./state.mjs";
 import { wake } from "./desk.mjs";
 
@@ -29,7 +28,7 @@ export async function goOn(gh, n, s, { phase, where = phase, why, left = null, s
   const minutes = spent(s, now), times = (s.big ?? 0) + 1;
   if (minutes >= BIG.minutes * times || s.cost >= BIG.dollars * times) {
     s.big = times;
-    return ask(gh, n, s, "big", `지금까지 가장 컸던 일만큼 썼어요(${Math.round(minutes)}분, ${money(s)}). 나아지고는 있어요. 더 할까요?${rest}${how}`);
+    return ask(gh, n, s, "big", `지금까지 가장 컸던 일만큼 썼어요(${Math.round(minutes)}분, $${s.cost.toFixed(2)}). 나아지고는 있어요. 더 할까요?${rest}${how}`);
   }
   delete s.back;
   return wake(gh, n, s, phase, now);

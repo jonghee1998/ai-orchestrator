@@ -93,5 +93,5 @@ function show(e, m) {
     const [at, what] = began.get(c.type === "tool_result" ? c.tool_use_id : null) ?? [Infinity];
     if (Date.now() - at > 60_000) console.log(`[claude] ${Math.round((Date.now() - at) / 1000)}초 걸림: ${what.replace(/\s+/g, " ").slice(0, 160)}`);
   }
-  if (e.type === "result") console.log(`[claude] ${e.subtype} ${e.num_turns}번 $${(e.total_cost_usd ?? 0).toFixed(2)} (토큰으로 셈하면 $${m.total().counted.toFixed(2)})`);
+  if (e.type === "result") console.log(`[claude] ${e.subtype} ${e.num_turns}번 $${m.total().cost.toFixed(2)}`);
 }
