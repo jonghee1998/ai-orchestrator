@@ -100,3 +100,11 @@ test("결과 글에 비밀값처럼 보이는 것이 있으면 그 글만 가리
   assert.ok(!JSON.stringify(h).includes("1,250,000") && !JSON.stringify(h).includes("abc"));
   assert.deepEqual([h.stop, h.examples[0].kind, h.examples[0].input], [null, "바뀜", "5일"]);
 });
+test("구조 그림이 있는 저장소: 바뀐 값은 그림에 저절로 들어가고, 설명 없는 새 규칙은 돌려준다", () => {
+  const r = repo(), figure = { sections: [{ types: [], steps: [{ id: "a", name: "{DAYS}일", sub: "", by: "", sheet: [] }] }], common: [] };
+  r.put("src/add.mjs", "export const DAYS = 3;\n"); r.put("docs/figure-source.json", JSON.stringify({ figure, code: { numbers: ["src/*.mjs"] }, rules: {} }));
+  const c = card(["src/add.mjs"], { do: true }), g = go(r, c, DONE, { tests: false });
+  assert.deepEqual([g.problems, g.outside, g.files], [[], [], ["docs/figure-source.json", "docs/figure.json", "src/add.mjs"]]);
+  r.put("src/add.mjs", "export const DAYS = 3;\nexport const TRIES = 2;\n");
+  assert.match(go(r, c).problems.join(), /TRIES.*설명이 없어요/);
+});

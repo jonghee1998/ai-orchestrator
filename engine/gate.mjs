@@ -3,8 +3,9 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { inCard } from "./card.mjs";
+import { refresh } from "./explain.mjs";
 import { notOnlyLook } from "./look.mjs";
-import { ENGINE_FILE, MEMO_FILE, PROTECTED, STORE_FILE, TEST_FILE, route } from "./scope.mjs";
+import { ENGINE_FILE, FIGURE_FILE, MEMO_FILE, PROTECTED, STORE_FILE, TEST_FILE, route } from "./scope.mjs";
 import { linked, runTests } from "./tests.mjs";
 
 export const git = (args, { cwd, input, ok = false } = {}) => {
@@ -20,11 +21,11 @@ export function changed(base, cwd) {
   return git(["diff", "--cached", "--name-only", "--no-renames", "-z", base], { cwd }).split("\0").filter((f) => f && !ENGINE_FILE.test(f));
 }
 
-/** 카드 밖 파일. 까닭을 적은 것(메모 빼고)과, 테스트를 써도 되는 일의 테스트 파일은 안이다. */
+/** 카드 밖 파일. 구조 그림과, 까닭을 적은 것(메모 빼고)과, 테스트를 써도 되는 일의 테스트 파일은 안이다. */
 export function outside(files, card, done, answers) {
   const extra = (Array.isArray(done?.extra) ? done.extra : []).filter((e) => e?.path && String(e.why ?? "").trim() && !MEMO_FILE.test(e.path)).map((e) => e.path);
   const tests = route(answers).maxTests > 0;
-  return files.filter((f) => PROTECTED.some((p) => p.test(f)) || !(inCard(card.paths, f) || extra.includes(f) || (tests && TEST_FILE.test(f) && !MEMO_FILE.test(f))));
+  return files.filter((f) => PROTECTED.some((p) => p.test(f)) || !(inCard(card.paths, f) || FIGURE_FILE.test(f) || extra.includes(f) || (tests && TEST_FILE.test(f) && !MEMO_FILE.test(f))));
 }
 
 const countTests = (diff) => (diff.match(/^\+\s*(?:(?:test|it)(?:\.\w+)?\(|(?:async\s+)?def test_)/gm) ?? []).length - (diff.match(/^-\s*(?:(?:test|it)(?:\.\w+)?\(|(?:async\s+)?def test_)/gm) ?? []).length;
@@ -50,7 +51,7 @@ function formProblems(card, answers, done) {
  */
 export const OUTSIDE = "카드에 없는 파일을 바꿨어요";
 export function gate({ card, answers: before, done, base, cwd = process.cwd(), tests = true }) {
-  const files = changed(base, cwd), problems = [], out = { files, look: null, stop: null, open: [] };
+  const problems = refresh(cwd), files = changed(base, cwd), out = { files, look: null, stop: null, open: [] };
   let answers = raise(before, done);
   if (done?.stop) return { ...out, answers, problems, outside: [], stop: String(done.stop) };
   problems.push(...formProblems(card, answers, done));

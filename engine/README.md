@@ -26,4 +26,6 @@ Issue에 카드 + orch:go
 
 상황판 구조 탭의 그림은 `figure.mjs` 한 파일이 만든다. 내보낼 때 `figure.json`으로 적혀 `engine-live`에 올라가고, 상황판은 그것만 읽는다. 시간·개수·금액·모델과 거치는 단계는 엔진 값에서 끼워 넣으니 저절로 따라 바뀐다. 설명 문장은 엔진을 고칠 때 같이 고친다. 네 질문, `route`의 칸, 물음(`ASKS`), 돌아온 까닭, 카드의 칸, 워크플로의 자리가 생기거나 없어졌는데 그림이 그대로면 시험이 실패해 내보내지 못한다.
 
+프로젝트의 그림은 `explain.mjs`가 만든다. 글과 규칙 목록은 그 저장소의 `docs/figure-source.json`에 있고, 숫자는 코드에서 읽어 끼운다. 코드에 한도 숫자·예약·저장하는 표·화면이 생기거나 바뀌었는데 설명이 없으면, 카드 일에서는 만드는 AI에게 돌려주고(`gate.mjs`) 저장소의 `ci.yml`에서는 `node "$ORCH/explain.mjs"`가 실패한다.
+
 시험: `node --test engine/test/*.test.mjs`. 프로젝트에 넣을 때는 `caller/orch.yml`을 `.github/workflows/`에 둔다.

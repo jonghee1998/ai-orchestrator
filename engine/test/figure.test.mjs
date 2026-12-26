@@ -34,8 +34,8 @@ test("엔진 값을 바꾸면 그림이 따라 바뀐다", () => {
     ["scope.mjs", "a.do ? 6", "a.do ? 8", "새 테스트 최대 8개"], ["scope.mjs", '".sql"', '".ddl"', ".ddl"], ["scope.mjs", "more: 3", "more: 5", "완료 조건을 최대 5개"],
   ]) { assert.ok(!now.includes(want), want); assert.ok(said(after(file, from, to)).includes(want), want); }
   const f = after("scope.mjs", "askMerge: !!a.risk", "askMerge: !!(a.risk || a.store)");   // 거치는 단계도 route에서 셈한다
-  assert.deepEqual(f.steps.find((s) => s.id === "final").on, ["see", "store", "risk"]);
-  assert.match(f.paths.store.summary, /^승인 2번/);
+  assert.deepEqual(f.sections[0].steps.find((s) => s.id === "final").on, ["see", "store", "risk"]);
+  assert.match(f.sections[0].paths.store.summary, /^승인 2번/);
 });
 test("엔진에 생긴 것이 그림에 없으면 멈춘다", () => {
   for (const [file, from, to] of [

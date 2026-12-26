@@ -45,6 +45,8 @@ export const MOST = { examples: 4, more: 3 };
 /** 저장 모양을 바꾸는 파일(이름은 구조 그림에 그대로 나온다). */
 export const STORE = { migration: /(^|\/)migrations?\//, schema: /(^|\/)schema\.[a-z]+$/, ".sql": /\.sql$/, ".prisma": /\.prisma$/ };
 export const STORE_FILE = new RegExp(Object.values(STORE).map((r) => r.source).join("|"), "i");
+/** 프로젝트의 구조 그림. 코드의 규칙을 설명하는 자료라, 코드가 바뀌면 카드에 없어도 따라 바뀐다. */
+export const FIGURE_FILE = /^docs\/figure(-source)?\.json$/;
 /** AI가 못 고치는 곳. */
 export const PROTECTED = [/^\.github\//, /^\.claude\//, /^scripts\/orch\//, /^engine\//];
 export const TEST_FILE = /(^|\/)tests?(-[\w]+)?\/|\.(test|spec)\.[a-z]+$|(^|\/)test_[^/]+\.py$|_test\.py$/i;
