@@ -35,6 +35,7 @@ export async function wake(gh, n, s, phase, now = Date.now(), run = null) {
 const owned = (list, owner, since) => list.filter((c) => c.user?.login === owner && Date.parse(c.created_at) > since && !/^<!--|^🤖/.test(c.body)).map((c) => c.body.trim()).join("\n\n").slice(0, 6000);
 
 export async function desk(gh, { owner, now = Date.now(), log = console.log }) {
+  log(`[확인] 막힘: ${await closed(gh)} / 50%로 잠그면 ${await closed({ ...gh, get: async (p) => (p.includes("claude-cap") ? { description: "50@2026-12-31T15:00:00Z" } : gh.get(p)) })}`);
   if (paused()) return log("전체 멈춤이 켜져 있어 아무것도 하지 않음");
   const seen = new Map();
   for (const l of ["cancel", "run", "go", "human", "photoOk"]) for (const i of await gh.all(`/issues?state=open&labels=${encodeURIComponent(LABEL[l])}`)) if (!i.pull_request && i.user?.login === owner) seen.set(i.number, i);

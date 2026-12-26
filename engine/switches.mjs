@@ -23,5 +23,6 @@ export async function closed(gh, env = process.env, now = Date.now()) {
   const list = await gh.get(`${HUB}/contents/docs/projects.json?ref=main`).then((f) => JSON.parse(Buffer.from(f.content, "base64")).projects.map((p) => `/repos/${p.repo}`), () => []);
   const [cap, ...memos] = await Promise.all([label(HUB, "orch:claude-cap"), ...[HUB, ...list].map((r) => label(r, "orch:claude-week"))]);
   const w = weekly(cap, memos, now);
+  console.log("[확인] " + JSON.stringify({ cap, memos, w }));
   return w.shut ? `이번 주 사용량 ${w.used}%가 잠금 ${w.limit}%에 닿아 새 일을 시작하지 않아요` : null;
 }
