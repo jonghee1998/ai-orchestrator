@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // 공개 저장소라, 더해진 줄에 비밀값이나 개인정보가 있으면 올리지 않는다. 값은 로그에 다시 찍지 않는다.
+// 만드는 자리, 올리는 자리, 저장소의 자동 검사(node secrets.mjs <견줄 곳>)가 모두 이 파일 하나로 본다.
 // 가짜 자료임이 분명한 줄은 끝에 `pii-allow`를 적으면 넘어간다.
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
@@ -15,10 +16,10 @@ const RULES = [
   ["주민등록번호", /(?<!\d)\d{6}-[1-4]\d{6}(?!\d)/],
   ["금액(원)", /(?<![0-9,])(?:[1-9]\d{4,}|[1-9]\d{0,2}(?:,\d{3})+)(?=\s?원)/, (m) => Number(m.replace(/,/g, "")) >= 10000],
   ["로그인 토큰", /eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/],
-  ["비밀 열쇠", /sb_secret_[\w-]{10,}|\bgh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{30,}|sk-(?:ant-)?[\w-]{30,}|\bAKIA[0-9A-Z]{16}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----/],
+  ["비밀 열쇠", /sb_secret_[\w-]{10,}|\bgh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{30,}|(?<![A-Za-z])sk-[\w-]{30,}|\bAKIA[0-9A-Z]{16}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----/],
   ["비밀번호가 든 주소", /\b(?:postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?):\/\/[^\s:@/]+:(?!postgres@|password@)[^\s@/]{6,}@/],
 ];
-const SKIP = /^package-lock\.json$|^engine\/(secrets|test\/)|^\.claude\/skills\//;
+const SKIP = /^package-lock\.json$|^\.claude\/skills\/impeccable\//;   // 받아 온 그대로인 것만
 
 const found = (text) => RULES.filter(([, re, test]) => [...text.matchAll(new RegExp(re, "g"))].some((m) => !test || test(m[0]))).map(([name]) => name);
 /** 글 묶음에서 비밀값처럼 보이는 글은 통째로 가린다(값의 앞머리만 가리면 나머지가 남는다). */
@@ -26,11 +27,12 @@ export const hide = (x) => typeof x === "string" ? (found(x).length ? `(가림: 
   : Array.isArray(x) ? x.map(hide) : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, hide(v)])) : x;
 
 export function scan(diff) {
-  const hits = []; let file = null, line = 0;
+  const hits = []; let file = null, line = 0, inside = false;   // 머리글은 @@ 앞에만 있다: "++ "로 시작하는 줄을 더하면 머리글처럼 보인다
   for (const raw of diff.split("\n")) {
-    if (raw.startsWith("+++ ")) { file = raw.slice(4).replace(/^b\//, ""); continue; }
+    if (raw.startsWith("diff --git ")) { inside = false; continue; }
+    if (!inside && raw.startsWith("+++ ")) { file = raw.slice(4).replace(/^b\//, ""); continue; }
     const h = /^@@ -\S+ \+(\d+)/.exec(raw);
-    if (h) { line = Number(h[1]); continue; }
+    if (h) { line = Number(h[1]); inside = true; continue; }
     if (raw.startsWith("-") || !file || file === "/dev/null") continue;
     if (raw.startsWith("+") && !SKIP.test(file) && !raw.includes("pii-allow")) {
       for (const name of found(raw.slice(1))) hits.push({ file, line, name });

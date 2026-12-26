@@ -2,7 +2,7 @@
 name: orch-step
 description: 새 엔진의 한 단계를 돌린다.
 inputs:
-  run: { required: true, description: "setup·desk·prep·make·publish·review·settle" }
+  run: { required: true, description: "tools(자동 검사가 쓸 도구 자리를 $ORCH로)·setup·desk·prep·make·publish·review·settle" }
   claude: { required: false, default: "false", description: "Claude 명령을 깐다" }
 runs:
   using: composite
@@ -17,11 +17,14 @@ runs:
       run: |
         [ -x ~/.orch-cli/bin/claude ] || npm i -g --prefix ~/.orch-cli @anthropic-ai/claude-code@2.1.341 >/dev/null
         echo "$HOME/.orch-cli/bin" >> "$GITHUB_PATH"
+    - if: inputs.run == 'tools'
+      shell: bash
+      run: echo "ORCH=$GITHUB_ACTION_PATH" >> "$GITHUB_ENV"
     - if: inputs.run == 'setup'
       shell: bash
       run: bash "$GITHUB_ACTION_PATH/setup.sh"
     - id: step
-      if: inputs.run != 'setup'
+      if: inputs.run != 'setup' && inputs.run != 'tools'
       shell: bash
       run: node "$GITHUB_ACTION_PATH/main.mjs" "$STEP"
       env: { STEP: "${{ inputs.run }}" }

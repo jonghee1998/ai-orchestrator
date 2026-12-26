@@ -81,7 +81,7 @@ test("만드는 AI는 네 답을 예로만 바꾼다", () => {
 test("카드와 실제가 다르면 멈춘다", () => { const r = repo(); assert.equal(go(r, card(["src/add.mjs"], { do: true }), { stop: "지금 값이 달라요" }).stop, "지금 값이 달라요"); });
 test("비밀값과 개인정보를 찾고, 값은 돌려주지 않는다", () => {
   const d = (l) => `+++ b/a.js\n@@ -0,0 +5 @@\n+${l}`;
-  for (const [l, name] of [["const k = 'ghp_" + "a".repeat(36) + "'", "비밀 열쇠"], ["-----BEGIN RSA PRIVATE KEY-----", "비밀 열쇠"], ["전화 010-1234-5678", "휴대폰 번호"], ["postgres://u:s3cretpass@db.host/x", "비밀번호가 든 주소"], ["합계 1,250,000원", "금액(원)"]])
+  for (const [l, name] of [["const k = 'ghp_" + "a".repeat(36) + "'", "비밀 열쇠"], ["-----BEGIN RSA PRIVATE KEY-----", "비밀 열쇠"], ["전화 010-1234-5678", "휴대폰 번호"], ["postgres://u:s3cretpass@db.host/x", "비밀번호가 든 주소"], ["합계 1,250,000원", "금액(원)"]])   // pii-allow
     assert.deepEqual(scan(d(l)), [{ file: "a.js", line: 5, name }], l);
   for (const l of ["전화 010-1234-5678 // pii-allow", "const a = 1", "9,000원", "0000000000000090", "postgres://postgres:postgres@localhost/x"]) assert.deepEqual(scan(d(l)), [], l);
 });
@@ -95,7 +95,7 @@ test("npm test가 돌리는 테스트만 돌린다", () => {
   r.put("src/add.mjs", "export const add = (a, b) => a - b;\n"); assert.match(go(r, c).problems.join(), /테스트 실패: /);
 });
 test("결과 글에 비밀값처럼 보이는 것이 있으면 그 글만 가리고 나머지는 남긴다", () => {
-  const done = { summary: "가짜 돈 1,250,000원으로 돌림", stop: null, examples: [{ kind: "바뀜", input: "5일", result: "-----BEGIN RSA PRIVATE KEY-----\nabc" }] };
+  const done = { summary: "가짜 돈 1,250,000원으로 돌림", stop: null, examples: [{ kind: "바뀜", input: "5일", result: "-----BEGIN RSA PRIVATE KEY-----\nabc" }] };   // pii-allow
   const h = hide(done);
   assert.ok(!JSON.stringify(h).includes("1,250,000") && !JSON.stringify(h).includes("abc"));
   assert.deepEqual([h.stop, h.examples[0].kind, h.examples[0].input], [null, "바뀜", "5일"]);

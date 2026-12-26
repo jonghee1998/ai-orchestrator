@@ -22,5 +22,5 @@ if [ "${PYTHON:-}" = true ] && [ -f requirements.txt ]; then
 fi
 if [ "${BROWSER:-}" = true ]; then
   if ! [ -d node_modules/@playwright/test ]; then need 화면도구 5 npm install --no-save --no-package-lock @playwright/test@1.66.0; fi
-  need 크롬 6 npx playwright install --with-deps chromium
+  need 크롬 16 bash "$(dirname "$0")/browser.sh" chromium
 fi
