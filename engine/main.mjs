@@ -6,7 +6,7 @@ import path from "node:path";
 import { github } from "./gh.mjs";
 import { parseCard } from "./card.mjs";
 import { MAX_ROUNDS, REASONS, route, reviewersOf } from "./scope.mjs";
-import { claude } from "./claude.mjs";
+import { MODES, claude } from "./claude.mjs";
 import { againPrompt, cardCheckPrompt, makePrompt, reviewPrompt } from "./prompts.mjs";
 import { OUTSIDE, gate, git, raise, readJson, restore, tail } from "./gate.mjs";
 import { scan } from "./secrets.mjs";
@@ -66,11 +66,11 @@ const steps = {
       if (found?.unclear) return save("result.json", { stop: String(found.unclear), more, cost, tokens });
     }
     let prompt = makePrompt(card, { answers, findings: s.findings, ci: s.ci, said: s.said, more, conflict, started });
-    const mine = ["--", ".", ":(exclude).orch", ":(exclude).screens"], from = Date.now(); let told;
+    const mine = ["--", ".", ":(exclude).orch", ":(exclude).screens"], from = Date.now(), left = () => MODES.make.minutes - (Date.now() - from) / 60_000; let told;
     const secrets = () => { told = readJson(".orch/done.json") ?? {}; return scan(`${git(["diff", "--cached", "--unified=0", base, ...mine])}\n+++ b/.orch/done.json\n@@ -0,0 +1 @@\n+${JSON.stringify(told)}`); };
-    for (; rounds < 3 && Date.now() - from < 35 * 60_000; rounds++) {   // 프로그램이 거른 것은 같은 대화에서 많아야 두 번, 시간이 남을 때만 고친다
-      r = add(await claude("make", prompt, { resume: r?.session }));
-      if (r.until || r.auth) break;
+    for (; rounds < 3 && left() > 15; rounds++) {   // 프로그램이 거른 것은 같은 대화에서 많아야 두 번, 시간이 남을 때만 고친다
+      r = add(await claude("make", prompt, { resume: r?.session, minutes: left() }));
+      if (r.until || r.auth || r.cut) break;
       g = gate({ card, answers, done: readJson(".orch/done.json"), base });
       const found = secrets();
       if (found.length) g.problems.push(`공개 저장소에 올릴 수 없는 값이 있어요. 지우거나 드러나지 않게 바꿔 주세요. 가짜 값이 분명하면 그 줄에 pii-allow를, 진짜인데 꼭 있어야 하면 stop에 적어요: ${hitWords(found)}`);
@@ -82,7 +82,7 @@ const steps = {
     const hits = secrets();
     // 공개 저장소의 보관함은 누구나 받을 수 있으니, 비밀값이 보이면 만든 것을 넘기지도 않는다.
     if (!hits.length) { save("work.patch", git(["diff", "--cached", "--binary", base, ...mine])); save("done.json", told); }
-    save("result.json", { hits, base, more, cost, tokens, until: r.until, auth: r.auth, answers: g?.answers, look: g?.look, left: g ? g.problems.filter((p) => !p.startsWith(OUTSIDE)).map((p) => p.split("\n")[0]) : ["만들기가 도중에 끝남"], returns: rounds });
+    save("result.json", { hits, base, more, cost, tokens, until: r.until, auth: r.auth, cut: r.cut, answers: g?.answers, look: g?.look, left: g ? g.problems.filter((p) => !p.startsWith(OUTSIDE)).map((p) => p.split("\n")[0]) : ["만들기가 도중에 끝남"], returns: rounds });
   },
 
   /** 새 컴퓨터에서 다시 걸러 올린다. 만든 AI가 돌던 자리에는 GitHub 쓰기 토큰이 없다. */
@@ -112,6 +112,7 @@ const steps = {
       s.until = r.until; s.held = Date.now(); note(s, `Claude 사용량 한도. ${kst(r.until)}에 풀리면 이어서 해요`);
       await saveState(gh, n, s); return stop();
     }
+    if (r.cut && files.length) { await again(gh, s, "만드는 시간이 다 돼 이어서 만듦"); return stop(); }
     if (r.stop || g.stop) {
       if (!r.stop && !done.stop) { s.answers = g.answers; s.done = done; }
       await ask(gh, n, s, r.stop || done.stop ? "stop" : "rise", `${r.stop || g.stop}${!r.stop && !done.stop && done.summary ? `\n- 만든 것: ${done.summary}` : ""}\n\n답을 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요. 그대로 이어 가려면 \`${LABEL.go}\`만 붙이면 돼요.`); return stop();

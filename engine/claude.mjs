@@ -9,7 +9,7 @@ export const MODES = {
   make: {
     allow: ["Edit", "Write", ...READ, "Task", "Agent", ...b(["npm", "npx", "node", "python3", "python", "ls", "cat", "mkdir", "echo", "printf", "head", "tail", "grep", "wc", "cd", "git status", "git diff", "git log", "git add", "git rm", "git commit"])],
     deny: b(["rm", "rmdir", "mv", "cp"]),
-    permission: "acceptEdits", turns: 200, minutes: 50,
+    permission: "acceptEdits", turns: 200, minutes: 95,
   },
   review: {
     allow: [...READ, "Write", ...b(["git diff", "git log", "git show", "npm test", "npm run", "npx tsc", "node", "pytest", "python -m pytest", "python3", "ls", "mkdir"])],
@@ -26,11 +26,12 @@ export function args(mode, resume) {
     "--allowedTools", m.allow.join(","), "--disallowedTools", m.deny.join(","), ...(resume ? ["--resume", resume] : [])];
 }
 
+const sum = (u) => ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"].reduce((n, k) => n + (u?.[k] ?? 0), 0);
 const OK = new Set(["allowed", "allowed_warning"]);
 const AUTH = /oauth token (has )?expired|invalid (api key|bearer token|x-api-key)|authentication_error|please run \/login|token (has been |was )?revoked/i;
 /** 실행 기록에서 결과·비용·한도가 풀리는 때·로그인 거절을 읽는다. 8일보다 먼 때는 잘못 읽은 값으로 본다. */
 export function readRun(events, now = Date.now()) {
-  const out = { ok: false, session: null, cost: 0, turns: 0, tokens: 0, until: null, auth: false, text: "" };
+  const out = { ok: false, cut: true, session: null, cost: 0, turns: 0, tokens: 0, until: null, auth: false, text: "" }, seen = new Map();
   for (const e of events) {
     if (e.session_id) out.session = e.session_id;
     if (e.type === "rate_limit_event" && e.rate_limit_info) {
@@ -38,26 +39,28 @@ export function readRun(events, now = Date.now()) {
       const shut = Object.values(i.unifiedWindows ?? {}).filter((w) => w && !OK.has(String(w.status ?? ""))).map((w) => w.resetsAt * 1000).filter(Number.isFinite);
       out.until = !i.status || OK.has(String(i.status)) ? null : shut.length ? Math.max(...shut) : i.resetsAt * 1000 || null;
     }
+    if (e.type === "assistant" && e.message?.usage) seen.set(e.message.id, sum(e.message.usage));
     if (e.type === "result") {
-      out.ok = !e.is_error; out.cost = e.total_cost_usd ?? 0; out.turns = e.num_turns ?? 0; out.text = String(e.result ?? "");
-      out.tokens = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"].reduce((n, k) => n + (e.usage?.[k] ?? 0), 0);
+      out.ok = !e.is_error; out.cut = false; out.cost = e.total_cost_usd ?? 0; out.turns = e.num_turns ?? 0; out.text = String(e.result ?? "");
+      out.tokens = sum(e.usage);
       const old = e.is_error && /usage limit[^|]*\|(\d{9,11})/i.exec(out.text);
       if (old) out.until = Number(old[1]) * 1000;
       if (e.is_error && AUTH.test(out.text)) out.auth = true;
       if (!e.is_error) out.until = null;
     }
   }
+  if (out.cut) out.tokens = [...seen.values()].reduce((a, b) => a + b, 0);   // 도중에 끊기면 비용은 안 나온다. 토큰만 센다
   if (out.until && (out.until <= now || out.until - now > 8 * 864e5)) out.until = null;
   return out;
 }
 
-export function claude(mode, prompt, { resume, cwd = process.cwd(), bin = "claude" } = {}) {
+export function claude(mode, prompt, { resume, minutes = MODES[mode].minutes, cwd = process.cwd(), bin = "claude" } = {}) {
   const env = Object.fromEntries(PASS.filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
   Object.assign(env, { DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_PROMPT_CACHE_TTL: "5m", BASH_DEFAULT_TIMEOUT_MS: "120000", BASH_MAX_TIMEOUT_MS: "600000" });
   return new Promise((done) => {
     const p = spawn(bin, args(mode, resume), { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     const events = []; let rest = "", err = "";
-    const timer = setTimeout(() => p.kill("SIGTERM"), MODES[mode].minutes * 60_000);
+    const timer = setTimeout(() => p.kill("SIGTERM"), minutes * 60_000);
     p.stdout.on("data", (d) => {
       const lines = (rest + d).split("\n"); rest = lines.pop();
       for (const l of lines) try { const e = JSON.parse(l); events.push(e); show(e); } catch { /* JSON이 아닌 줄 */ }

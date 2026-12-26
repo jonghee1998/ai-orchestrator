@@ -19,6 +19,7 @@ test("비용과 로그인 거절", () => {
   const r = readRun([{ type: "system", session_id: "s1" }, { type: "result", is_error: false, total_cost_usd: 1.5, num_turns: 3, usage: { input_tokens: 1, output_tokens: 2 } }]);
   assert.deepEqual([r.ok, r.session, r.cost, r.tokens], [true, "s1", 1.5, 3]);
   assert.equal(readRun([fail("OAuth token has expired")]).auth, true);
+  assert.deepEqual((({ cut, tokens }) => [cut, tokens])(readRun([{ type: "assistant", message: { id: "a", usage: { input_tokens: 5 } } }, { type: "assistant", message: { id: "a", usage: { input_tokens: 5 } } }])), [true, 5]);   // 도중에 끊김
 });
 test("명령 막기: 지우기·옮기기·올리기는 어디에도 없고, 검수는 목록 밖을 모두 거절한다", () => {
   for (const m of Object.values(MODES)) {
