@@ -11,11 +11,11 @@
 // GET also carries codexLive: a live Codex read with the dashboard's own Codex login (60 s cache, null when it
 // cannot store one). { action: "codex-login-start" } / { action: "codex-login-poll", deviceAuthId, userCode }
 // run that login (device code, admin only) — see src/lib/orch/codexLive.ts.
-//                          { action: "approve", repo, issue, hash } re-checks a pending '[plan]' Issue and adds 'orch:go'
+//                          { action: "approve", repo, issue, hash } re-checks a card that has not started and adds 'orch:go'
 //                          { action: "idea", repo, title, body } creates one '[idea] title' Issue (title 1~80, body ≤4000)
 //                          { action: "claude-cap", value: 10|20|…|100 } Claude 주간 사용량 잠금 %를 허브에 저장하고 엔진을 깨움(2.103.0).
 //                          그 주 초기화 시각까지만 유효 — 지나면 엔진·화면 모두 기본 50%. 10단위가 아니면 400 bad_cap.
-// GET also carries weeklyLock: { cap, stored, reading, locked, capUntil } — 엔진과 같은 규칙(weeklyLock.ts ↔ core.mjs).
+// GET also carries weeklyLock: { cap, stored, reading, locked, capUntil } — 엔진과 같은 규칙(weeklyLock.ts ↔ engine/switches.mjs).
 // GET reads each repo through a 60-second per-repo cache (repoCache.ts); every repos[i] carries readAt (ms, when the read
 // that produced it started). GET ?fresh=1 bypasses that cache and the Codex live cache. Every POST past auth and body
 // checks clears this instance's repo cache before answering. 보장 범위: 같은 인스턴스는 쓰기 뒤 모든 GET 이 새로 읽고,
@@ -30,7 +30,7 @@ import { dashboardRepos } from "@/lib/orch/registry";
 import { applySwitchAll } from "@/lib/orch/switchAll";
 import { claudeLive, claudeToken } from "@/lib/orch/liveUsage";
 import { codexLive, pollDeviceLogin, startDeviceLogin } from "@/lib/orch/codexLive";
-import { GitHubError, approvePlan, checkIdea, createIdea, describeGitHubError, readToken, readWeeklyLock, refreshUsageIfStale, requestUsageRun, writeSwitch, writeToken, writeWeekMemo, writeWeeklyCap } from "@/lib/orch/github";
+import { GitHubError, approveCard, checkIdea, createIdea, describeGitHubError, readToken, readWeeklyLock, refreshUsageIfStale, requestUsageRun, writeSwitch, writeToken, writeWeekMemo, writeWeeklyCap } from "@/lib/orch/github";
 import { pickWeekReading, validCap, weeklyLockView, type WeekReading, type WeeklyLockView } from "@/lib/orch/weeklyLock";
 import type { ClaudeLiveView } from "@/lib/orch/model";
 import { clearRepoCache, readRepoCached, readWeeklyLockCached } from "@/lib/orch/repoCache";
@@ -183,7 +183,7 @@ async function handleAction(b: Record<string, unknown>): Promise<Response> {
     if (typeof b.hash !== "string" || !/^[0-9a-f]{16}$/.test(b.hash)) return NextResponse.json({ error: "bad_hash" }, { status: 400, headers: NOSTORE });
     if (!writeToken(process.env)) return NextResponse.json({ error: "write_unconfigured" }, { status: 503, headers: NOSTORE });
     try {
-      const r = await approvePlan(repo, issue, b.hash, process.env);
+      const r = await approveCard(repo, issue, b.hash, process.env);
       if (!r.ok) return NextResponse.json({ error: r.error }, { status: 409, headers: NOSTORE });
       return NextResponse.json({ ok: true, issue: r.issue }, { headers: NOSTORE });
     } catch (e) {

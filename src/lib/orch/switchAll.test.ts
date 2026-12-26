@@ -5,7 +5,7 @@ import { applySwitchAll, type SwitchWriter } from "./switchAll";
 
 const ON: Switches = { sonnet: true, opus: true, fable: true, codex: true, paused: false, auto: false, codexDev: true };
 const view = (repo: string, switches: Switches | null, isSelf = false): RepoView => ({
-  repo, plans: [], plansError: null, ideas: [], ideasError: null, switches, switchesError: switches ? null : "권한 없음 또는 저장소 없음",
+  repo, ideas: [], ideasError: null, switches, switchesError: switches ? null : "권한 없음 또는 저장소 없음",
   runs: [], runsError: null, roadmap: null, roadmapError: null, deployPending: null, deployMode: "unknown", app: null, deployEvery: 10, isSelf,
 });
 

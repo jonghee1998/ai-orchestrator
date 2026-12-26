@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { phaseBoard, type BoardColumn, type BoardItem } from "./lifecycle";
-import { parseRoadmap, parseRun, phaseOf, type OrchRun, type RoadmapItem } from "./model";
+import { parseRoadmap, type OrchRun, type RoadmapItem } from "./model";
 
 const TITLES = ["검토", "계획", "개발", "통합"] as const;
 const item = (key: string, number: number, o: Partial<BoardItem> = {}): BoardItem =>
@@ -73,20 +73,6 @@ test("phaseBoard: ideas always 단계 미지정; input not mutated", () => {
   const b = phaseBoard(input, phases, []);
   assert.deepEqual(b.columns[0].groups.map((g) => g.phase), [null]);
   assert.equal(JSON.stringify([input, phases]), snap);
-});
-
-test("model: run.phase parsed from plan JSON (string, integer, bad, missing)", () => {
-  const issue = (extra: object) => ({ number: 1, html_url: "u", title: "t", body: "```json\n" + JSON.stringify({ goal: "g", steps: [], ...extra }) + "\n```" });
-  const phase = (extra: object) => parseRun("o/r", issue(extra))!.phase;
-  assert.equal(phase({ phase: "6" }), "6");
-  assert.equal(phase({ phase: 6 }), "6");
-  assert.equal(phase({ phase: " P1 " }), "P1");
-  assert.equal(phase({ phase: "12345678901" }), null);
-  assert.equal(phase({ phase: "" }), null);
-  assert.equal(phase({ phase: 1.5 }), null);
-  assert.equal(phase({ phase: { a: 1 } }), null);
-  assert.equal(phase({}), null);
-  assert.equal(phaseOf(null), null);
 });
 
 test("model: roadmap tasks parsed; bad items dropped, title cut to 40, missing → []", () => {

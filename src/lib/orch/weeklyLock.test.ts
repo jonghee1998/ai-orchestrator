@@ -131,7 +131,7 @@ function fakeGitHub(labels: Record<string, Record<string, string>>, liveOpt: Liv
       }
     }
     if (rest === "/labels" && method === "POST") { const b = JSON.parse(String(init!.body)); (labels[repo] ??= {})[b.name] = b.description; return json(201, {}); }
-    if (rest === "/actions/workflows/orchestrator.yml/dispatches" && method === "POST") return new Response(null, { status: 204 });
+    if (rest === "/actions/workflows/orch.yml/dispatches" && method === "POST") return new Response(null, { status: 204 });
     if (method !== "GET") return json(404, {});
     if (rest === "") return json(200, { homepage: null });
     if (rest === "/issues" || rest.endsWith("/runs") || rest === "/actions/variables") return json(200, rest === "/issues" ? [] : { total_count: 0, workflow_runs: [], variables: [] });
@@ -204,7 +204,7 @@ test("2.103.0 POST claude-cap 70 → 허브에 '70@그 주 초기화' 저장, �
     assert.equal(j.cap, 70);
     assert.equal(j.stored, `70@${reset}`, "기한 = 기록의 주간 초기화 시각");
     assert.equal(labels[HUB_REPO][WEEKLY_CAP_LABEL], j.stored);
-    assert.ok(calls.some((c) => c.method === "POST" && c.path === `/repos/${REPO}/actions/workflows/orchestrator.yml/dispatches`), "엔진을 깨워 대기 작업을 이어감");
+    assert.ok(calls.some((c) => c.method === "POST" && c.path === `/repos/${REPO}/actions/workflows/orch.yml/dispatches`), "엔진을 깨워 대기 작업을 이어감");
     const after = await get();
     assert.equal(after.weeklyLock.cap, 70);
     assert.equal(after.weeklyLock.stored, j.stored, "화면 값 = 저장 값");
@@ -550,7 +550,7 @@ test("2.104.6 GET: 첫 쓰기 실패 뒤 엔진이 다른 더 새 값 C 로 바�
 // 2.104.6 POST claude-cap: 엔진을 깨우기 전에 실시간 사용량 메모부터 맞춘다(진행 중인 최신 쓰기도 기다림).
 const isCapWrite = (c: Call) => c.host === "api.github.com" && ((c.method === "PATCH" && c.path.endsWith(`/labels/${encodeURIComponent(WEEKLY_CAP_LABEL)}`))
   || (c.method === "POST" && c.path.endsWith("/labels") && JSON.parse(c.body ?? "{}").name === WEEKLY_CAP_LABEL));
-const isDispatch = (c: Call) => c.method === "POST" && c.path.endsWith("/actions/workflows/orchestrator.yml/dispatches");
+const isDispatch = (c: Call) => c.method === "POST" && c.path.endsWith("/actions/workflows/orch.yml/dispatches");
 const flush = () => new Promise((r) => setTimeout(r, 25));
 type CapJson = { ok: boolean; cap: number; stored: string; woke: string[]; memo: string };
 function deferred() {
