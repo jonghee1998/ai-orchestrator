@@ -59,7 +59,7 @@ test("실패한 시험을 이름으로 하나씩 센다", () => {
 });
 test("상황판 스위치와 주간 잠금", async () => {
   const cap = "60@2026-12-31T15:00:00.000Z", memo = (p, at) => `7일 ${p}% · ${WEEK} · 확인 ${at}`;
-  assert.deepEqual(weekly(cap, [memo(61, "2026-12-26T06:44:18.634Z"), memo(28, "2026-12-25T06:00:00.000Z"), null], NOW), { limit: 60, used: 61, shut: true });
+  assert.deepEqual(weekly(cap, [memo(61, "2026-12-26T06:44:18.634Z"), memo(28, "2026-12-25T06:00:00.000Z"), null], NOW), { limit: 60, used: 61, resetsAt: "2026-12-31T15:00:00.000Z", shut: true });
   assert.equal(weekly(cap, [memo(51, "2026-12-26T06:44:18.634Z")], NOW).shut, false);
   assert.equal(weekly("60@2026-12-24T15:00:00.000Z", [memo(51, "2026-12-26T06:44:18.634Z")], NOW).shut, true);   // 지난 주 잠금은 50%로
   const off = { ORCH_OPUS: "off", ORCH_SONNET: "false" }, { fable, ...M } = MODELS;

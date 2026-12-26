@@ -19,7 +19,7 @@ export function weekly(cap, memos, now = Date.now()) {
   const [, pct, until] = /^(\d{1,3})@(\S+)$/.exec(cap ?? "") ?? [], limit = soon(Date.parse(until)) ? Number(pct) : 50;
   const used = memos.map((d) => /^7일 (\d{1,3}(?:\.\d)?)% · 초기화 (\S+) · 확인 (\S+)$/.exec(d ?? ""))
     .filter((m) => m && soon(Date.parse(m[2]))).sort((a, b) => Date.parse(b[3]) - Date.parse(a[3]))[0];
-  return { limit, used: used ? Number(used[1]) : null, shut: !!used && Number(used[1]) >= limit };
+  return { limit, used: used ? Number(used[1]) : null, resetsAt: used?.[2] ?? null, shut: !!used && Number(used[1]) >= limit };
 }
 
 /** 사용량 메모(위가 읽는 글)를 이 저장소에 적는다. 못 적어도 하던 일은 그대로 간다. */
@@ -30,14 +30,19 @@ export async function remember(gh, week, now = Date.now()) {
     .catch((e) => console.log(`사용량 메모를 못 적음: ${e.message}`));
 }
 
+/** 지금의 주간 사용량과 잠금(weekly)을 읽는다. 카드도, 카드 밖의 일도, 허브의 지킴이도 여기로 읽는다. */
+export async function week(gh, now = Date.now()) {
+  const label = (repo, name) => gh.get(`${repo}/labels/${encodeURIComponent(name)}`).then((l) => l.description, () => null);
+  const list = await gh.get(`${HUB}/contents/docs/projects.json?ref=main`).then((f) => JSON.parse(Buffer.from(f.content, "base64")).projects.map((p) => `/repos/${p.repo}`), () => []);
+  const [cap, ...memos] = await Promise.all([label(HUB, "orch:claude-cap"), ...[HUB, ...list].map((r) => label(r, "orch:claude-week"))]);
+  return weekly(cap, memos, now);
+}
+
 /** 새 일을 시작하면 안 되는 까닭. 없으면 null. 사용량을 못 읽으면 막지 않는다(진짜 한도는 Claude가 알려 준다). */
 export async function closed(gh, env = process.env, now = Date.now(), want = SEATS.make) {
   if (paused(env)) return "전체 멈춤이 켜져 있어요";
   if (!usable(want, env).length) return "상황판에서 쓸 모델을 모두 껐어요";
-  const label = (repo, name) => gh.get(`${repo}/labels/${encodeURIComponent(name)}`).then((l) => l.description, () => null);
-  const list = await gh.get(`${HUB}/contents/docs/projects.json?ref=main`).then((f) => JSON.parse(Buffer.from(f.content, "base64")).projects.map((p) => `/repos/${p.repo}`), () => []);
-  const [cap, ...memos] = await Promise.all([label(HUB, "orch:claude-cap"), ...[HUB, ...list].map((r) => label(r, "orch:claude-week"))]);
-  const w = weekly(cap, memos, now);
+  const w = await week(gh, now);
   console.log(w.used === null ? "이번 주 사용량을 못 읽어 잠그지 않음" : `이번 주 사용량 ${w.used}%, 잠금 ${w.limit}%`);
   return w.shut ? `이번 주 사용량 ${w.used}%가 잠금 ${w.limit}%에 닿아 새 일을 시작하지 않아요` : null;
 }
