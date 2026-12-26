@@ -242,8 +242,8 @@ test("2.103.0 스위치를 읽는 모든 엔진 진입점은 먼저 applyWeeklyL
   for (const f of files) {
     const src = fs.readFileSync(f, "utf8");
     const usesGate = /\breadSwitches\(|\bdecideGate\(/.test(src) && /process\.argv\[1\]/.test(src);
-    // models.mjs CLI는 모델 이름만 고른다(관문은 그 앞 단계 plan-next·plan-revise·gate.mjs가 잠금을 읽고 판정).
-    if (!usesGate || /(weekly-lock|core|models)\.mjs$/.test(f)) continue;
+    // ALLOW_RUN을 읽는 곳은 새 엔진의 run: allow가 앞에서 잠금까지 보고 답한다. models.mjs CLI는 모델 이름만 고른다(관문은 그 앞 단계 plan-next·plan-revise·gate.mjs가 잠금을 읽고 판정).
+    if (!usesGate || /ALLOW_RUN/.test(src) || /(weekly-lock|core|models)\.mjs$/.test(f)) continue;
     if (!/applyWeeklyLock\(process\.env\)/.test(src)) missing.push(path.relative(ROOT, f));
   }
   assert.deepEqual(missing, []);

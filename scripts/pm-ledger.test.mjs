@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parseRules, parseReview, reviewAdoption, ruleChecks, enabledPlugins, ledgerSection, loadPmLedger, DRIFT_MARK, RULES_FILE, REVIEW_FILE, missingWhy, pluginSettings, pluginInstalls, screenWarnedStepPr } from "./pm-ledger.mjs";
+import { parseRules, parseReview, reviewAdoption, ruleChecks, enabledPlugins, ledgerSection, loadPmLedger, RULES_FILE, REVIEW_FILE, missingWhy, pluginSettings, pluginInstalls, screenWarnedStepPr } from "./pm-ledger.mjs";
 import { SCREEN_HEADING } from "./orch/tool-rules.mjs";
 
 const RULES = `| ID | 종류 | 사용자 말(원문) | 받은 날 | 기한 | 지키는 방법 | 확인 |
@@ -80,7 +80,7 @@ test("ruleChecks: 자동 지침은 기록으로, 수동 지침은 PM이 적은 �
   assert.deepEqual(clean.violations.map((v) => v.id), ["R3"], "수동 어김 1건만");
   assert.equal(clean.counted, 6);
   assert.deepEqual(clean.unchecked, []);
-  const bad = ruleChecks({ rules, sections, sinceMs: since, untilMs: until, facts: { pmPrs: [{ number: 5, body: "고침" }, { number: 6, body: "재발 방지: x" }], plugins: [{ repo: "a/b", name: "codeburn" }], drift: [77], checkProjects: "❌ x / ⚠️ D4 구조 지도: 빠진 모듈 2개" } });
+  const bad = ruleChecks({ rules, sections, sinceMs: since, untilMs: until, facts: { pmPrs: [{ number: 5, body: "고침" }, { number: 6, body: "재발 방지: x" }], plugins: [{ repo: "a/b", name: "codeburn" }], drift: ["o/old"], checkProjects: "❌ x / ⚠️ D4 구조 지도: 빠진 모듈 2개" } });
   const ids = bad.violations.map((v) => v.id);
   for (const id of ["R7", "R4", "R9", "R11", "R3"]) assert.ok(ids.includes(id), id);
   assert.match(bad.violations.find((v) => v.id === "R7").why, /#5/);
@@ -194,7 +194,7 @@ test("ledgerSection: 어김·확인 못 함·반영률을 한 단락으로", () 
   assert.equal(ledgerSection(null), "");
 });
 
-test("loadPmLedger: 파일·PR·플러그인·호출 파일 차이를 읽어 합친다 (가짜 GitHub)", async () => {
+test("loadPmLedger: 파일·PR·플러그인·엔진을 읽어 합친다 (가짜 GitHub)", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "pmledger-"));
   fs.mkdirSync(path.join(root, "docs/pm"), { recursive: true });
   fs.writeFileSync(path.join(root, RULES_FILE), RULES);
@@ -206,18 +206,17 @@ test("loadPmLedger: 파일·PR·플러그인·호출 파일 차이를 읽어 합
       { number: 7, merged_at: "2026-12-10T00:00:00Z", labels: [], body: "사람 PR" },
       { number: 6, merged_at: "2026-11-01T00:00:00Z", labels: [{ name: "orch:pm" }], body: "기간 밖" },
       { number: 5, merged_at: null, labels: [{ name: "orch:pm" }], body: "닫힘" },
-    ] : [{ number: 40, body: `x ${DRIFT_MARK}` }, { number: 41, body: "다른 설정" }, { number: 42, pull_request: {}, body: DRIFT_MARK }]),
+    ] : []),
   };
   const ghFor = (repo) => ({ get: async () => (repo === "o/p1" ? { content: Buffer.from('{"enabledPlugins":{"context7@m":true,"x@m":true}}').toString("base64") } : null) });
-  const l = await loadPmLedger({ gh, ghFor, registry: { projects: [{ repo: "o/p1" }, { repo: "o/p2" }] }, sinceMs: since, untilMs: until, checkProjects: "", root });
+  const l = await loadPmLedger({ gh, ghFor, registry: { projects: [{ repo: "o/p1", engine: "next" }, { repo: "o/p2" }] }, sinceMs: since, untilMs: until, checkProjects: "", root });
   assert.equal(l.rules, 7);
   const v = Object.fromEntries(l.checks.violations.map((x) => [x.id, x.why]));
   assert.match(v.R7, /#8/);
   assert.doesNotMatch(v.R7, /#9|#7|#6|#5/);
   assert.match(v.R4, /o\/p1 x@m/);
   assert.doesNotMatch(v.R4, /context7/, "설치 허락: context7 은 context7@m 도 허락");
-  assert.match(v.R9, /#40/);
-  assert.doesNotMatch(v.R9, /#41|#42/);
+  assert.match(v.R9, /o\/p2$/);
   assert.equal(l.adoption.total, 3);
   // 장부가 없으면 오류 문구
   const none = await loadPmLedger({ gh, ghFor, registry: {}, sinceMs: since, untilMs: until, root: os.tmpdir() + "/nope-" + Date.now() });

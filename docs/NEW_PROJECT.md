@@ -25,9 +25,18 @@
    - 프로젝트에 쓰는 것: `.github/workflows/`의 공통 엔진 호출 파일 13개: `claude-review.yml`, `claude-work.yml`, `cleanup-branches.yml`, `codex-keepalive.yml`, `codex-login.yml`, `final-sync.yml`, `orchestrator.yml`, `plan-next.yml`, `plan-review.yml`, `plan-revise.yml`, `pm-merge.yml`, `pm-unblock.yml`, `wait.yml`. 각 파일은 트리거·동시 실행 그룹만 갖고 `uses: jonghee1998/ai-orchestrator/.github/workflows/engine-<이름>.yml@engine-stable`로 허브 본문을 부릅니다. 직접 고치지 않습니다(점검 E2가 허브와 글자 단위로 비교). 엔진이 호출 파일의 입력을 늘리면(예: 2.17.0 `claude-review.yml`의 `reviewer` 입력과 Codex 잠금용 `BOT_PAT`) 호출 파일을 다시 써서 반영한 뒤 그 엔진이 `engine-stable`이 되어야 합니다 — 순서가 바뀌면 엔진이 없는 입력으로 검수를 불러 실패합니다.
      - `scripts/orch/`는 두지 않습니다(옛 방식 복사본이 있으면 `sync-engine`이 지움). 관문 `gate.mjs`, 정합성 검사 `doc-sync.mjs`, 개인정보 검사 `pii-scan.mjs`는 허브 엔진 액션으로 받습니다: 단계 `- uses: jonghee1998/ai-orchestrator/.github/actions/orch-engine@engine-stable` 다음에 `node "$RUNNER_TEMP/orch/doc-sync.mjs"`처럼 부릅니다.
      - 허브 전용(프로젝트에는 설치하지 않음): `orch.yml`(허브 자신의 일은 새 엔진이 함), `old-engine.yml`(옛 엔진 시험), `usage.yml`(사용량은 계정 전체라 한 곳에서만), `idea-review.yml`(아이디어함은 허브에만), `retro.yml`(주간 회고 — 등록부 `docs/projects.json`의 모든 프로젝트를 허브에서 한 번에 보므로, 10번 등록부에 올리면 다음 회고부터 자동 포함), `canary.yml`(엔진 카나리 — 허브 main의 엔진을 시험장에서 돌려 보고 `engine-stable`을 옮김), `keeper.yml`(순찰 지킴이, 2.26.0 — 20분마다 등록부의 모든 저장소 순찰을 `repository_dispatch`로 깨움. 10번 등록부에 올리면 다음 깨우기부터 포함, 새 저장소에 따로 할 일 없음), `health.yml`(매일 건강검진, 2.47.0 — 등록부의 모든 저장소의 열린 알림·순찰 횟수·오래 멈춘 계획·실행 실패를 읽기만 해서 `[health]` Issue 하나에 적음. 새 저장소도 등록부에 올리면 자동 포함).
-     - 엔진 밖에서 AI(claude-code-action·Codex)를 부르는 프로젝트 워크플로는 AI 단계 앞에 엔진 액션과 `node "$RUNNER_TEMP/orch/gate.mjs" <sonnet|opus|fable|codex>`를 두고 `run`이 `true`일 때만 실행하며 모델은 출력 `args`를 씁니다. 그래야 상황판 스위치(일시정지·모델 OFF·주간 사용량 잠금)가 엔진과 똑같이 적용됩니다. Claude 단계마다 아래처럼 토큰 절약 설정과 사용량 기록도 넣습니다(엔진 2.209.0). 엔진 액션(`orch-engine`)은 같은 작업 안에서 먼저 받습니다. 허브는 아티팩트 이름으로 사용량을 모으므로 올리기 단계의 `name`은 그대로 둡니다. 한 작업에 Claude 단계가 둘이면 둘째 기록 단계의 `id`와 그것을 쓰는 두 곳을 다른 이름으로 바꿉니다. `check-projects` E5는 이 글자들이 파일에 있는지만 봅니다(통째로 빠뜨린 것을 알림). 단계마다 맞게 있는지는 그 저장소의 시험으로 지킵니다(예: Quant-Auto-Trade `tests/workflow-ai-cost.test.mjs`).
+     - 카드 밖에서 Claude를 부르는 워크플로(예약된 일)는 아래처럼 앞에 `run: allow`를 두고 `run`이 `true`일 때만 부르며, 모델은 출력 `args`를 씁니다. 그래야 상황판 스위치(일시정지·모델 OFF·주간 사용량 잠금)가 카드와 똑같이 적용됩니다. 뒤에는 `run: spent`를 둬 사용량을 남깁니다. `check-projects` E4·E5는 이 글자들이 파일에 있는지만 봅니다.
 
        ```yaml
+             - id: gate
+               uses: jonghee1998/ai-orchestrator/engine@engine-live
+               with: { run: allow, model: opus }
+               env:
+                 READ_TOKEN: ${{ github.token }}
+                 ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
+                 ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+                 ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+                 ORCH_SONNET: ${{ vars.ORCH_SONNET }}
              - uses: anthropics/claude-code-action@v1
                if: steps.gate.outputs.run == 'true'
                env:
@@ -40,19 +49,12 @@
                    --tools "Read,Glob,Grep,Write,Agent"
                    --allowedTools "Read,Glob,Grep,Write"
              - name: AI 사용량 기록 (<역할>)
-               id: tokens
                if: always() && steps.gate.outputs.run == 'true'
                continue-on-error: true
-               run: node "$RUNNER_TEMP/orch/tokens.mjs" <역할> "$RUNNER_TEMP/claude-execution-output.json"
-             - name: AI 사용량 올리기
-               if: always() && steps.tokens.outputs.artifact != ''
-               continue-on-error: true
-               uses: actions/upload-artifact@v4
-               with:
-                 name: ${{ steps.tokens.outputs.artifact }}
-                 path: ${{ runner.temp }}/orch-tokens.json
-                 retention-days: 30
-                 if-no-files-found: ignore
+               uses: jonghee1998/ai-orchestrator/engine@engine-live
+               with: { run: spent, role: <역할> }
+               env:
+                 BOT_PAT: ${{ secrets.BOT_PAT }}
        ```
 
      - 선택: `deploy.yml` — Vercel Deploy Hook으로 운영 배포하는 프로젝트만 설치하고, 이때 저장소 Secret `VERCEL_DEPLOY_HOOK`을 함께 설정합니다. 시크릿 없이 설치하면 main 반영 때 배포 잡이 실패합니다.
