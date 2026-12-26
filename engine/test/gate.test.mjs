@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { gate, git, restore } from "../gate.mjs";
+import { gate, git, lay, restore } from "../gate.mjs";
 import { linked, tail } from "../tests.mjs";
 import { hide, scan } from "../secrets.mjs";
 
@@ -107,4 +107,16 @@ test("구조 그림이 있는 저장소: 바뀐 값은 그림에 저절로 들�
   assert.deepEqual([g.problems, g.outside, g.files], [[], [], ["docs/figure-source.json", "docs/figure.json", "src/add.mjs"]]);
   r.put("src/add.mjs", "export const DAYS = 3;\nexport const TRIES = 2;\n");
   assert.match(go(r, c).problems.join(), /TRIES.*설명이 없어요/);
+});
+test("구조 그림이 main과 겹치면 합친 코드에서 다시 만든다. 사람이 쓴 글이 겹친 것만 남긴다", () => {
+  const r = repo(), at = { cwd: r.cwd }, texts = (a, b) => JSON.stringify({ figure: { sections: [{ types: [], steps: [{ id: "a", name: a, sub: b, by: "", sheet: [] }] }], common: [] }, code: { numbers: ["src/*.mjs"] }, rules: {} }, null, 1);
+  const commit = (files) => { for (const [f, t] of Object.entries(files)) r.put(f, t); gate({ card: card([], {}), answers: NO, done: DONE, base: "HEAD", cwd: r.cwd, tests: false }); git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"], at); return git(["rev-parse", "HEAD"], at).trim(); };
+  const start = commit({ "src/add.mjs": "export const DAYS = 3;\n", "src/other.mjs": "export const TRIES = 2;\n", "docs/figure-source.json": texts("{DAYS}일 · {TRIES}번", "") });
+  const mine = commit({ "src/add.mjs": "export const DAYS = 5;\n" }), wrote = commit({ "docs/figure-source.json": texts("{DAYS}일, {TRIES}번", "") });
+  git(["checkout", "-q", start], at); const main = commit({ "src/other.mjs": "export const TRIES = 4;\n" });
+  assert.deepEqual(lay(mine, r.cwd), []);
+  assert.match(fs.readFileSync(path.join(r.cwd, "docs/figure.json"), "utf8"), /5일 · 4번/);
+  assert.match(git(["diff", "--cached", "--name-only"], at), /docs\/figure\.json/);
+  git(["reset", "-q", "--hard", main], at); commit({ "docs/figure-source.json": texts("{DAYS}일 / {TRIES}번", "") });
+  assert.ok(lay(wrote, r.cwd).includes("docs/figure-source.json"));
 });

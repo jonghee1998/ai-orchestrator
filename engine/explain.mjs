@@ -6,7 +6,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const SOURCE = "docs/figure-source.json", MADE = "docs/figure.json", ROOM = 65_536;   // ROOM: 상황판이 읽는 크기
+export const MADE = "docs/figure.json";
+const SOURCE = "docs/figure-source.json", ROOM = 65_536;   // ROOM: 상황판이 읽는 크기
 const NUMBER = String.raw`-?[\d_]+(?:\.\d+)?(?:e\d+)?(?:\s*\*\s*[\d_]+)*`;
 const NAMED = new RegExp(String.raw`^(?:export )?(?:const )?([A-Z][A-Z0-9_]{2,})(?:\s*:\s*\w+)?\s*=\s*(${NUMBER})\s*(?:;|#|//|$|as const)`, "gm");
 const UNNAMED = /\.(max)\((\d+)\)|\b(max|min|retentionHours|windowMinutes|limit):\s*(\d+)/g;
