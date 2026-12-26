@@ -123,7 +123,7 @@ const steps = {
     if (!r) { await goOn(gh, n, s, { phase: "make", where: "lost", why: "만드는 자리가 결과를 못 남기고 끝남" }); return stop(); }
     if (r.more) s.more = r.more;
     if (!r.reused) delete s.reuse;   // AI가 손댔으면 이미 본 코드가 아니다
-    if (r.auth) { await ask(gh, n, s, "stop", `Claude 로그인 열쇠가 거절됐어요. 컴퓨터에서 \`claude setup-token\`으로 새 값을 만들어 https://github.com/${gh.repo}/settings/secrets/actions 의 CLAUDE_CODE_OAUTH_TOKEN에 넣고 \`${LABEL.go}\`를 붙여 주세요.`); return stop(); }
+    if (r.auth) { await askKey(gh, s, "make"); return stop(); }
     const done = readJson(path.join(OUT, "done.json")) ?? {}, patch = path.join(OUT, "work.patch"), before = answersOf(card, s);
     const base = git(["rev-parse", "HEAD"]).trim(), commit = () => git(["-c", "user.name=orch-bot", "-c", "user.email=orch-bot@users.noreply.github.com", "commit", "-q", "-m", `${card.title} (#${n})`]);
     let both = [];
@@ -184,7 +184,7 @@ const steps = {
       const r = first && !first.ok ? first : await talk("review", first ? say : `${sheet}\n\n${say}`, (x) => Array.isArray(told(x)?.findings), {
         resume: first?.session, fork: !!first, minutes: minutes(), wrap: wrapPrompt("마지막 말에", 'findings와 notes에는 지금까지 확인한 것만, "unseen": ["아직 못 본 것"]에는 남은 것을') });
       const v = told(r);
-      save(`verdict-${w}.json`, { ...(Array.isArray(v?.findings) ? { findings: [...list(had?.findings), ...v.findings], notes: [...list(had?.notes), ...list(v.notes)], unseen: list(v.unseen).map(String) } : {}), until: r.until });
+      save(`verdict-${w}.json`, { ...(Array.isArray(v?.findings) ? { findings: [...list(had?.findings), ...v.findings], notes: [...list(had?.notes), ...list(v.notes)], unseen: list(v.unseen).map(String) } : {}), until: r.until, auth: r.auth });
     }));
   },
 
@@ -193,14 +193,15 @@ const steps = {
     if (first.stopped || !s?.sha) return;
     const a = answersOf(card, s), r = route(a), need = reviewers(card, s);
     s.verdicts ??= {}; await remember(gh, pay(s));
-    let until = 0;
+    let until = 0, auth = false;
     for (const w of need) {
       const v = readJson(path.join(OUT, `verdict-${w}.json`));
-      until = Math.max(until, v?.until ?? 0);
+      until = Math.max(until, v?.until ?? 0); auth ||= !!v?.auth;
       if (v?.findings) s.verdicts[w] = { findings: v.findings, notes: v.notes, unseen: v.unseen };
     }
     const verdicts = need.map((w) => s.verdicts[w]), whole = verdicts.filter((v) => v && !v.unseen.length).length;
     if (whole < need.length) {
+      if (auth) return askKey(gh, s, "check");
       if (until) { s.until = until; s.held = Date.now(); note(s, `검수 중 Claude 사용량 한도. ${kst(until)}에 풀리면 이어서 해요`); return saveState(gh, n, s); }
       return goOn(gh, n, s, { phase: "check", why: "검수가 안 끝나 남은 데부터 이어서 봄", ...(verdicts.every(Boolean) ? { left: verdicts.flatMap((v) => v.unseen) } : { size: verdicts.filter(Boolean).length }) });
     }
@@ -249,6 +250,7 @@ const steps = {
 };
 
 const moved = (gh, s) => { s.reuse = "moved"; note(s, "그사이 main이 바뀌어 맞춰서 다시 냄"); return wake(gh, n, s, "make"); };
+const askKey = (gh, s, back) => { s.back = back; return ask(gh, n, s, "stop", `Claude 로그인 열쇠가 거절됐어요. 컴퓨터에서 \`claude setup-token\`으로 새 값을 만들어 https://github.com/${gh.repo}/settings/secrets/actions 의 CLAUDE_CODE_OAUTH_TOKEN에 넣고 \`${LABEL.go}\`를 붙여 주세요.`); };
 const hitText = (hits) => `공개 저장소에 올릴 수 없는 값이 있어요. 지우거나 드러나지 않게 바꿔 주세요. 가짜 값이 분명하면 그 줄에 pii-allow를, 진짜인데 꼭 있어야 하면 stop에 적어요: ${hitWords(hits)}`;
 const hitWords = (hits) => hits.slice(0, 10).map((h) => `${h.file} ${h.line}번째 줄 ${h.name}`).join(", ");
 const kst = (ms) => new Date(ms + 9 * 3600e3).toISOString().slice(5, 16).replace("T", " ");

@@ -41,6 +41,12 @@ test("검수 둘은 같은 글을 한 번만 읽고 갈라져, 서로의 판정�
   assert.ok(w.step("review", { env: { WHO: "[1]" }, ai: [ai], ref: "orch/card-1" }).ok);   // 하나면 갈라질 것이 없다
   assert.equal(fs.readFileSync(path.join(w.dir, "asked"), "utf8").trim().split("\n").length, 1);
 });
+test("검수 중에 로그인 열쇠가 거절되면 만들 때와 같은 글로 여쭙고, 답을 받으면 검수부터 잇는다", () => {
+  const w = world({ ...START, state: at({ phase: "check", sha: "x", pr: 5, done: DONE, lines: {} }) });
+  w.leave("verdict-1.json", { auth: true }); w.leave("verdict-2.json", { auth: true });
+  assert.ok(w.step("settle", { env: { PHASE: "check" } }).ok);
+  assert.deepEqual([w.state.ask.kind, w.state.back], ["stop", "check"]); assert.ok(w.hub.comments.some((c) => c.body.includes("claude setup-token")));
+});
 test("다시 고친 뒤에는 검수 하나만 부르고, 이미 끝난 검수는 다시 부르지 않는다", () => {
   const w = world({ ...START, state: at({ phase: "check", round: 2, checked: true, sha: "x" }) });
   assert.equal(w.step("publish", { env: { PHASE: "check" } }).out.who, "[1]");
