@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { keep, meter } from "./meter.mjs";
 import { model } from "./switches.mjs";
 import { MINUTES } from "./tests.mjs";
@@ -63,21 +64,22 @@ export function readRun(events, now = Date.now()) {
   return out;
 }
 
-/** fork: 앞 대화를 그대로 두고, 거기까지 읽은 새 대화로 갈라진다. */
-export function claude(mode, prompt, { resume, fork, minutes, cwd = process.cwd(), bin = "claude" } = {}) {
+/** fork: 앞 대화를 그대로 두고, 거기까지 읽은 새 대화로 갈라진다. apart: 저장소의 제 사본에서 돌리고, 쓴 것은 그 폴더에만 남긴다. */
+export function claude(mode, prompt, { resume, fork, apart, minutes, cwd = process.cwd(), bin = "claude" } = {}) {
+  const own = apart ? ["bash", fileURLToPath(new URL("apart.sh", import.meta.url)), apart] : [];
+  const [cmd, ...rest] = [...own, "timeout", String(Math.max(1, minutes * 60)), bin, ...args(mode, { resume, fork })];   // 사본에서 도는 것은 밖에서 멈출 수 없어, 시계도 안에 둔다
   const env = Object.fromEntries(PASS.filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
   Object.assign(env, { DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_PROMPT_CACHE_TTL: "5m", BASH_DEFAULT_TIMEOUT_MS: COMMAND_MS, BASH_MAX_TIMEOUT_MS: COMMAND_MS });
   return new Promise((done) => {
-    const p = spawn(bin, args(mode, { resume, fork }), { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
-    const events = [], m = meter(mode); let rest = "", err = "";
-    const timer = setTimeout(() => p.kill("SIGTERM"), minutes * 60_000);
+    const p = spawn(cmd, rest, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    const events = [], m = meter(mode); let part = "", err = "";
     p.stdout.on("data", (d) => {
-      const lines = (rest + d).split("\n"); rest = lines.pop();
+      const lines = (part + d).split("\n"); part = lines.pop();
       for (const l of lines) try { const e = JSON.parse(l); if (m.add(e)) keep(m); if (e.type !== "stream_event") { events.push(e); show(e, m); } } catch { /* JSON이 아닌 줄 */ }
     });
     p.stderr.on("data", (d) => { err = (err + d).slice(-2000); });
     p.on("error", (e) => { err = e.message; });
-    p.on("close", (code) => { clearTimeout(timer); const r = readRun(events); if (!r.ok) console.log(`[claude] 끝 코드 ${code} ${err.slice(-300)}`); done(r); });
+    p.on("close", (code) => { const r = readRun(events); if (!r.ok) console.log(`[claude] 끝 코드 ${code} ${err.slice(-300)}`); done(r); });
     p.stdin.on("error", () => {});
     p.stdin.end(prompt);
   });
@@ -86,20 +88,25 @@ export function claude(mode, prompt, { resume, fork, minutes, cwd = process.cwd(
  * 낼 것이 나올 때까지(ready) 같은 대화를 잇는다. 시간이 다 되어 가면 본 데까지 적게 한다. → { until, auth, session, cut, missing }
  * 턴이 다 됐는지, 시간이 다 됐는지는 여기서만 다룬다.
  */
-export async function talk(mode, prompt, ready, { resume, fork, minutes, wrap = "", run = claude } = {}) {
+export async function talk(mode, prompt, ready, { resume, fork, apart, minutes, wrap = "", run = claude } = {}) {
   const end = Date.now() + minutes * 60_000, left = () => (end - Date.now()) / 60_000, last = MODES[mode].wrap;
   let r = null, say = prompt;
   while (left() > (r ? last : 0)) {
-    r = await run(mode, say, { resume: r?.session ?? resume, fork: fork && !r, minutes: left() - last });
+    r = await run(mode, say, { resume: r?.session ?? resume, fork: fork && !r, apart, minutes: left() - last });
     if (r.until || r.auth || !r.session || ready(r)) return { ...r, missing: !ready(r) };
     say = "아직 다 안 됐다. 하던 데서 이어서 마친다.";
   }
-  if (last && r?.session) r = await run(mode, wrap, { resume: r.session, minutes: last });
+  if (last && r?.session) r = await run(mode, wrap, { resume: r.session, apart, minutes: last });
   return { ...r, missing: !ready(r) };
 }
 /** 낼 것이 파일일 때와, 마지막 말에 적은 JSON일 때. */
 export const filed = (file) => () => fs.existsSync(file);
-export const told = (r) => { try { return JSON.parse(/\{[^]*\}/.exec(r?.text)[0]); } catch { return null; } };
+/** 마지막에 온전히 읽히는 JSON. 앞뒤 말에 중괄호가 섞여 있어도 된다. */
+export function told(r) {
+  const text = String(r?.text ?? ""), at = (c) => [...text].flatMap((x, i) => (x === c ? [i] : []));
+  for (const end of at("}").reverse()) for (const start of at("{")) try { if (start < end) return JSON.parse(text.slice(start, end + 1)); } catch { /* 다음 자리 */ }
+  return null;
+}
 /** 진행을 로그에: 도구 이름만(내용은 공개 로그에 찍지 않는다). 1분 넘게 걸린 명령만 앞머리를 적는다. */
 const began = new Map();
 function show(e, m) {

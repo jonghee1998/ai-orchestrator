@@ -181,9 +181,12 @@ const steps = {
     const first = who.length > 1 ? await claude("review", `${sheet}\n\n${waitPrompt}`, { minutes: minutes() }) : null;
     await Promise.all(who.map(async (w) => {
       const had = s.verdicts?.[w], say = reviewPrompt(answersOf(card, s), w, { findings: s.round > 1 ? s.findings : [], unseen: had?.unseen });   // 앞서 본 데까지는 다시 보지 않는다
+      const own = path.join(env.RUNNER_TEMP, `review-${w}`);   // 저마다 저장소의 제 사본에서 돈다
       const r = first && !first.ok ? first : await talk("review", first ? say : `${sheet}\n\n${say}`, (x) => Array.isArray(told(x)?.findings), {
-        resume: first?.session, fork: !!first, minutes: minutes(), wrap: wrapPrompt("마지막 말에", 'findings와 notes에는 지금까지 확인한 것만, "unseen": ["아직 못 본 것"]에는 남은 것을') });
-      const v = told(r);
+        resume: first?.session, fork: !!first, apart: own, minutes: minutes(), wrap: wrapPrompt("마지막 말에", 'findings와 notes에는 지금까지 확인한 것만, "unseen": ["아직 못 본 것"]에는 남은 것을') });
+      const changed = git(["ls-files", "-z"]).split("\0").filter((f) => f && fs.existsSync(path.join(own, "new", f)) && !fs.readFileSync(path.join(own, "new", f)).equals(fs.readFileSync(f)));
+      if (changed.length) console.log(`::warning::검수 ${w}이 코드를 바꿔 그 판정을 쓰지 않음: ${changed.slice(0, 5).join(", ")}`);
+      const v = changed.length ? null : told(r);
       save(`verdict-${w}.json`, { ...(Array.isArray(v?.findings) ? { findings: [...list(had?.findings), ...v.findings], notes: [...list(had?.notes), ...list(v.notes)], unseen: list(v.unseen).map(String) } : {}), until: r.until, auth: r.auth });
     }));
   },

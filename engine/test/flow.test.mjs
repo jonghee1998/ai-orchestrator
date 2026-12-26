@@ -30,14 +30,17 @@ test("검수 둘은 같은 글을 한 번만 읽고 갈라져, 서로의 판정�
   const w = world({ ...START, files: { ...files, "src/use.mjs": 'import { add } from "./add.mjs";\nexport const two = add(1, 1);\n' }, state: at({ phase: "check", sha: "x", done: DONE }) });
   w.git("seed", "checkout", "-q", "-b", "card"); w.commit({ "src/add.mjs": GOOD }, "orch/card-1");
   const ai = `fs.appendFileSync(process.env.HOME + "/asked", JSON.stringify([argv.includes("--fork-session"), argv.includes("--resume"), asked]) + "\\n");
-    if (asked.includes("맡은 것")) said = "봤다. " + JSON.stringify({ findings: asked.includes("되던 것이") ? [{ reason: 2, where: "src/use.mjs:2", what: "둘째" }] : [], notes: [] });`;
+    if (asked.includes("맡은 것")) { const w = asked.includes("되던 것이") ? 2 : 1, other = ".orch/check" + (3 - w); fs.writeFileSync(".orch/check" + w, "내 판단"); for (const t = Date.now(); Date.now() - t < 700;); if (fs.existsSync(other)) throw new Error("남의 것이 보임");
+      said = "식 { a } 를 봤다. " + JSON.stringify({ findings: asked.includes("되던 것이") ? [{ reason: 2, where: "src/use.mjs:2", what: "둘째" }] : [], notes: [] }) + " 끝 }"; }`;
   assert.ok(w.step("review", { env: { WHO: "[1,2]" }, ai: [ai, ai, ai], ref: "orch/card-1" }).ok);
   const said = fs.readFileSync(path.join(w.dir, "asked"), "utf8").trim().split("\n").map(JSON.parse);
   assert.deepEqual(said.map(([fork, resume]) => [fork, resume]), [[false, false], [true, true], [true, true]]);
   assert.match(said[0][2], /-export const add = \(a, b\) => a - b;\n\+export const add = \(a, b\) => a \+ b;/); assert.match(said[0][2], /add \(\d+곳\)[^]*src\/use\.mjs:2:export const two/);
   assert.ok(said.slice(1).every(([, , t]) => !t.includes("a - b")), "맡은 일에 같은 글을 또 줌");
   assert.deepEqual([w.out("verdict-1.json").findings.length, w.out("verdict-2.json").findings[0].what], [0, "둘째"]);
-  w.clear(); fs.rmSync(path.join(w.dir, "asked"));
+  w.clear();   // 코드를 바꾸고 낸 판정은 쓰지 않는다
+  assert.ok(w.step("review", { env: { WHO: "[1]" }, ai: [ai + 'fs.writeFileSync("src/add.mjs", "x");'], ref: "orch/card-1" }).ok); assert.equal(w.out("verdict-1.json").findings, undefined);
+  w.clear(); fs.writeFileSync(path.join(w.dir, "asked"), "");
   assert.ok(w.step("review", { env: { WHO: "[1]" }, ai: [ai], ref: "orch/card-1" }).ok);   // 하나면 갈라질 것이 없다
   assert.equal(fs.readFileSync(path.join(w.dir, "asked"), "utf8").trim().split("\n").length, 1);
 });
