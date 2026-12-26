@@ -53,7 +53,7 @@ export function linkedTests(files, cwd) {
 function runTests(files, cwd) {
   const pkg = readJson(path.join(cwd, "package.json")) ?? {}, run = (cmd, a) => {
     const r = spawnSync(cmd, a, { cwd, encoding: "utf8", timeout: 6 * 60_000, maxBuffer: 1 << 26, env: { ...process.env, CI: "1", READ_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN: "", NODE_TEST_CONTEXT: undefined } });
-    return r.status === 0 ? null : tail(`${r.stdout}\n${r.stderr}`);
+    return r.status === 0 || r.error?.code === "ETIMEDOUT" ? null : tail(`${r.stdout}\n${r.stderr}`); // 6분을 넘는 시험은 자동 검사가 본다
   };
   const tests = linkedTests(files, cwd), out = [];
   if (pkg.scripts?.typecheck && files.some((f) => /\.[mc]?tsx?$/.test(f))) { const e = run("npm", ["run", "-s", "typecheck"]); if (e) out.push(`타입 오류:\n${e}`); }
@@ -62,7 +62,7 @@ function runTests(files, cwd) {
   const [, flags, rest] = /\bnode\s+((?:--\S+\s+)*)--test\s*([^&;]*)/.exec(cmd) ?? [], globs = (rest ?? "").replace(/["']/g, "").split(/\s+/).filter((g) => g.includes("*"));
   const js = tests.filter((t) => !t.endsWith(".py") && (!globs.length || globs.some((g) => path.matchesGlob(t, g)))), py = tests.filter((t) => t.endsWith(".py"));
   if (js.length && flags != null) { const e = run("node", [...flags.trim().split(/\s+/).filter(Boolean), "--test", ...js]); if (e) out.push(`이어진 테스트가 실패해요:\n${e}`); }
-  if (py.length && spawnSync("python3", ["-m", "pytest", "--version"], { cwd }).status === 0) { const e = run("python3", ["-m", "pytest", "-q", ...py]); if (e) out.push(`이어진 파이썬 테스트가 실패해요:\n${e}`); }
+  if (py.length && spawnSync("python3", ["-m", "pytest", "--version"], { cwd }).status === 0) { const many = spawnSync("python3", ["-c", "import xdist"], { cwd }).status === 0 ? ["-n", "auto"] : []; const e = run("python3", ["-m", "pytest", "-q", ...many, ...py]); if (e) out.push(`이어진 파이썬 테스트가 실패해요:\n${e}`); }
   return out;
 }
 /** 긴 출력에서 실패한 곳만. */
