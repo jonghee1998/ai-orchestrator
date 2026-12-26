@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeAgents, agentMeta, workingModel } from "./agents";
+import { activeAgents, workingModel } from "./agents";
 import { type OrchRun, type OrchStatus, type RunStep, type Switches } from "./model";
 
 const sw = (o: Partial<Switches> = {}): Switches => ({ sonnet: true, opus: true, fable: true, codex: true, paused: false, auto: false, codexDev: true, ...o });
@@ -111,22 +111,7 @@ test("Actions AI jobs: lab-fable·lab-idea → Fable (OFF면 Opus), brief → Op
   assert.deepEqual(parseAiJobs({}), []);
 });
 
-// ---- Step 2: 엔진이 적은 표식으로 검수자·구현 담당 고르기
-import { codexBuilds, reviewerOf } from "./agents";
-import type { RunLimits, WorkMark } from "./model";
-
-type EngineExtra = {
-  codexUsable: (a: { sw: Switches; st: object; nowMs: number }) => { ok: boolean };
-  reviewRoute: (sw: Switches, codexUnavailable: boolean) => "codex" | "claude" | null;
-  pickImpl: (st: object, sw: Switches, nowMs: number) => "codex" | "claude";
-};
-const NOW = Date.parse("2026-12-23T12:00:00Z");
-const FUTURE = "2026-12-23T18:00:00Z";
-const PAST = "2026-12-23T06:00:00Z";
-const mk = (o: Partial<WorkMark> = {}): WorkMark => ({ codexAsked: false, claudeAsked: false, codexFailed: false, impl: null, dispatchedAt: null, ...o });
-const lim = (o: Partial<RunLimits> = {}): RunLimits => ({ claudeUntil: null, claudeAt: null, codexUntil: null, ...o });
-
-// ---- planner 실행(계획 쓰기·감사 등) 줄
+// ---- 단계를 읽는 실행(아이디어 검토) 줄
 
 test("activeAgents: codex 단계면 codex 줄, Claude 작업은 꺼진 모델 대신 다음 모델 줄", () => {
   const base = { repo: "o/a", workflow: "idea-review.yml", title: "t", url: "u", activity: "아이디어 검토 중", startedAt: "" };

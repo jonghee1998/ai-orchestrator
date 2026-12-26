@@ -132,7 +132,7 @@ const col = (n: 1 | 2 | 3 | 4, items: Partial<BoardItem>[]): BoardColumn => ({
 
 test("boardNeedsUser: counts run items that need the user", () => {
   assert.equal(boardNeedsUser(col(4, [])), 0);
-  assert.equal(boardNeedsUser(col(3, [{}, { kind: "plan" }, { run: run({ needsUser: false }) }])), 0);
+  assert.equal(boardNeedsUser(col(3, [{}, { run: run({ needsUser: false }) }])), 0);
   assert.equal(boardNeedsUser(col(4, [{}, { run: run({ needsUser: true }) }, { run: run({ needsUser: true, number: 2 }) }])), 2);
 });
 
@@ -147,11 +147,11 @@ test("stageRemaining: stage sub count − K + 1 (current sub not done yet); stag
   assert.equal(stageRemaining("3.0"), null);
 });
 
-test("totalRemaining: run / plan = stage remainder + later stages up to 4; idea = stage 1 remainder only", () => {
+test("totalRemaining: run = stage remainder + later stages up to 4; idea = stage 1 remainder only", () => {
   assert.equal(TOTAL_PROCESS, 39);
   assert.equal(totalRemaining("run", "3.10"), 15);
   assert.equal(TOTAL_PROCESS - totalRemaining("run", "3.10")!, 24);
-  assert.equal(totalRemaining("plan", "2.8"), 2 + 16 + 8);
+  assert.equal(totalRemaining("run", "2.8"), 2 + 16 + 8);
   assert.equal(totalRemaining("run", "4.7"), 2);
   assert.equal(totalRemaining("idea", "1.3"), 4);
   assert.equal(totalRemaining("run", "1.3"), 4 + 9 + 16 + 8);

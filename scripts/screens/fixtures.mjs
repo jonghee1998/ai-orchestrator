@@ -16,7 +16,10 @@ const cardIn = (repo) => (number, name, label, extra = {}) => ({ number, title: 
   state: label === "orch:done" ? "closed" : "open", user: OWNER, labels: label ? [{ name: label }] : [], ...extra });
 const card = cardIn(REPO), card2 = cardIn(REPO2);
 /** 카드 상태 댓글(engine/state.mjs 와 같은 모양): 소유자가 단 댓글 하나. */
-const cardState = (s) => [{ id: 1, body: `<!-- orch-card ${JSON.stringify(s)} -->`, user: OWNER }];
+const cardState = (s) => {
+  const text = JSON.stringify(s);
+  return [{ id: 1, body: `<!-- orch-card ${text} -->`, user: OWNER }];
+};
 const issue = (number, title, body, extra = {}) => ({ number, title, body, html_url: `https://github.com/${REPO}/issues/${number}`, state: "open", user: OWNER, ...extra });
 
 /** 사용량 이슈 하나(기본 가짜 데이터와 같은 값)에서 codex 칸만 덮어쓴 응답 목록. run.mjs 의 labels=orch:usage 덮어쓰기용. 기본 가짜 데이터는 건드리지 않는다. */

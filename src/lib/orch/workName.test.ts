@@ -13,8 +13,6 @@ import { NAME_LINE_MAX, issueName, jobName, plainOf, workName } from "./workName
 const REPO = "o/r";
 const GOAL = "PLANNER_JOBS의 slice를 고친다";
 const PLAIN = "작업 이름이 끝까지 보여요";
-/* eslint-disable @typescript-eslint/no-explicit-any */
-const load = (rel: string) => (new Function("p", "return import(p)") as (p: string) => Promise<any>)(pathToFileURL(path.resolve(rel)).href);
 
 test("plainOf: 글자가 아니거나 비었거나 200자를 넘으면 null, 아니면 빈칸만 정리", () => {
   for (const v of [null, undefined, 3, {}, ["가"], "", " ", " \n\t ", "가".repeat(201), "😀".repeat(201)]) assert.equal(plainOf(v), null, JSON.stringify(v));

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
 import Module from "node:module";
-import { ArchitectureFormatError, approveCard, createIdea, GitHubError, createLimiter, readArchitecture, readRepo, readRepoDetailed, readVariable, refreshUsageIfStale, writeVariable } from "./github";
+import { ArchitectureFormatError, createIdea, GitHubError, createLimiter, readArchitecture, readRepo, readRepoDetailed, readVariable, refreshUsageIfStale, writeVariable } from "./github";
 import { resetRepoCacheForTest } from "./repoCache";
 import { ideaHash } from "./ideas";
 import { parseCardRun, type CardComment } from "./card";

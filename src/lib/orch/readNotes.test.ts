@@ -7,7 +7,7 @@ import type { UsageView } from "./model";
 import { PATCH_NOTES } from "../patchnotes";
 import {
   columnUnknown, phaseHeadText, phaseUpcomingText, remainingHeadText,
-  agentsReadLines, decisionRuns, decisionsCountText, decisionsEmptyText, idleText, retroEmptyText, runsReadLines, usageEmptyText, usageReadLines,
+  agentsReadLines, decisionsCountText, decisionsEmptyText, idleText, retroEmptyText, runsReadLines, usageEmptyText, usageReadLines,
 } from "./readNotes";
 
 const panels = fs.readFileSync(path.join(process.cwd(), "src/components/orch/OrchPanels.tsx"), "utf8");

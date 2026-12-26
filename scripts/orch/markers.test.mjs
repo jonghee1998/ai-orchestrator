@@ -215,8 +215,8 @@ test("2.159.0 새 기록이 옛 읽기 정규식(옛 엔진 사본·상황판)�
     }
   }
   // 상황판이 아직 이 정규식들로 읽는지(바뀌면 이 표를 같이 고친다)
-  const src = ["model.ts", "ideas.ts", "plans.ts"].map((f) => fs.readFileSync(path.join(HERE, "../../src/lib/orch", f), "utf8")).join("\n");
-  for (const tag of ["orch-state:v1", "orch-usage:v1", "orch-retro:v1", "orch-retro-save:v1", "orch-idea:v1", "orch-plan-review:v1"]) {
+  const src = ["model.ts", "ideas.ts"].map((f) => fs.readFileSync(path.join(HERE, "../../src/lib/orch", f), "utf8")).join("\n");
+  for (const tag of ["orch-usage:v1", "orch-retro:v1", "orch-retro-save:v1", "orch-idea:v1"]) {
     assert.ok(src.includes(OLD_READ[tag].source.replace(/\\\//g, "/")), `상황판 ${tag} 읽기가 표와 같음`);
   }
 });

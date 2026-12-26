@@ -44,7 +44,7 @@ test("phaseBoard: group order follows the phases array (non-numeric ids), 단계
 
 test("phaseBoard: a phase across columns gets a group per column; tasks only on the first", () => {
   const p = ph("1", "doing", { tasks: [task("a"), task("b", "done"), task("c")] });
-  const b = phaseBoard(cols([], [item("pl", 1, { kind: "plan", phase: "1" })], [item("r", 2, { phase: "1" })]), [p], []);
+  const b = phaseBoard(cols([], [item("pl", 1, { phase: "1" })], [item("r", 2, { phase: "1" })]), [p], []);
   assert.deepEqual(b.columns[1].groups[0].tasks.map((t) => t.title), ["a", "c"]);
   assert.deepEqual(b.columns[2].groups[0].tasks, []);
   assert.equal(b.columns[2].groups[0].phase, p);
@@ -60,7 +60,7 @@ test("phaseBoard: done phases leave the columns with their finished run numbers"
 
 test("phaseBoard: todo phase without items → 계획 칸 '예정' with tasks, in phases order", () => {
   const phases = [ph("1", "doing"), ph("2", "todo", { tasks: [task("t")] }), ph("3", "doing")];
-  const b = phaseBoard(cols([], [item("a", 1, { kind: "plan", phase: "1" }), item("c", 2, { kind: "plan", phase: "3" }), item("u", 3, { kind: "plan" })]), phases, []);
+  const b = phaseBoard(cols([], [item("a", 1, { phase: "1" }), item("c", 2, { phase: "3" }), item("u", 3)]), phases, []);
   const g = b.columns[1].groups;
   assert.deepEqual(g.map((x) => x.phase?.id ?? null), ["1", "2", "3", null]);
   assert.deepEqual([g[1].items, g[1].tasks.map((t) => t.title)], [[], ["t"]]);

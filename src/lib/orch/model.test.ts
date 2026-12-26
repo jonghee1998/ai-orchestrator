@@ -1,12 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parsePatchNotes, FLAG_KEYS, nowStepsLabel, STATUS_LABEL, approveMessage, deployLabel, configuredRepos, registryRepos, sortRuns, switchChange, switchesFromVars } from "./model";
+import { parsePatchNotes, FLAG_KEYS, approveMessage, deployLabel, configuredRepos, registryRepos, sortRuns, switchChange, switchesFromVars } from "./model";
 import { readRepo, writeSwitch } from "./github";
 import { parseCardRun } from "./card";
-import { formatKstShort } from "../time/kst";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { runPosition } from "./lifecycle";
 
 /** 새 엔진의 카드 Issue와 그 상태 댓글. */
 const cardIssue = (n: number, o: object = {}) => ({ number: n, html_url: `https://gh/i/${n}`, title: "[카드] x", body: "### 지금 → 바뀐 뒤\n가 → 나", state: "open", labels: [{ name: "orch:run" }], user: { login: "o" }, ...o });
@@ -311,21 +309,8 @@ test("plannerAgentOf: 정상 응답이지만 일하는 AI 없음", () => {
   assert.deepEqual(plannerAgentOf({ jobs: [{ status: "completed" }, { status: "in_progress", steps: [{ name: "Claude b", status: "in_progress" }] }] }), { ok: true, agent: "claude" });
 });
 
-// ---------------------------------------------------------------- 멈춤·대기 판단: 엔진(core.pmWaiting, health.mjs WAIT_TELL_H)과 같게
-const WNOW = Date.parse("2026-12-23T12:00:00Z");
-const wat = (deltaMs: number) => new Date(WNOW + deltaMs).toISOString();
-const MIN = 60_000, HOUR = 3_600_000;
-const withLabels = (i: ReturnType<typeof issue>, ...names: string[]) => ({ ...i, labels: names.map((name) => ({ name })) });
+import { stepRef, runStepText } from "./model";
 
-// ---- 계획 형식이 깨진 진행 중 작업 (Step 1)
-import { PLAN_ERROR, stepRef, runStepText } from "./model";
-
-const BROKEN_PLANS: [string, string][] = [
-  ["json 블록 없음", "계획 글만 있고 코드 블록이 없음"],
-  ["깨진 JSON", "```json\n{ goal: \n```"],
-  ["steps가 배열 아님", "```json\n" + JSON.stringify({ goal: "g", steps: "no" }) + "\n```"],
-  ["goal이 빈 글자", "```json\n" + JSON.stringify({ goal: "   ", steps: [{ id: 1, title: "a" }] }) + "\n```"],
-];
 test("stepRef·runStepText: 글자 그대로", () => {
   assert.equal(stepRef(2, 3), "Step 2/3");
   assert.equal(stepRef(2, 0), "Step 2");
