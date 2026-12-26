@@ -20,6 +20,11 @@ const RULES = [
 ];
 const SKIP = /^package-lock\.json$|^engine\/(secrets|test\/)|^\.claude\/skills\//;
 
+const found = (text) => RULES.filter(([, re, test]) => [...text.matchAll(new RegExp(re, "g"))].some((m) => !test || test(m[0]))).map(([name]) => name);
+/** 글 묶음에서 비밀값처럼 보이는 글은 통째로 가린다(값의 앞머리만 가리면 나머지가 남는다). */
+export const hide = (x) => typeof x === "string" ? (found(x).length ? `(가림: ${found(x)[0]}처럼 보임)` : x)
+  : Array.isArray(x) ? x.map(hide) : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, hide(v)])) : x;
+
 export function scan(diff) {
   const hits = []; let file = null, line = 0;
   for (const raw of diff.split("\n")) {
@@ -28,7 +33,7 @@ export function scan(diff) {
     if (h) { line = Number(h[1]); continue; }
     if (raw.startsWith("-") || !file || file === "/dev/null") continue;
     if (raw.startsWith("+") && !SKIP.test(file) && !raw.includes("pii-allow")) {
-      for (const [name, re, test] of RULES) if ([...raw.slice(1).matchAll(new RegExp(re, "g"))].some((m) => !test || test(m[0]))) hits.push({ file, line, name });
+      for (const name of found(raw.slice(1))) hits.push({ file, line, name });
     }
     line++;
   }

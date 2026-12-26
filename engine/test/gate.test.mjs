@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { gate, git, restore } from "../gate.mjs";
 import { linked, tail } from "../tests.mjs";
-import { scan } from "../secrets.mjs";
+import { hide, scan } from "../secrets.mjs";
 
 const NO = { see: false, do: false, store: false, risk: false };
 function repo() {
@@ -93,4 +93,10 @@ test("npm test가 돌리는 테스트만 돌린다", () => {
   r.put("src/add.mjs", "export const add = (a, b) => b + a;\n"); const c = card(["src/add.mjs"], { do: true });
   assert.deepEqual(go(r, c).problems, []);
   r.put("src/add.mjs", "export const add = (a, b) => a - b;\n"); assert.match(go(r, c).problems.join(), /이어진 테스트가 실패/);
+});
+test("결과 글에 비밀값처럼 보이는 것이 있으면 그 글만 가리고 나머지는 남긴다", () => {
+  const done = { summary: "가짜 돈 1,250,000원으로 돌림", stop: null, examples: [{ kind: "바뀜", input: "5일", result: "-----BEGIN RSA PRIVATE KEY-----\nabc" }] };
+  const h = hide(done);
+  assert.ok(!JSON.stringify(h).includes("1,250,000") && !JSON.stringify(h).includes("abc"));
+  assert.deepEqual([h.stop, h.examples[0].kind, h.examples[0].input], [null, "바뀜", "5일"]);
 });

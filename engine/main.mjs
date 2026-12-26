@@ -12,7 +12,7 @@ import { againPrompt, cardCheckPrompt, makePrompt, reviewPrompt, wrapPrompt } fr
 import { OUTSIDE, gate, git, raise, readJson, restore } from "./gate.mjs";
 import { tail } from "./tests.mjs";
 import { paused } from "./switches.mjs";
-import { scan } from "./secrets.mjs";
+import { hide, scan } from "./secrets.mjs";
 import { compare, publish as publishPhotos } from "./photos.mjs";
 import { desk, wake } from "./desk.mjs";
 import { LABEL, ask, branchOf, finalText, note, readState, saveState, spent } from "./state.mjs";
@@ -69,8 +69,8 @@ const steps = {
       if (found.unclear) return save("result.json", { stop: String(found.unclear), more, cost, tokens });
     }
     let prompt = makePrompt(card, { answers, findings: s.findings, ci: s.ci, said: s.said, more, conflict, started });
-    const mine = ["--", ".", ":(exclude).orch", ":(exclude).screens"], from = Date.now(), left = () => MODES.make.minutes - (Date.now() - from) / 60_000; let told;
-    const secrets = () => { told = readJson(".orch/done.json") ?? {}; return scan(`${git(["diff", "--cached", "--unified=0", base, ...mine])}\n+++ b/.orch/done.json\n@@ -0,0 +1 @@\n+${JSON.stringify(told)}`); };
+    const mine = ["--", ".", ":(exclude).orch", ":(exclude).screens"], from = Date.now(), left = () => MODES.make.minutes - (Date.now() - from) / 60_000;
+    const secrets = () => scan(git(["diff", "--cached", "--unified=0", base, ...mine]));
     for (let t; ; rounds++) {   // 프로그램이 거른 것은, 줄어드는 동안 같은 대화에서 고친다
       r = add(await talk("make", prompt, ".orch/done.json", { resume: r?.session, minutes: left() }));
       if (r.until || r.auth || r.missing) break;
@@ -85,9 +85,11 @@ const steps = {
     }
     git(["add", "-A"]);
     const hits = secrets();
-    // 공개 저장소의 보관함은 누구나 받을 수 있으니, 비밀값이 보이면 만든 것을 넘기지도 않는다.
-    if (!hits.length) { save("work.patch", git(["diff", "--cached", "--binary", base, ...mine])); save("done.json", told); }
-    save("result.json", { hits, base, more, cost, tokens, until: r.until, auth: r.auth, answers: g?.answers, look: g?.look, open: g?.open, left: g ? g.problems.filter((p) => !p.startsWith(OUTSIDE)) : null, returns: rounds });
+    // 공개 저장소의 보관함은 누구나 받을 수 있으니, 비밀값이 보이는 파일과 글만 빼고 넘긴다. 나머지는 버리지 않는다.
+    restore(base, [...new Set(hits.map((h) => h.file))]);
+    save("work.patch", git(["diff", "--cached", "--binary", base, ...mine]));
+    if (readJson(".orch/done.json")) save("done.json", hide(readJson(".orch/done.json")));
+    save("result.json", { hits, base, more, cost, tokens, until: r.until, auth: r.auth, answers: g?.answers, look: g?.look, open: g?.open, left: g ? hide(g.problems.filter((p) => !p.startsWith(OUTSIDE))) : null, returns: rounds });
   },
 
   /** 새 컴퓨터에서 다시 걸러 올린다. 만든 AI가 돌던 자리에는 GitHub 쓰기 토큰이 없다. */
@@ -105,7 +107,7 @@ const steps = {
     if (fs.existsSync(patch) && fs.statSync(patch).size) git(["apply", "--index", "--binary", patch]);
     const g = gate({ card, answers: before, done, base, tests: false });
     restore(base, g.outside);
-    const hits = [...(r.hits ?? []), ...scan(git(["diff", "--cached", "--unified=0", base]))];
+    const hits = scan(git(["diff", "--cached", "--unified=0", base]));
     if (hits.length) { await ask(gh, n, s, "stop", `비밀값이나 개인정보처럼 보이는 것이 있어 올리지 않았어요: ${hitWords(hits)}\n\n어떻게 할지 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요.`); return stop(); }
     const files = git(["diff", "--cached", "--name-only", base]).split("\n").filter(Boolean);
     if (files.length) {
@@ -124,6 +126,7 @@ const steps = {
       if (!r.stop && !done.stop) { s.answers = g.answers; s.done = done; }
       await ask(gh, n, s, r.stop || done.stop ? "stop" : "rise", `${r.stop || g.stop}${!r.stop && !done.stop && done.summary ? `\n- 만든 것: ${done.summary}` : ""}\n\n답을 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요. 그대로 이어 가려면 \`${LABEL.go}\`만 붙이면 돼요.`); return stop();
     }
+    if (r.hits?.length) r.left.push(...r.hits.map((h) => `${h.file} ${h.line}번째 줄이 ${h.name}처럼 보여 그 파일만 뺐음. 드러나지 않게 다시 만들기(가짜 값이 분명하면 그 줄에 pii-allow)`));
     if (r.left.length) { s.findings = r.left; await goOn(gh, n, s, { phase: "make", where: "gate", why: "프로그램 확인에서 남은 것이 있음", left: r.left }); return stop(); }
     passed(s, "make", "gate", "ready", "lost"); delete s.verdicts;
     if (r.open?.length) note(s, `오래 걸리는 시험 ${r.open.length}개는 자동 검사가 끝까지 봄`);
