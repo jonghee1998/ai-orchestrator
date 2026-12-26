@@ -6,11 +6,12 @@ import path from "node:path";
 import { github } from "./gh.mjs";
 import { parseCard } from "./card.mjs";
 import { MOST, REASONS, route, reviewersOf } from "./scope.mjs";
-import { FIX, PRECHECK, claude, left, startClock, talk } from "./claude.mjs";
+import { FIX, PRECHECK, claude, filed, left, startClock, talk, told } from "./claude.mjs";
 import { OUT, pay, spentOf } from "./meter.mjs";
 import { CI_WAIT, cutFirst, few, goOn, passed, track } from "./next.mjs";
-import { againPrompt, cardCheckPrompt, makePrompt, reviewPrompt, wrapPrompt } from "./prompts.mjs";
+import { againPrompt, cardCheckPrompt, makePrompt, readPrompt, reviewPrompt, waitPrompt, wrapPrompt } from "./prompts.mjs";
 import { OUTSIDE, gate, git, lay, raise, readJson, restore } from "./gate.mjs";
+import { reading } from "./reading.mjs";
 import { MINUTES, failures, tail } from "./tests.mjs";
 import { allow, paused, remember } from "./switches.mjs";
 import { hide, scan } from "./secrets.mjs";
@@ -88,7 +89,7 @@ const steps = {
       return hits;
     };
     if (route(answers).cardCheck && !s.more) {
-      const file = ".orch/card-check.json", c = await talk("review", cardCheckPrompt(card), file, { minutes: Math.min(PRECHECK, left("make") / 2), wrap: wrapPrompt(file) }), found = readJson(file);
+      const file = ".orch/card-check.json", c = await talk("review", cardCheckPrompt(card), filed(file), { minutes: Math.min(PRECHECK, left("make") / 2), wrap: wrapPrompt(`\`${file}\`을`) }), found = readJson(file);
       if (!found) return save("result.json", { until: c.until, auth: c.auth, why: "카드 점검이 안 끝남" });
       more = (found.missing ?? []).slice(0, MOST.more).map(String);
       if (found.unclear) return save("result.json", { stop: String(found.unclear), more });
@@ -97,7 +98,7 @@ const steps = {
     const work = () => left("make") - MINUTES - FIX;   // 마지막 시험과 고치기에 쓸 것은 남겨 둔다
     let hits = [];
     for (let t; ; rounds++) {   // 프로그램이 거른 것은, 줄어드는 동안 같은 대화에서 고친다
-      r = await talk("make", prompt, ".orch/done.json", { resume: r?.session, minutes: work() });
+      r = await talk("make", prompt, filed(".orch/done.json"), { resume: r?.session, minutes: work() });
       hits = put();
       if (r.until || r.auth || r.missing) break;
       g = gate({ card, answers, done: readJson(".orch/done.json"), base });
@@ -172,14 +173,19 @@ const steps = {
     out({ go: true, who: JSON.stringify(who) });
   },
 
+  /** 남은 검수들. 여럿이면 한 번 읽은 대화에서 저마다 갈라져, 서로의 판정을 모른 채 동시에 본다. */
   async review() {
-    const { card, state: s } = await load(github()), who = Number(env.WHO), base = git(["merge-base", "origin/main", "HEAD"]).trim();
+    const { card, state: s } = await load(github()), who = JSON.parse(env.WHO), base = git(["merge-base", "origin/main", "HEAD"]).trim(), list = (x) => (Array.isArray(x) ? x : []);
     fs.mkdirSync(".orch", { recursive: true });
-    const file = ".orch/verdict.json", had = s.verdicts?.[who];   // 앞서 본 데까지는 다시 보지 않는다
-    if (had && !had.unseen.length) return;
-    const r = await talk("review", reviewPrompt({ ...card, answers: s.answers }, who, { base, done: s.done, findings: s.round > 1 ? s.findings : [], unseen: had?.unseen }), file, { minutes: left("review"), wrap: wrapPrompt(file, 'findings와 notes에는 지금까지 확인한 것만, "unseen": ["아직 못 본 것"]에는 남은 것을') });
-    const v = readJson(file), list = (x) => (Array.isArray(x) ? x : []);
-    save(`verdict-${who}.json`, { ...(Array.isArray(v?.findings) ? { findings: [...list(had?.findings), ...v.findings], notes: [...list(had?.notes), ...list(v.notes)], unseen: list(v.unseen).map(String) } : {}), until: r.until });
+    const sheet = readPrompt(card, { base, done: s.done, read: reading(base) }), minutes = () => left("review");
+    const first = who.length > 1 ? await claude("review", `${sheet}\n\n${waitPrompt}`, { minutes: minutes() }) : null;
+    await Promise.all(who.map(async (w) => {
+      const had = s.verdicts?.[w], say = reviewPrompt(answersOf(card, s), w, { findings: s.round > 1 ? s.findings : [], unseen: had?.unseen });   // 앞서 본 데까지는 다시 보지 않는다
+      const r = first && !first.ok ? first : await talk("review", first ? say : `${sheet}\n\n${say}`, (x) => Array.isArray(told(x)?.findings), {
+        resume: first?.session, fork: !!first, minutes: minutes(), wrap: wrapPrompt("마지막 말에", 'findings와 notes에는 지금까지 확인한 것만, "unseen": ["아직 못 본 것"]에는 남은 것을') });
+      const v = told(r);
+      save(`verdict-${w}.json`, { ...(Array.isArray(v?.findings) ? { findings: [...list(had?.findings), ...v.findings], notes: [...list(had?.notes), ...list(v.notes)], unseen: list(v.unseen).map(String) } : {}), until: r.until });
+    }));
   },
 
   async settle() {

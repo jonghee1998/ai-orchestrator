@@ -28,9 +28,9 @@ export function match(what, engine, told) {
 
 /** 그림에 값을 쓰지 않는 엔진 값과 그 까닭. 엔진에 대문자 이름의 값이 새로 생기면 위에서 가져다 설명하거나 여기에 까닭을 적어야 한다. */
 const QUIET = {
-  "단계 설명에 말로 적음": ["SHEET", "ACTS", "LOOK", "OUTSIDE", "TEST_FILE", "MEMO_FILE", "STORE_FILE", "COMMAND_MS"],
+  "단계 설명에 말로 적음": ["SHEET", "ACTS", "LOOK", "OUTSIDE", "TEST_FILE", "MEMO_FILE", "STORE_FILE", "COMMAND_MS", "DIFF_CHARS", "USES_CHARS"],
   "보안: 무엇을 어떤 모양으로 거르는지 알리면 피해 가기 쉬움": ["PROTECTED", "SKIP", "PASS", "READ", "AUTH"],
-  "프로그램끼리 쓰는 이름과 모양이라 볼 것이 없음": ["LABEL", "PHASES", "MARK", "RE", "WORKFLOW", "BRANCH", "HUB", "API", "OUT", "STARTED", "OK", "ENGINE_FILE", "TESTS", "KINDS", "KIND_ORDER", "ONE_THREAD", "PNG_MAGIC", "CHANNELS"],
+  "프로그램끼리 쓰는 이름과 모양이라 볼 것이 없음": ["LABEL", "PHASES", "MARK", "RE", "WORKFLOW", "BRANCH", "HUB", "API", "OUT", "STARTED", "OK", "ENGINE_FILE", "TESTS", "KINDS", "KIND_ORDER", "ONE_THREAD", "NAME", "SPENT", "PNG_MAGIC", "CHANNELS"],
   "잘못 읽은 값을 거르는 상한이라 평소에는 닿지 않음": ["WEEK", "MAX", "MAX_PIXELS", "UNSEEN"],
   "SEATS와 usable()로 이미 나옴": ["MODELS", "NEXT"],
   "엔진 글과 코드의 크기 상한. 작업에는 쓰지 않음": ["LIMITS"],
@@ -126,7 +126,7 @@ function steps() {
         "화면 작업인데 동작도 바뀌었으면 독립 검수 추가", "변경 유형은 추가만 가능. 구현 AI가 뺄 수는 없음", "PR을 올리기 전에 최신 main에 맞춰 새 컴퓨터에서 한 번 더 검사"],
       stuck: ["저장이나 위험에 해당하는 변경이 새로 나오면 멈추고 질문", `비밀값은 시간이 다 돼도 ${time(FIX)}을 더 써서 고침. 그래도 남으면 그 파일을 빼고 다시 구현`, "마지막 검사에서도 비밀값이 나오면 멈추고 질문"] },
     review: { who: "ai", name: "독립 검수", sub: `AI ${looks}개가 따로`, by: `Claude ${looks}개 (${APART})`, jobs: ["review"],
-      rules: [`모델: ${uses("review")}`, ...LOOKS.map((x, i) => `검수 ${i + 1}: ${x}`), "서로의 결과를 보지 않고 따로 판단", "코드는 수정하지 않음. 실제로 돌려 봤거나 코드로 확인한 것만 반려", `반려 사유는 ${many(Object.keys(REASONS).length)}: ${Object.keys(REASONS).map((k) => RETURNS[k]).join(", ")}`, "약한 테스트, 이름, 더 좋은 방법은 참고로만 남기고 통과", `수정한 뒤 재검수는 ${reviewersOf({ answers: { do: true }, checked: true }).length}개. 앞서 반려된 사유가 고쳐졌는지부터 확인`, `한 번에 최대 ${time(JOB.review)}. 넘으면 못 본 부분부터 이어서 검수`],
+      rules: [`모델: ${uses("review")}`, ...LOOKS.map((x, i) => `검수 ${i + 1}: ${x}`), "바뀐 함수 전체와 그 이름을 쓰는 다른 곳을 프로그램이 모아 줌. 모자라면 AI가 더 찾아 읽음", "읽는 것은 한 번에 함께, 판단은 서로의 결과를 보지 않고 따로", "코드는 수정하지 않음. 실제로 돌려 봤거나 코드로 확인한 것만 반려", `반려 사유는 ${many(Object.keys(REASONS).length)}: ${Object.keys(REASONS).map((k) => RETURNS[k]).join(", ")}`, "약한 테스트, 이름, 더 좋은 방법은 참고로만 남기고 통과", `수정한 뒤 재검수는 ${reviewersOf({ answers: { do: true }, checked: true }).length}개. 앞서 반려된 사유가 고쳐졌는지부터 확인`, `한 번에 최대 ${time(JOB.review)}. 넘으면 못 본 부분부터 이어서 검수`],
       stuck: ["반려되면 사유를 갖고 구현으로", "AI가 고치지 않고 최신 main에 맞추기만 했으면 재검수 생략. CI는 다시 실행"] },
     ci: { who: "app", name: "자동 검사 (CI)", sub: "전체 테스트 · 화면 사진 촬영", by: APP, jobs: ["settle"],
       rules: ["전체 테스트 실행", "화면 사진을 찍어 main과 비교", `사진 크기: ${NEED.map(([who, w]) => `${who} ${w}`).join(", ")}. 하나라도 빠지면 실패`, "도중에 끊긴 검사는 끊긴 것만 재실행"],

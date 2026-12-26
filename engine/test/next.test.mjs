@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { cutFirst, goOn, track } from "../next.mjs";
-import { talk } from "../claude.mjs";
+import { filed, talk } from "../claude.mjs";
 import { newState, readState } from "../state.mjs";
 import { MODELS, allow, closed, model, remember, weekly } from "../switches.mjs";
 import { decideGate } from "../../scripts/orch/gate.mjs";
@@ -39,10 +39,10 @@ test("가장 컸던 일만큼 쓰면 나아지고 있어도 한 번 여쭙는다
 test("턴이 다 되면 같은 대화를 잇고, 시간이 다 되면 본 데까지 적게 한다", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "talk-")), file = path.join(dir, "v.json"), said = [];
   const fakeRun = (writeAt) => async (_, say, { resume, minutes }) => { said.push([say, resume, minutes > 0]); if (said.length === writeAt) fs.writeFileSync(file, "{}"); return { session: "s", until: null, auth: false }; };
-  const r = await talk("review", "시작", file, { minutes: 40, run: fakeRun(2) });
+  const r = await talk("review", "시작", filed(file), { minutes: 40, run: fakeRun(2) });
   assert.deepEqual([r.missing, said.length, said[1][1]], [false, 2, "s"]);
   said.length = 0;
-  const w = await talk("review", "시작", path.join(dir, "none.json"), { minutes: 0.001, wrap: "마무리", run: fakeRun(9) });
+  const w = await talk("review", "시작", filed(path.join(dir, "none.json")), { minutes: 0.001, wrap: "마무리", run: fakeRun(9) });
   assert.deepEqual([said.map((x) => x[0]), w.missing], [["시작", "마무리"], true]);
 });
 test("자동 검사: 끊긴 것과 틀린 것을 맨 먼저 멈춘 것으로 가른다", () => {

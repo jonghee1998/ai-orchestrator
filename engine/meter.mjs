@@ -41,17 +41,16 @@ const plus = (l) => l.reduce((a, b) => {
   for (const [seat, u] of Object.entries(b.used ?? {})) used[seat] = u.map((n, i) => n + (used[seat]?.[i] ?? 0));
   return { cost: a.cost + (b.cost ?? 0), used, week: b.week ?? a.week };
 }, { cost: 0, used: {}, week: null });
-const runs = [];
+const runs = [], SPENT = "spent.json";
 /** 이 자리에서 쓴 것 모두를 적어 둔다. */
-export function keep(m, dir = OUT, name = process.env.WHO ?? "make") {
+export function keep(m, dir = OUT) {
   if (!runs.includes(m)) runs.push(m);
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, `spent-${name}.json`), JSON.stringify(plus(runs.map((r) => r.total()))));
+  fs.writeFileSync(path.join(dir, SPENT), JSON.stringify(plus(runs.map((r) => r.total()))));
 }
-/** 앞 자리들이 적어 둔 것을 카드에 더한다. → 그때 본 이번 주 사용량 */
+/** 앞 자리가 적어 둔 것을 카드에 더한다. → 그때 본 이번 주 사용량 */
 export function pay(s, dir = OUT) {
-  const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /^spent-\w+\.json$/.test(f)) : [];
-  const { week, ...sum } = plus([s, ...files.map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")))]);
+  const file = path.join(dir, SPENT), { week, ...sum } = plus([s, ...(fs.existsSync(file) ? [JSON.parse(fs.readFileSync(file, "utf8"))] : [])]);
   Object.assign(s, sum);
   return week;
 }

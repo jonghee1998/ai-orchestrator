@@ -26,6 +26,21 @@ test("화면 일인데 사진에 달라진 것이 안 찍히면 검수 둘이 �
   assert.ok(!w.hub.log.some((l) => l.includes("/merge")), "검수 결과를 안 읽고 합침");
   assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches make");
 });
+test("검수 둘은 같은 글을 한 번만 읽고 갈라져, 서로의 판정을 모른 채 저마다 낸다", () => {
+  const w = world({ ...START, files: { ...files, "src/use.mjs": 'import { add } from "./add.mjs";\nexport const two = add(1, 1);\n' }, state: at({ phase: "check", sha: "x", done: DONE }) });
+  w.git("seed", "checkout", "-q", "-b", "card"); w.commit({ "src/add.mjs": GOOD }, "orch/card-1");
+  const ai = `fs.appendFileSync(process.env.HOME + "/asked", JSON.stringify([argv.includes("--fork-session"), argv.includes("--resume"), asked]) + "\\n");
+    if (asked.includes("맡은 것")) said = "봤다. " + JSON.stringify({ findings: asked.includes("되던 것이") ? [{ reason: 2, where: "src/use.mjs:2", what: "둘째" }] : [], notes: [] });`;
+  assert.ok(w.step("review", { env: { WHO: "[1,2]" }, ai: [ai, ai, ai], ref: "orch/card-1" }).ok);
+  const said = fs.readFileSync(path.join(w.dir, "asked"), "utf8").trim().split("\n").map(JSON.parse);
+  assert.deepEqual(said.map(([fork, resume]) => [fork, resume]), [[false, false], [true, true], [true, true]]);
+  assert.match(said[0][2], /-export const add = \(a, b\) => a - b;\n\+export const add = \(a, b\) => a \+ b;/); assert.match(said[0][2], /add \(\d+곳\)[^]*src\/use\.mjs:2:export const two/);
+  assert.ok(said.slice(1).every(([, , t]) => !t.includes("a - b")), "맡은 일에 같은 글을 또 줌");
+  assert.deepEqual([w.out("verdict-1.json").findings.length, w.out("verdict-2.json").findings[0].what], [0, "둘째"]);
+  w.clear(); fs.rmSync(path.join(w.dir, "asked"));
+  assert.ok(w.step("review", { env: { WHO: "[1]" }, ai: [ai], ref: "orch/card-1" }).ok);   // 하나면 갈라질 것이 없다
+  assert.equal(fs.readFileSync(path.join(w.dir, "asked"), "utf8").trim().split("\n").length, 1);
+});
 test("다시 고친 뒤에는 검수 하나만 부르고, 이미 끝난 검수는 다시 부르지 않는다", () => {
   const w = world({ ...START, state: at({ phase: "check", round: 2, checked: true, sha: "x" }) });
   assert.equal(w.step("publish", { env: { PHASE: "check" } }).out.who, "[1]");
@@ -76,7 +91,7 @@ test("그사이 main과 겹치면 겹친 채로 남기고, 이어서 풀게 한�
 });
 test("AI가 돈 뒤에는 그때 본 이번 주 사용량을 적는다", () => {
   const w = world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, done: DONE, lines: {} }) }), out = path.join(w.dir, "tmp", "out");
-  fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, "spent-1.json"), JSON.stringify({ cost: 1.5, used: { review: [1, 2, 3, 4] }, week: { pct: 54, resetsAt: Date.now() + 9e7 } }));
+  fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, "spent.json"), JSON.stringify({ cost: 1.5, used: { review: [1, 2, 3, 4] }, week: { pct: 54, resetsAt: Date.now() + 9e7 } }));
   assert.ok(w.step("settle", { env: { PHASE: "check" } }).ok);
   assert.ok(w.hub.log.includes("PATCH /labels/orch%3Aclaude-week")); assert.equal(w.state.cost, 1.5); assert.equal(w.state.week, undefined);
 });
