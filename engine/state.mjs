@@ -33,6 +33,9 @@ export async function saveState(gh, n, s) {
 }
 export const note = (s, text) => { s.log.push(text); if (s.log.length > 30) s.log.splice(1, 1); return s; };
 
+/** 합치기 전에 한 번 여쭙는 글. 답 하나가 여기 적힌 것 모두에 대한 답이다. */
+export const finalText = ({ photo, risk }) => [photo, risk, `좋으면 \`${LABEL.go}\`, 고칠 곳이 있으면 댓글로 적고 \`${LABEL.go}\`, 그만두려면 \`${LABEL.cancel}\`. 라벨은 사용자의 답을 받은 Claude가 붙여요.`].filter(Boolean).join("\n\n");
+
 /** 사용자에게 여쭙고 멈춘다. */
 export async function ask(gh, n, s, kind, text, label = LABEL.human) {
   await gh.label(n, [], [LABEL.go, LABEL.photoOk]);   // 먼저 뗀다: 앞서 붙은 라벨이 이 물음의 답으로 읽히면 안 된다

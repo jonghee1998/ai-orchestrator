@@ -12,7 +12,7 @@ import { OUTSIDE, gate, git, raise, readJson, restore, tail } from "./gate.mjs";
 import { scan } from "./secrets.mjs";
 import { compare, publish as publishPhotos } from "./photos.mjs";
 import { desk, wake } from "./desk.mjs";
-import { LABEL, ask, branchOf, note, readState, saveState, spent } from "./state.mjs";
+import { LABEL, ask, branchOf, finalText, note, readState, saveState, spent } from "./state.mjs";
 
 const env = process.env, n = Number(env.ISSUE || 0), owner = env.GITHUB_REPOSITORY_OWNER;
 const OUT = path.join(env.RUNNER_TEMP ?? "/tmp", "out");
@@ -121,7 +121,7 @@ const steps = {
     if (g.outside.length) note(s, `카드에 없는 파일 ${g.outside.length}개를 되돌림`);
     const stat = git(["diff", "--shortstat", base]).trim();
     const untouched = r.reused && s.reuse === "moved", who = reviewersOf({ answers: s.answers, round: s.round, untouched });
-    if (untouched) for (const k of ["photo", "merge"]) if (s.ok[k]) s.ok[k] = s.sha;
+    if (untouched && s.ok.final) s.ok.final = s.sha;
     delete s.reuse;
     Object.assign(s, { phase: who.length ? "check" : "settle", tries: 0, done, returns: (s.returns ?? 0) + (r.returns ?? 0), lines: { add: Number(/(\d+) insertion/.exec(stat)?.[1] ?? 0), del: Number(/(\d+) deletion/.exec(stat)?.[1] ?? 0), files: files.length } });
     const body = prBody(card, done);
@@ -163,19 +163,18 @@ const steps = {
       return wake(gh, n, s, "make");
     }
     s.findings = []; s.ci = "";
-    if (s.ok.photo !== s.sha) {
-      const shot = await compare(gh, ci.run, s.base);
-      if (shot.changed.length && (shot.base || a.see)) {
-        const table = await publishPhotos(gh, n, s.sha, shot), words = changedWords(first.card, s);
-        return ask(gh, n, s, "photo", `${a.see ? "바뀐 화면을 봐 주세요." : "화면이 그대로일 줄 알았는데 달라졌어요. 봐 주세요."}\n\n${table}\n\n${words}\n좋으면 \`${LABEL.photoOk}\`를 붙여 주세요. 고칠 곳은 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요.`, LABEL.photo);
-      }
-      if (a.see && !r.reviewers) {   // 사진으로 볼 수 없으니 검수로 본다
+    if (s.ok.final !== s.sha) {   // 합치기 전 물음은 한 번에: 달라진 사진과 되돌리기 어려운 일
+      const shot = await compare(gh, ci.run, s.base), photo = shot.changed.length && (shot.base || a.see);
+      if (!photo && a.see && !r.reviewers) {   // 사진으로 볼 수 없으니 검수로 본다
         s.answers = { ...a, do: true }; note(s, "사진에 달라진 것이 안 찍혀 검수로 봄");
         return wake(gh, n, s, "check");
       }
+      if (photo || r.askMerge) return ask(gh, n, s, "final", finalText({
+        photo: photo && `${a.see ? "바뀐 화면을 봐 주세요." : "화면이 그대로일 줄 알았는데 달라졌어요. 봐 주세요."}\n\n${await publishPhotos(gh, n, s.sha, shot)}\n\n${changedWords(first.card, s)}`,
+        risk: r.askMerge && `되돌리기 어려운 일이라 합치기 전에 여쭤요.\n- ${s.done.summary}\n- 바뀐 것: https://github.com/${gh.repo}/pull/${s.pr}/files`,
+      }), photo ? LABEL.photo : LABEL.human);
       note(s, shot.found ? "화면 사진이 전과 같음" : "화면 사진 없음");
     }
-    if (r.askMerge && s.ok.merge !== s.sha) return ask(gh, n, s, "merge", `다 만들고 확인했어요. 되돌리기 어려운 일이라 합치기 전에 여쭤요.\n- ${s.done.summary}\n- 바뀐 것: https://github.com/${gh.repo}/pull/${s.pr}/files\n\n합쳐도 되면 \`${LABEL.go}\`를, 그만두려면 \`${LABEL.cancel}\`을 붙여 주세요.`);
     if ((await load(gh)).stopped) return;   // 합치기 바로 앞에서 한 번 더
     try { await gh.put(`/pulls/${s.pr}/merge`, { merge_method: "squash", sha: s.sha, commit_title: `${card.title} (#${s.pr})`, commit_message: `카드 #${n}` }); }
     catch (e) {

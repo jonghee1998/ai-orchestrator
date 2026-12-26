@@ -15,7 +15,7 @@ export function decide({ labels, open, state, active, now }) {
   if (!open) return "none";
   const mine = state?.phase === "ask";              // 엔진이 여쭤보고 기다리는 중
   if (has("human") && !mine) return active || has("run") ? "halt" : "none";   // 사용자가 직접 멈춤: 그 라벨을 떼기 전에는 다시 시작하지 않는다
-  if (mine) return has("go") || (has("photoOk") && state.ask?.kind === "photo") ? "answer" : "none";
+  if (mine) return has("go") || (has("photoOk") && state.ask?.kind === "final") ? "answer" : "none";
   if (active) return "none";
   if (state?.until && state.until > now) return "none";
   if (!has("run")) return has("go") ? "start" : "none";
@@ -68,10 +68,11 @@ const ACTS = {
     s.waited += now - at; delete s.ask; s.tries = 0;
     if (kind === "card") { s.phase = "make"; delete s.ok.before; }
     if (said) { s.said = [s.said, said].filter(Boolean).join("\n\n").slice(-6000); s.findings = []; delete s.reuse; s.round = Math.min(s.round, MAX_ROUNDS); }
-    if (["before", "rise"].includes(kind) || (!said && ["photo", "merge"].includes(kind))) s.ok[kind] = ["photo", "merge"].includes(kind) ? s.sha : true;   // 보신 그 코드에만
+    if (["before", "rise"].includes(kind)) s.ok[kind] = true;
+    if (kind === "final" && !said) s.ok.final = s.sha;   // 보신 그 코드에만
     if (kind === "rounds") s.round = 1;
     note(s, said ? "답을 받아 고침" : "이어서 하라는 답을 받음");
-    const phase = !said && ["photo", "merge"].includes(kind) ? "settle" : "make";
+    const phase = !said && kind === "final" ? "settle" : "make";
     if (kind === "rise" && !said) s.reuse = "rise";
     if (kind === "card") {   // 카드를 고쳤을 수 있으니 처음부터 다시 읽는다
       await gh.label(c.n, [], [LABEL.human]);

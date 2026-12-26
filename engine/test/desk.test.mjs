@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { decide, desk } from "../desk.mjs";
-import { ask, newState, readState, render } from "../state.mjs";
+import { ask, finalText, newState, readState, render } from "../state.mjs";
 import { reviewersOf } from "../scope.mjs";
 import { CARD } from "./fixture.mjs";
 
@@ -25,8 +25,8 @@ test("다음에 할 일 표", () => {
     // 엔진이 여쭌 것은 답이 와야 이어 간다
     ["none", { labels: ["orch:human"], state: st({ phase: "ask" }) }],
     ["answer", { labels: ["orch:human", "orch:go"], state: st({ phase: "ask" }) }],
-    ["answer", { labels: ["orch:screen-review", "orch:screen-ok"], state: st({ phase: "ask", ask: { kind: "photo" } }) }],
-    ["none", { labels: ["orch:human", "orch:screen-ok"], state: st({ phase: "ask", ask: { kind: "merge" } }) }],
+    ["answer", { labels: ["orch:screen-review", "orch:screen-ok"], state: st({ phase: "ask", ask: { kind: "final" } }) }],
+    ["none", { labels: ["orch:human", "orch:screen-ok"], state: st({ phase: "ask", ask: { kind: "before" } }) }],
     ["cancel", { labels: [...run, "orch:cancel"], active }],
     ["cancel", { labels: run, open: false }],
     ["none", { labels: ["orch:done"], open: false }],
@@ -90,14 +90,19 @@ test("저장 모양이 바뀌는 일은 만들기 전에 여쭙고, 답이 오�
 });
 test("사진 확인에 댓글로 고칠 곳을 적으면 다시 만들고, 없으면 합치러 간다", async () => {
   for (const [said, phase] of [["더 진하게 해 주세요", "make"], [null, "settle"]]) {
-    const a = issue(1, CARD, "orch:screen-review", "orch:go"), s = st({ phase: "ask", ask: { kind: "photo", at: NOW - 1000 }, sha: "abc" });
+    const a = issue(1, CARD, "orch:screen-review", "orch:go"), s = st({ phase: "ask", ask: { kind: "final", at: NOW - 1000 }, sha: "abc" });
     a.comments = [{ id: 90, user: { login: "me" }, body: render(s, NOW), created_at: "2001-01-01" }, { id: 91, user: { login: "me" }, body: "🤖 봐 주세요", created_at: new Date(NOW).toISOString() }, { id: 92, user: { login: "other" }, body: "지워 주세요", created_at: new Date(NOW).toISOString() }];
     if (said) a.comments.push({ id: 93, user: { login: "me" }, body: said, created_at: new Date(NOW).toISOString() });
     const gh = fake([a]); await go(gh);
     assert.deepEqual(gh.log, [`run 1 ${phase}`]);
     const now = readState(gh.comments.get(1), "me");
-    assert.equal(now.said ?? null, said); assert.equal(now.ok.photo, said ? undefined : "abc"); assert.equal(now.waited, 1000);
+    assert.equal(now.said ?? null, said); assert.equal(now.ok.final, said ? undefined : "abc"); assert.equal(now.waited, 1000);
   }
+});
+test("사진과 되돌리기 어려운 일은 한 글로 묻고, 둘 다 적힌다", () => {
+  const both = finalText({ photo: "바뀐 화면을 봐 주세요.", risk: "되돌리기 어려운 일이라 합치기 전에 여쭤요." });
+  assert.ok(both.includes("바뀐 화면을 봐 주세요.") && both.includes("되돌리기 어려운 일이라"));
+  assert.ok(!finalText({ photo: "바뀐 화면을 봐 주세요.", risk: false }).includes("되돌리기"));
 });
 test("취소하면 도는 것을 끄고 갈래를 지우고 닫는다", async () => {
   const a = issue(1, CARD, "orch:run", "orch:cancel"); a.comments = [{ id: 90, user: { login: "me" }, body: render(st({ pr: 5 }), NOW) }];
@@ -109,7 +114,7 @@ test("취소하면 도는 것을 끄고 갈래를 지우고 닫는다", async ()
 test("앞서 붙은 시작 라벨은 새 물음의 답이 되지 않는다", async () => {
   const issues = [{ number: 1, state: "open", title: "t", body: CARD, labels: [{ name: "orch:run" }, { name: "orch:go" }] }], gh = fake(issues);
   const seen = [], say = gh.say; gh.say = (n, b) => { seen.push(issues[0].labels.map((l) => l.name)); return say(n, b); };
-  await ask(gh, 1, st(), "merge", "합칠까요?");
+  await ask(gh, 1, st(), "final", "합칠까요?");
   assert.ok(!seen[0].includes("orch:go"));
 });
 test("AI가 새로 손댔으면 다시 검수한다", () => {
