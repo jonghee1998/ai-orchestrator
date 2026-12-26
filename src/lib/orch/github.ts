@@ -1,17 +1,16 @@
 // GitHub REST I/O for the orchestrator dashboard. Server-only.
-//   reads : run Issues (labels orch:run·orch:wait·orch:blocked open, orch:done recent), repository variables (ORCH_*),
-//           pending '[plan]' Issues + their plan-review comments, recent '[idea]' Issues + their idea-review comments,
+//   reads : 카드(열린 Issue와 최근에 끝난 orch:done)와 그 상태 댓글, repository variables (ORCH_*),
+//           recent '[idea]' Issues + their idea-review comments,
 //           docs/roadmap.json · docs/patchnotes.json · docs/architecture.json (contents API) and first-parent commits since tag prod-deployed (compare API; Contents: Read)
-//   writes: one repository variable per switch change, then wakes the engine (orchestrator.yml dispatch);
-//           'orch:go' label on plan approval; one '[idea]' Issue per idea
+//   writes: one repository variable per switch change, then wakes the engine (orch.yml dispatch);
+//           'orch:go' label on card approval; one '[idea]' Issue per idea
 // Token: ORCH_GITHUB_TOKEN (fine-grained: Issues read and write, Variables read/write, Actions read/write).
-//   Issues: Read and write 필요(계획 승인·아이디어 등록), 토큰 주인이 저장소 소유자여야 등록한 아이디어가 화면에 보임
+//   Issues: Read and write 필요(카드 승인·아이디어 등록), 토큰 주인이 저장소 소유자여야 등록한 아이디어가 화면에 보임
 //   (화면은 저장소 소유자가 쓴 '[idea]' Issue만 보여 준다).
 // Reads fall back to GITHUB_READ_TOKEN / GITHUB_TOKEN; writes never do.
 import type { PatchNote } from "@/lib/patchnotes";
-import { ARCH_MAX_BYTES, USAGE_RETRY_MS, appFromEnv, parseAppLink, type RoadmapApp, type DeployMode, parseArchitecture, type Architecture, deployEveryFromVars, isSelfRepo, parseRoadmap, parseRun, parseUsage, parseRetro, type RetroView, sortRuns, switchesFromVars, usageStale, type Idea, type OrchRun, type BrokenPlan, type PendingPlan, type RepoView, type Roadmap, type UsageRefresh, type UsageView, parsePatchNotes, parseAiJobs, plannerRuns, plannerAgentOf, PLANNER_JOBS, type AiJob, type IssueLike, HOLD_LABEL, personHeld } from "./model";
-import { isPlanCandidate, parseBrokenPlan, parsePendingPlan, type PlanComment, type PlanIssue } from "./plans";
-import { isCard, parseCardRun, type CardComment } from "./card";
+import { ARCH_MAX_BYTES, USAGE_RETRY_MS, appFromEnv, parseAppLink, type RoadmapApp, type DeployMode, parseArchitecture, type Architecture, deployEveryFromVars, isSelfRepo, parseRoadmap, parseUsage, parseRetro, type RetroView, sortRuns, switchesFromVars, usageStale, type Idea, type OrchRun, type RepoView, type Roadmap, type UsageRefresh, type UsageView, parsePatchNotes, parseAiJobs, plannerRuns, plannerAgentOf, PLANNER_JOBS, type AiJob, type IssueLike } from "./model";
+import { isCard, parseCardRun, pastRun, type CardComment } from "./card";
 import { HUB_REPO, SANDBOX_REPO, WEEKLY_CAP_LABEL, WEEKLY_MEMO_LABEL, parseWeekMemo, weekMemo, type WeekReading } from "./weeklyLock";
 import { etagKey, limitedUntil, readJsonKeeping, savedAnswer } from "./githubHttp";
 import { formatKstShort } from "../time/kst";
@@ -59,40 +58,14 @@ const describe = (e: unknown) =>
 /** 형식 오류(RecordFormatError)는 메시지 그대로, 그 밖은 describe 결과. */
 const errorText = (e: unknown) => (e instanceof RecordFormatError ? e.message : describe(e));
 
-/** orch:run·orch:wait·orch:blocked 목록 한 쪽 크기. 이만큼 꽉 차면 다음 쪽이 있을 수 있어 오류로 본다. */
-const WAIT_PER_PAGE = 100;
-
-async function readRuns(f: Fetch, token: string, repo: string, limit: ReturnType<typeof createLimiter>, openIssues: Promise<PlanIssue[]>): Promise<OrchRun[]> {
-  const [open, done, wait, blocked] = await Promise.all([
-    call(f, token, "GET", `/repos/${repo}/issues?labels=orch:run&state=open&per_page=${WAIT_PER_PAGE}`),
-    call(f, token, "GET", `/repos/${repo}/issues?labels=orch:done&state=closed&per_page=20&sort=updated`),
-    call(f, token, "GET", `/repos/${repo}/issues?labels=orch:wait&state=open&per_page=${WAIT_PER_PAGE}`),
-    call(f, token, "GET", `/repos/${repo}/issues?labels=orch:blocked&state=open&per_page=${WAIT_PER_PAGE}`),
-  ]);
-  // orch:run 목록도 같은 이유로: 배열이 아니거나 꽉 차면(다음 쪽이 있을 수 있음) 읽은 만큼만 보여 주지 않는다.
-  if (!Array.isArray(open)) throw new GitHubError(500, "orch:run: 목록이 배열이 아님");
-  if (open.length >= WAIT_PER_PAGE) throw new GitHubError(500, "orch:run: 목록이 꽉 차 다음 쪽이 있을 수 있음");
-  // orch:done은 '최근 20개'가 의도라 꽉 차도 정상이다. 배열이 아닐 때만 던진다.
-  if (!Array.isArray(done)) throw new GitHubError(500, "orch:done: 목록이 배열이 아님");
-  // orch:wait 계획은 승인 대기 목록에서도 빠지므로 여기서 놓치면 어디에도 안 보인다: 잘리거나 형식이 다르면 조용히 넘기지 않는다.
-  if (!Array.isArray(wait)) throw new GitHubError(500, "orch:wait: 목록이 배열이 아님");
-  if (wait.length >= WAIT_PER_PAGE) throw new GitHubError(500, "orch:wait: 목록이 꽉 차 다음 쪽이 있을 수 있음");
-  // orch:blocked만 붙은 계획(시작 전에 멈춤)도 같은 이유로 놓치면 어디에도 안 보인다.
-  if (!Array.isArray(blocked)) throw new GitHubError(500, "orch:blocked: 목록이 배열이 아님");
-  if (blocked.length >= WAIT_PER_PAGE) throw new GitHubError(500, "orch:blocked: 목록이 꽉 차 다음 쪽이 있을 수 있음");
-  // 차례: run → wait → blocked → done. 같은 번호는 먼저 온 것 한 번만.
-  const seen = new Set<number | undefined>();
-  const merged = ([...open, ...wait, ...blocked, ...done] as { number?: number; pull_request?: unknown }[]).filter((i) => {
-    if (seen.has(i?.number)) return false;
-    seen.add(i?.number);
-    return true;
-  });
-  const issues = merged.filter((i) => !i.pull_request) as IssueLike[];
-  // 새 엔진 카드: 여쭙거나 사진을 기다릴 땐 orch:run이 없어 열린 목록에서 찾는다. 끝난 카드는 라벨로 알 수 있어 댓글을 읽지 않는다. 열린 목록을 못 읽으면 승인 대기 쪽에 오류가 보이므로 나머지 작업은 그대로 보여 준다.
-  const listed = ((await openIssues.catch(() => [])) as IssueLike[]).filter((i) => !i.pull_request);
-  const cards = [...issues, ...listed.filter((i) => !seen.has(i.number))].filter(isCard);
-  const cardRuns = await Promise.all(cards.map(async (i) => parseCardRun(repo, i, i.state === "closed" ? [] : await readComments<CardComment>(f, token, repo, i.number, limit))));
-  return sortRuns([...issues.map((i) => parseRun(repo, i)), ...cardRuns].filter((r): r is OrchRun => r !== null));
+async function readRuns(f: Fetch, token: string, repo: string, limit: ReturnType<typeof createLimiter>, openIssues: Promise<IssueLike[]>): Promise<OrchRun[]> {
+  const [open, done] = await Promise.all([openIssues, call(f, token, "GET", `/repos/${repo}/issues?labels=orch:done&state=closed&per_page=20&sort=updated`)]);
+  if (!Array.isArray(done)) throw new GitHubError(500, "orch:done: 목록이 배열이 아님");   // '최근 20개'가 의도라 꽉 차도 정상이다
+  const issues = uniqueByNumber([...open, ...(done as IssueLike[])]).filter((i) => !i.pull_request);
+  // 끝난 카드는 라벨로 알 수 있어 댓글을 읽지 않는다.
+  const runs = await Promise.all(issues.map(async (i) => !isCard(i) ? pastRun(repo, i)
+    : parseCardRun(repo, i, i.state === "closed" || i.comments === 0 ? [] : await readComments<CardComment>(f, token, repo, i.number, limit))));
+  return sortRuns(runs.filter((r): r is OrchRun => r !== null));
 }
 
 const VARS_PER_PAGE = 100;
@@ -256,9 +229,6 @@ async function readUsageIssue(f: Fetch, token: string, repo: string): Promise<Us
   return usage;
 }
 
-/** Plans read per repo; each costs one comments request. */
-export const MAX_PENDING_PLANS = 5;
-
 /** Tiny concurrency limiter: runs at most `max` tasks at once, the rest wait in FIFO order. */
 export function createLimiter(max: number): <T>(fn: () => Promise<T>) => Promise<T> {
   let active = 0;
@@ -282,7 +252,7 @@ export function createLimiter(max: number): <T>(fn: () => Promise<T>) => Promise
 
 /** 목록 한 쪽 크기. 이만큼 꽉 차면 다음 쪽이 있을 수 있다. */
 const LIST_PER_PAGE = 100;
-/** 열린 Issue 목록(계획·아이디어가 같이 씀) 쪽 상한: 500개. PR이 섞여 와서 넉넉히 잡는다. */
+/** 열린 Issue 목록(카드·아이디어가 같이 씀) 쪽 상한: 500개. PR이 섞여 와서 넉넉히 잡는다. */
 const OPEN_ISSUES_MAX_PAGES = 5;
 /** 댓글 쪽 상한: 1000개. */
 const COMMENTS_MAX_PAGES = 10;
@@ -317,28 +287,13 @@ function uniqueByNumber<T extends { number?: number }>(list: T[]): T[] {
   });
 }
 
-/** 열린 Issue(PR 포함) 전체: 한 저장소 읽기에서 한 번만 읽어 계획과 아이디어가 같이 쓴다. */
+/** 열린 Issue(PR 포함) 전체: 한 저장소 읽기에서 한 번만 읽어 카드와 아이디어가 같이 쓴다. */
 const readOpenIssues = async (f: Fetch, token: string, repo: string) =>
-  uniqueByNumber(await readAllPages<PlanIssue & IdeaIssue>(f, token, `/repos/${repo}/issues?state=open&per_page=${LIST_PER_PAGE}`, OPEN_ISSUES_MAX_PAGES));
+  uniqueByNumber(await readAllPages<IssueLike & IdeaIssue>(f, token, `/repos/${repo}/issues?state=open&per_page=${LIST_PER_PAGE}`, OPEN_ISSUES_MAX_PAGES));
 
 /** Issue 댓글을 끝까지(오래된 것부터, 쪽마다 동시 조회 제한을 거침). */
 const readComments = <T>(f: Fetch, token: string, repo: string, number: number, limit: ReturnType<typeof createLimiter>) =>
   readAllPages<T>(f, token, `/repos/${repo}/issues/${number}/comments?per_page=${LIST_PER_PAGE}`, COMMENTS_MAX_PAGES, limit);
-
-/** 승인 대기 후보(상한 전): 후보 규칙을 통과하고 계획이 읽히는 Issue. readPendingPlans와 plansHidden 계산이 같이 쓴다. */
-const pendingCandidates = <T extends PlanIssue>(repo: string, issues: T[]): T[] =>
-  issues.filter((i) => isPlanCandidate(repo, i) && parsePendingPlan(repo, i, []) !== null);
-
-export async function readPendingPlans(f: Fetch, token: string, repo: string, limit: ReturnType<typeof createLimiter> = createLimiter(4), open: Promise<PlanIssue[]> = readOpenIssues(f, token, repo)): Promise<PendingPlan[]> {
-  const issues = await open;
-  const candidates = pendingCandidates(repo, issues).slice(0, MAX_PENDING_PLANS);
-  const list = await Promise.all(candidates.map(async (i) => {
-    // 댓글은 100개가 넘어도 끝까지 읽는다(최신 감사 라운드가 뒤에 있음). 0개면 묻지 않는다.
-    if (i.comments === 0) return parsePendingPlan(repo, i, []);
-    return parsePendingPlan(repo, i, await readComments<PlanComment>(f, token, repo, i.number, limit));
-  }));
-  return list.filter((p): p is PendingPlan => p !== null);
-}
 
 /** Ideas read per repo; each costs at least one comments request (GitHub hourly limit), so this is not raised. */
 export const MAX_IDEAS = 15;
@@ -510,25 +465,21 @@ export async function readRepoDetailed(repo: string, env: Env, rawFetch: Fetch =
   const token = readToken(env);
   const self = isSelfRepo(repo, env);
   const limit = createLimiter(4);
-  // 열린 목록은 한 번만 읽어 계획과 아이디어가 같이 쓴다. 둘 다 await하지만, 먼저 catch를 달아 두어 처리 안 된 거절 경고가 나지 않게 한다.
+  // 열린 목록은 한 번만 읽어 카드와 아이디어가 같이 쓴다. 둘 다 await하지만, 먼저 catch를 달아 두어 처리 안 된 거절 경고가 나지 않게 한다.
   const openIssues = readOpenIssues(f, token, repo);
   openIssues.catch(() => undefined);
-  const [runs, sw, usage, plans, ideas, roadmap, pending, notes, jobs, retro, homepage, listed] = await Promise.allSettled([
-    readRuns(f, token, repo, limit, openIssues), readVars(f, token, repo), readUsageIssue(f, token, repo), readPendingPlans(f, token, repo, limit, openIssues), readIdeas(f, token, repo, limit, openIssues),
+  const [runs, sw, usage, ideas, roadmap, pending, notes, jobs, retro, homepage] = await Promise.allSettled([
+    readRuns(f, token, repo, limit, openIssues), readVars(f, token, repo), readUsageIssue(f, token, repo), readIdeas(f, token, repo, limit, openIssues),
     readRoadmap(f, token, repo), readDeployPending(f, token, repo), readPatchNotes(f, token, repo), readAiJobs(f, token, repo, limit),
     self ? readRetro(f, token, repo) : Promise.resolve(null),
     self ? Promise.resolve(null) : readHomepage(f, token, repo),
-    openIssues, // 새 요청 없이 같은 약속: 깨진 계획·숨은 후보 수 계산용
   ]);
-  const listedIssues = listed.status === "fulfilled" ? listed.value : [];
-  const brokenPlans = listedIssues.map((i) => parseBrokenPlan(repo, i)).filter((b): b is BrokenPlan => b !== null);
-  const plansHidden = Math.max(0, pendingCandidates(repo, listedIssues).length - MAX_PENDING_PLANS);
   const notesMissing = notes.status === "rejected" && notes.reason instanceof GitHubError && notes.reason.status === 404;
   // 404 = this project has no roadmap file (not an error). describe() lumps 403 and 404 together, so compare directly.
   const roadmapMissing = roadmap.status === "rejected" && roadmap.reason instanceof GitHubError && roadmap.reason.status === 404;
   const isSelf = isSelfRepo(repo, env);
   const complete =
-    [runs, sw, usage, plans, ideas, pending, jobs, retro, homepage].every((r) => r.status === "fulfilled")
+    [runs, sw, usage, ideas, pending, jobs, retro, homepage].every((r) => r.status === "fulfilled")
     && (roadmap.status === "fulfilled" || roadmapMissing)
     && (notes.status === "fulfilled" || notesMissing)
     && (pending.status === "fulfilled" && pending.value.complete)
@@ -545,10 +496,6 @@ export async function readRepoDetailed(repo: string, env: Env, rawFetch: Fetch =
     runsError: runs.status === "rejected" ? describe(runs.reason) : null,
     switches: sw.status === "fulfilled" ? sw.value.switches : null,
     switchesError: sw.status === "rejected" ? describe(sw.reason) : null,
-    plans: plans.status === "fulfilled" ? plans.value : [],
-    plansError: plans.status === "rejected" ? describe(plans.reason) : null,
-    brokenPlans,
-    plansHidden,
     ideas: ideas.status === "fulfilled" ? ideas.value : [],
     ideasError: ideas.status === "rejected" ? describe(ideas.reason) : null,
     roadmap: roadmap.status === "fulfilled" ? roadmap.value : null,
@@ -639,7 +586,7 @@ export async function writeSwitch(repo: string, name: string, value: string, env
     await call(f, token, "POST", `/repos/${repo}/actions/variables`, { name, value });
   }
   try {
-    await call(f, token, "POST", `/repos/${repo}/actions/workflows/orchestrator.yml/dispatches`, { ref: "main" });
+    await call(f, token, "POST", `/repos/${repo}/actions/workflows/orch.yml/dispatches`, { ref: "main" });
     return { woke: true };
   } catch {
     return { woke: false };
@@ -649,25 +596,19 @@ export async function writeSwitch(repo: string, name: string, value: string, env
 export type ApproveResult = { ok: true; issue: number } | { ok: false; error: "not_pending" | "plan_changed" };
 
 /**
- * Approve a pending plan: re-read the Issue + comments, check it with the same rule as the dashboard
- * (parsePendingPlan: owner-authored, open, '[plan]', no orch:* label, valid plan JSON) and that its hash
- * still matches what the admin saw, then add the 'orch:go' label once. 사람이 멈춰 둔 계획(orch:human)이면 그 라벨을 먼저 뗀다 —
- * 승인 버튼은 사람이 다시 시킨 것이고, 엔진은 이 라벨이 있으면 시작하지 않는다(2.265.0). Throws GitHubError (503 = no write token).
+ * 시작을 기다리는 카드를 승인한다: 카드를 다시 읽어 아직 시작 전이고 화면에서 본 글 그대로일 때만 orch:go를 붙인다.
+ * Throws GitHubError (503 = no write token).
  */
-export async function approvePlan(repo: string, issue: number, hash: string, env: Env, f: Fetch = fetch): Promise<ApproveResult> {
+export async function approveCard(repo: string, issue: number, hash: string, env: Env, f: Fetch = fetch): Promise<ApproveResult> {
   const token = writeToken(env);
   if (!token) throw new GitHubError(503, "ORCH_GITHUB_TOKEN not configured");
   const [i, comments] = await Promise.all([
-    call(f, token, "GET", `/repos/${repo}/issues/${issue}`) as Promise<PlanIssue>,
-    call(f, token, "GET", `/repos/${repo}/issues/${issue}/comments?per_page=100`) as Promise<PlanComment[]>,
+    call(f, token, "GET", `/repos/${repo}/issues/${issue}`) as Promise<IssueLike>,
+    readComments<CardComment>(f, token, repo, issue, createLimiter(1)),
   ]);
-  const plan = i && i.number === issue ? parsePendingPlan(repo, i, Array.isArray(comments) ? comments : []) : null;
-  if (!plan) return { ok: false, error: "not_pending" };
-  if (plan.hash !== hash) return { ok: false, error: "plan_changed" };
-  if (personHeld(i)) {
-    try { await call(f, token, "DELETE", `/repos/${repo}/issues/${issue}/labels/${encodeURIComponent(HOLD_LABEL)}`); }
-    catch (e) { if (!(e instanceof GitHubError && e.status === 404)) throw e; }   // 그새 이미 떼어짐
-  }
+  const now = i && i.number === issue ? parseCardRun(repo, i, comments)?.approve : undefined;
+  if (!now) return { ok: false, error: "not_pending" };
+  if (now !== hash) return { ok: false, error: "plan_changed" };
   await call(f, token, "POST", `/repos/${repo}/issues/${issue}/labels`, { labels: ["orch:go"] });
   return { ok: true, issue };
 }
@@ -729,7 +670,7 @@ export async function writeWeeklyCap(value: string, repos: readonly string[], en
   await putLabel(f, token, HUB_REPO, WEEKLY_CAP_LABEL, value);
   const woke: string[] = [];
   await Promise.all(repos.map(async (r) => {
-    try { await call(f, token, "POST", `/repos/${r}/actions/workflows/orchestrator.yml/dispatches`, { ref: "main" }); woke.push(r); } catch { /* 다음 순찰이 이어감 */ }
+    try { await call(f, token, "POST", `/repos/${r}/actions/workflows/orch.yml/dispatches`, { ref: "main" }); woke.push(r); } catch { /* 다음 순찰이 이어감 */ }
   }));
   return { woke };
 }

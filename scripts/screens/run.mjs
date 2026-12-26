@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, webkit } from "playwright";
-import { githubFixtures, usageIssuesWithCodex, blockedRunIssues, unreadablePlanIssues, extraPendingPlanIssues, REPO, REPO2, REPO3, REPO4 } from "./fixtures.mjs";
+import { githubFixtures, usageIssuesWithCodex, waitingCards, REPO, REPO2, REPO3, REPO4 } from "./fixtures.mjs";
 import { maxVersion, takenVersions } from "../orch/changes.mjs";
 import { buildFailures, writeFailures } from "./failures.mjs";
 
@@ -97,11 +97,7 @@ const setVar = (repo, name, value) => { const m = varOverrides.get(repo) ?? {}; 
 const ghOverrides = new Map();
 /** Codex 한도 배지 검사 전용: 저장소 → labels=orch:usage 조회 응답(이슈 목록). 검사 뒤 finally 에서 비운다. */
 const usageOverrides = new Map();
-/** 멈춘 작업 배지 검사 전용: 저장소 → labels=orch:run 조회 응답(이슈 목록). 검사 뒤 finally 에서 비운다. */
-const runOverrides = new Map();
-/** 읽지 못한 계획 검사 전용: 저장소 → labels=orch:blocked 조회 응답(이슈 목록). 검사 뒤 finally 에서 비운다. */
-const blockedOverrides = new Map();
-/** 읽지 못한 계획 검사 전용: 저장소 → { mode: "append" | "replace", issues } — 라벨 없는 열린 목록(state=open&per_page=100) 응답에 덧붙이거나 통째로 바꾼다. 검사 뒤 finally 에서 비운다. */
+/** 기다리는 카드 검사 전용: 저장소 → 열린 목록(state=open&per_page=100) 응답에 덧붙일 카드. 검사 뒤 finally 에서 비운다. */
 const openOverrides = new Map();
 function fakeWrite(method, p, body) {
   const v = /^\/repos\/([^/]+\/[^/]+)\/actions\/variables\/([A-Z_]+)$/.exec(p);
@@ -110,7 +106,7 @@ function fakeWrite(method, p, body) {
     setVar(v[1], v[2], String(body?.value ?? ""));
     return { status: 204 };
   }
-  if (method === "POST" && /^\/repos\/[^/]+\/[^/]+\/actions\/workflows\/orchestrator\.yml\/dispatches$/.test(p)) return { status: 204 };
+  if (method === "POST" && /^\/repos\/[^/]+\/[^/]+\/actions\/workflows\/orch\.yml\/dispatches$/.test(p)) return { status: 204 };
   return null;
 }
 const ghServer = http.createServer((req, res) => {
@@ -130,15 +126,10 @@ const ghServer = http.createServer((req, res) => {
       hit = { status: 200, body: { total_count: list.length, variables: list } };
     }
     if (req.method === "GET" && ghOverrides.has(url.pathname)) hit = ghOverrides.get(url.pathname);
-    // 사용량 조회(labels=orch:usage)만 덮어쓴다 — 같은 경로의 orch:run·orch:done·아이디어 조회는 그대로 둔다.
+    // 사용량 조회(labels=orch:usage)만 덮어쓴다 — 같은 경로의 카드·orch:done·아이디어 조회는 그대로 둔다.
     const um = /^\/repos\/([^/]+\/[^/]+)\/issues$/.exec(url.pathname);
     if (req.method === "GET" && um && url.searchParams.get("labels") === "orch:usage" && usageOverrides.has(um[1])) hit = { status: 200, body: usageOverrides.get(um[1]) };
-    if (req.method === "GET" && um && url.searchParams.get("labels") === "orch:run" && runOverrides.has(um[1])) hit = { status: 200, body: runOverrides.get(um[1]) };
-    if (req.method === "GET" && um && url.searchParams.get("labels") === "orch:blocked" && blockedOverrides.has(um[1])) hit = { status: 200, body: blockedOverrides.get(um[1]) };
-    if (req.method === "GET" && um && !url.searchParams.has("labels") && url.searchParams.get("state") === "open" && url.searchParams.get("per_page") === "100" && openOverrides.has(um[1])) {
-      const o = openOverrides.get(um[1]);
-      hit = { status: 200, body: o.mode === "replace" ? o.issues : [...(Array.isArray(hit?.body) ? hit.body : []), ...o.issues] };
-    }
+    if (req.method === "GET" && um && !url.searchParams.has("labels") && url.searchParams.get("state") === "open" && url.searchParams.get("per_page") === "100" && openOverrides.has(um[1])) hit = { status: 200, body: [...hit.body, ...openOverrides.get(um[1])] };
     if (hit?.status === 204) { res.writeHead(204); res.end(); return; }
     res.writeHead(hit ? hit.status : 404, { "content-type": "application/json" });
     res.end(hit?.body === undefined ? JSON.stringify({ message: "Not Found" }) : JSON.stringify(hit.body));
@@ -241,7 +232,7 @@ try {
   const TABS = [
     { name: "projects", path: "/projects", nav: "프로젝트", expect: ["남은 할 일", "배포 대기 4", "완료 기록", "인프라", "확장", "추가 검토", "계획", "개발", "통합"], forbid: ["설정되지 않았습니다", "로드맵 없음", "로드맵 읽기 실패", "흐름 보기", "5 완료", "다음 배포까지", "끝난 시험 작업", "배포된 시험 작업", "Vercel에 배포", "바로 배포"] },
     { name: "agents", path: "/agents", nav: "AI 팀", expect: ["AI 사용량", "42% 사용", "AI ON/OFF"], forbid: ["확인 불가"] },
-    { name: "briefing", path: "/briefing", nav: "PM 브리핑", expect: ["결정 필요", "승인 대기 시험 작업", "orch-screens #12", "승인 대기 계획", "승인 기다리는 시험 계획", "감사 OK 2/3", "아이디어함", "상황판 채팅", "알림 모아보기", "묻고 답하는 흐름을 먼저 붙이면 효과가 큽니다", "의견 수집 중", "아이디어 적기"], forbid: ["승인 대기 계획 없음"] },
+    { name: "briefing", path: "/briefing", nav: "PM 브리핑", expect: ["결정 필요", "사진 기다리는 시험 작업", "orch-screens #12", "승인 대기 계획", "승인 기다리는 시험 카드", "아이디어함", "상황판 채팅", "알림 모아보기", "묻고 답하는 흐름을 먼저 붙이면 효과가 큽니다", "의견 수집 중", "아이디어 적기"], forbid: ["승인 대기 계획 없음"] },
     { name: "architecture", path: "/architecture", nav: "구조", expect: ["요청만 하면 AI 팀이 계획부터 반영까지 알아서 개발", "둘째 프로젝트의 시험용 구조 문서", "구조 문서 없음", "구조 읽기 실패"], forbid: [] }, // 기존 문구 5개(아키텍처…Playwright)는 자기 카드를 펼친 뒤 검사
     { name: "patch-notes", path: "/patch-notes", nav: "패치노트", expect: [`v${CURRENT_VERSION}`, "ai-orchestrator", "v2.x", "v1.x", "새 디자인과 전체 흐름"], forbid: [] },
   ];
@@ -306,7 +297,7 @@ try {
       // 승인 대기 계획 카드: 관리자 로그인이므로 '승인' 버튼이 보여야 함. 누르지는 않는다 (화면 테스트는 읽기 전용).
       try { await page.getByRole("button", { name: "승인", exact: true }).first().waitFor({ state: "visible", timeout: 15000 }); }
       catch { problems.push("[briefing] 승인 대기 계획의 '승인' 버튼이 보이지 않음"); }
-      if (!(await page.locator('a[href$="/issues/13"]').count())) problems.push("[briefing] 승인 대기 계획(#13)의 '계획 보기' 링크가 없음");
+      if (!(await page.locator('a[href$="/issues/13"]').count())) problems.push("[briefing] 승인 대기 카드(#13)의 '카드 보기' 링크가 없음");
     }
     if (t.name === "briefing") {
       // 아이디어함: 저장소가 2개(orch-screens·orch-second)라 프로젝트 칩 줄이 보임, 관리자에게 입력창(항목·내 의견·등록)이 보임. 등록은 누르지 않는다 (읽기 전용).
@@ -334,8 +325,8 @@ try {
       if (!(await page.getByRole("heading", { name: "지금 일하는 AI" }).count())) problems.push("[agents] '지금 일하는 AI' 제목이 없음");
       // 작업마다 [이름, 작은 글]. 프로젝트 이름은 줄이지 않은 저장소 이름.
       for (const [name, works] of [
-        ["orch-screens", [["상황판 시험 작업", "Sonnet · 구현 중 2/3 · #11"], ["승인 대기 시험 작업", "나 · 반영 승인 대기 · #12"]]],
-        ["orch-second", [["의견 보내기 멈춤 고치기", "Sonnet · 구현 중 1/2 · #31"], ["의견 보내기 멈춤 고치기", "Codex · 검수 중 2/2 · #31"], ["둘째저장소 검수 작업", "Codex · 검수 중 2/2 · #32"], ["구조 탭 설명 글 고치기", "나 · 반영 승인 대기 · #33"], ["다음 계획 쓰는 중", "Codex · Actions"]]],
+        ["orch-screens", [["상황판 시험 작업", "Opus · 구현 중 1/1 · #11"], ["사진 기다리는 시험 작업", "나 · 사진 확인 대기 · #12"]]],
+        ["orch-second", [["의견 보내기 멈춤 고치기", "Opus · 구현 중 1/1 · #31"], ["둘째저장소 검수 작업", "Opus · 검수 중 1/1 · #32"], ["구조 탭 설명 글 고치기", "나 · 사진 확인 대기 · #33"], ["아이디어 검토 중", "Codex · Actions"]]],
         ["orch-third", [["셋째저장소 카드 작업", "Opus · 검수 중 1/1 · #41"]]],
       ]) {
         const row = page.getByTestId(`orch-agents-project-${name}`);
@@ -346,15 +337,15 @@ try {
       }
       // 일이 없는 프로젝트도 일하는 프로젝트 아래에 '쉬는 중'으로(사용자 12-24 "보이게 하고 쉬는중 이렇게")
       const heads = await page.locator('[data-testid^="orch-agents-project-"] > div').evaluateAll((els) => els.map((e) => (e.textContent ?? "").replace(/\s+/g, " ").trim()));
-      if (heads.join(" / ") !== "orch-screens 2개 / orch-second 5개 / orch-third 1개 / orch-fourth 쉬는 중") problems.push(`[agents] '지금 일하는 AI' 프로젝트 줄이 넷(일하는 셋, 쉬는 하나) 차례가 아님 (${heads.join(" / ")})`);
+      if (heads.join(" / ") !== "orch-screens 2개 / orch-second 4개 / orch-third 1개 / orch-fourth 쉬는 중") problems.push(`[agents] '지금 일하는 AI' 프로젝트 줄이 넷(일하는 셋, 쉬는 하나) 차례가 아님 (${heads.join(" / ")})`);
       const idle = await page.getByTestId("orch-agents-idle").locator("p").evaluateAll((els) => els.map((e) => (e.textContent ?? "").replace(/\s+/g, " ").trim()));
-      if (idle.join(" / ") !== "OFF Fable") problems.push(`[agents] 쉬는 AI 줄이 'OFF Fable' 이 아님 (${idle.join(" / ")})`);
-      // 긴 설명과 원문 링크는 눌렀을 때만
-      const work = page.getByTestId("orch-agents-project-orch-second").getByTestId("orch-agent-work").nth(3);
-      const goalText = work.getByText("둘째저장소 승인 작업"), issueLink = work.locator('a[href$="/issues/33"][target="_blank"]');
-      if ((await goalText.isVisible()) || (await issueLink.isVisible())) problems.push("[agents] 작업 설명이 누르기 전에 보임");
+      if (idle.join(" / ") !== "쉬는 AI Sonnet / OFF Fable") problems.push(`[agents] 쉬는 AI 줄이 '쉬는 AI Sonnet / OFF Fable' 이 아님 (${idle.join(" / ")})`);
+      // 원문 링크는 눌렀을 때만
+      const work = page.getByTestId("orch-agents-project-orch-second").getByTestId("orch-agent-work").nth(2);
+      const issueLink = work.locator('a[href$="/issues/33"][target="_blank"]');
+      if (await issueLink.isVisible()) problems.push("[agents] Issue 링크가 누르기 전에 보임");
       await work.locator("summary").click();
-      if (!(await goalText.isVisible()) || !(await issueLink.isVisible())) problems.push("[agents] 작업을 눌러도 설명과 Issue 링크가 안 보임");
+      if (!(await issueLink.isVisible())) problems.push("[agents] 작업을 눌러도 Issue 링크가 안 보임");
       await work.locator("summary").click();
       // 맨 위: 'AI 사용량' 보다 위
       const nowTop = await page.getByRole("heading", { name: "지금 일하는 AI" }).evaluate((h) => h.getBoundingClientRect().top);
@@ -371,7 +362,7 @@ try {
       // 홈에는 '지금 일하는 AI' 가 없다 (AI 팀 탭으로 옮김)
       if ((await page.getByRole("heading", { name: "지금 일하는 AI" }).count()) || (await page.getByTestId("orch-agents").count())) problems.push("[projects] 홈에 '지금 일하는 AI' 가 있음 (AI 팀 탭에만 있어야 함)");
       // 기본 상태: 인프라·확장 목록, 단계 줄 4개, 작업 항목 모두 접힘 (줄의 요약·개수만 보임).
-      for (const hidden of ["로드맵시험 저장소", "확장시험 두번째 저장소", "알파공정 2단계 제목", "알파공정 3단계 확인항목", "3.10 독립 검수", "알림 모아보기", "승인 기다리는 시험 계획", "상황판 시험 작업", "전체 39과정 중", "개발 여부를 정함"]) {
+      for (const hidden of ["로드맵시험 저장소", "확장시험 두번째 저장소", "지금 1번", "3.10 독립 검수", "알림 모아보기", "승인 기다리는 시험 카드", "상황판 시험 작업", "전체 39과정 중", "개발 여부를 정함"]) {
         if (await page.getByText(hidden).first().isVisible()) problems.push(`[projects] 접힌 내용 '${hidden}' 이 기본 상태에서 보임`);
       }
       const card = page.getByTestId("orch-project-orch-screens");
@@ -381,7 +372,7 @@ try {
       if (!head.startsWith("배포 대기 4 · 완료 기록")) problems.push(`[projects] 카드 머리가 '배포 대기 4 · 완료 기록' 이 아님 (${head})`);
       const doneLink = card.getByRole("link", { name: "완료 기록" });
       if (!(await doneLink.isVisible()) || !/\/patch-notes$/.test((await doneLink.getAttribute("href")) ?? "")) problems.push("[projects] '완료 기록' 이 /patch-notes 로 가는 링크가 아님");
-      // 남은 할 일 (fixtures, 지금 과정도 남은 것으로 셈, 아이디어는 '추가 검토'라 제외): 계획 #13 2.8→2+16+8=26, #11 3.7→10+8=18, #12 4.7→2 = 46
+      // 남은 할 일 (fixtures, 지금 과정도 남은 것으로 셈, 아이디어는 '추가 검토'라 제외): 승인 대기 #13 2.8→2+16+8=26, #11 3.7→10+8=18, #12 4.7→2 = 46
       const remain = await flat(card.getByTestId("orch-remaining"));
       if (remain !== "남은 할 일 46과정 · 단계별 · 직접 할 일 2건") problems.push(`[projects] '남은 할 일 46과정 · 단계별 · 직접 할 일 2건' 이 아님 (${remain})`);
       // 직접 할 일: 인프라 중 안 끝난 것(fixtures 0.2 진행 · 0.3 할 일), 확장은 넣지 않음
@@ -401,7 +392,7 @@ try {
       // 단계 줄 4개 '번호 단계 #번호… 상태 · 개수' (5 완료 없음), 기본 접힘
       const rowCount = await card.locator('[data-testid^="orch-stage-"]:not([data-testid^="orch-stage-process"])').count();
       if (rowCount !== 4) problems.push(`[projects] 단계 줄이 4개가 아님 (${rowCount})`);
-      const ROWS = [[1, "검토", "#23 · #22 · #21 의견 수집 중", 3], [2, "계획", "#13 승인 대기", 1], [3, "개발", "#11 구현 중 · Step 2/3", 1], [4, "통합", "#12 반영 승인 대기", 1]];
+      const ROWS = [[1, "검토", "#23 · #22 · #21 의견 수집 중", 3], [2, "계획", "#13 승인 대기", 1], [3, "개발", "#11 구현 중 · Step 1/1", 1], [4, "통합", "#12 사진 확인 대기", 1]];
       for (const [n, title, note, count] of ROWS) {
         const row = card.getByTestId(`orch-stage-${n}`);
         const line = await flat(row.locator(":scope > summary"));
@@ -409,17 +400,17 @@ try {
         if (n === 4 && !line.includes("확인 필요 1")) problems.push(`[projects] 4 통합 줄에 '확인 필요 1' 이 없음 (${line})`);
         if (await row.evaluate((el) => el.open)) problems.push(`[projects] '${n} ${title}' 줄이 기본 상태에서 펼쳐져 있음`);
       }
-      // 항목이 제 줄에 있는지: 1 아이디어 3개, 2 계획, 3 구현 중 run, 4 반영 승인 대기 run (끝난 run 은 없음)
-      const inStage = async (n) => card.getByTestId(`orch-stage-${n}`).locator('[data-testid^="orch-run-orch"], [data-testid^="orch-plan-"], [data-testid^="orch-idea-"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")));
-      const PLACED = { 1: "orch-idea-orch-screens-23,orch-idea-orch-screens-22,orch-idea-orch-screens-21", 2: "orch-plan-orch-screens-13", 3: "orch-run-orch-screens-11", 4: "orch-run-orch-screens-12" };
+      // 항목이 제 줄에 있는지: 1 아이디어 3개, 2 승인 대기, 3 구현 중, 4 사진 확인 대기 (끝난 것은 없음)
+      const inStage = async (n) => card.getByTestId(`orch-stage-${n}`).locator('[data-testid^="orch-run-orch"], [data-testid^="orch-idea-"]').evaluateAll((els) => els.map((e) => e.getAttribute("data-testid")));
+      const PLACED = { 1: "orch-idea-orch-screens-23,orch-idea-orch-screens-22,orch-idea-orch-screens-21", 2: "orch-run-orch-screens-13", 3: "orch-run-orch-screens-11", 4: "orch-run-orch-screens-12" };
       for (const [n, want] of Object.entries(PLACED)) {
         const got = (await inStage(n)).join();
         if (got !== want) problems.push(`[projects] ${n}줄 항목이 '${want}' 이 아님 (${got})`);
       }
       // 작업 카드 (줄은 접혀 있으므로 textContent): '지금 S.K 세부이름 · Step k/N' 과 '전체 39과정 중 x 완료 · 남은 y (…)'
       const RUNS = [
-        [3, 11, "#11 상황판 시험 작업", "지금 3.7 구현 · Step 2/3", "전체 39과정 중 21 완료 · 남은 18 (개발 10 · 통합 8)"],
-        [4, 12, "#12 승인 대기 시험 작업", "지금 4.7 반영·승인 · Step 2/2", "전체 39과정 중 37 완료 · 남은 2 (통합 2)"],
+        [3, 11, "#11 상황판 시험 작업", "지금 3.7 구현 · Step 1/1", "전체 39과정 중 21 완료 · 남은 18 (개발 10 · 통합 8)"],
+        [4, 12, "#12 사진 기다리는 시험 작업", "지금 4.7 반영·승인 · Step 1/1", "전체 39과정 중 37 완료 · 남은 2 (통합 2)"],
       ];
       for (const [n, num, title, now, total] of RUNS) {
         const item = card.getByTestId(`orch-stage-${n}`).getByTestId(`orch-run-orch-screens-${num}`);
@@ -428,7 +419,7 @@ try {
         if (!(await item.locator('[role="progressbar"][aria-label="전체 과정"]').count())) problems.push(`[projects] #${num} 작업 카드에 전체 과정 막대가 없음`);
       }
       if (!(await page.getByTestId("orch-run-orch-screens-12").getByText("사용자 확인 필요").count())) problems.push("[projects] #12 작업 카드에 '사용자 확인 필요' 배지가 없음");
-      if (!(await page.getByTestId("orch-plan-orch-screens-13").locator('a[href$="/issues/13"]').count())) problems.push("[projects] 계획(#13) 항목에 '열기' 링크가 없음");
+      if (!(await page.getByTestId("orch-run-orch-screens-13").locator('a[href$="/issues/13"]').count())) problems.push("[projects] 승인 대기 카드(#13) 항목에 '열기' 링크가 없음");
       // 인프라 1/3 (완료 1개 / 3개) ─ 막대 ─ 확장 0/1 (na 제외) 한 줄
       const roadLine = await flat(card.getByTestId("orch-roadmap").locator(":scope > summary"));
       if (!/^인프라 1\/3 확장 0\/1$/.test(roadLine)) problems.push(`[projects] 로드맵 줄이 '인프라 1/3 ─ 확장 0/1' 이 아님 (${roadLine})`);
@@ -605,7 +596,7 @@ try {
     }
     if (t.name === "projects") {
       const card =page.getByTestId("orch-project-orch-screens"); // 저장소가 둘이므로 단계 줄·로드맵은 첫 카드 안에서만 찾는다
-      // 펼친 상태: 인프라·확장 목록 · 단계 줄 4개(설명·세부 과정·항목 카드) · 작업 카드의 스텝 보기 · 대기 스텝
+      // 펼친 상태: 인프라·확장 목록 · 단계 줄 4개(설명·세부 과정·항목 카드) · 작업 카드의 스텝 보기
       const expand = async (summary, shown, what) => {
         await summary.click();
         try { await page.getByText(shown).first().waitFor({ state: "visible", timeout: 5000 }); }
@@ -617,7 +608,7 @@ try {
         if (!(await page.getByText(item).first().isVisible())) problems.push(`[projects] 인프라·확장 줄을 펼쳐도 '${item}' 이 안 보임`);
       }
       await expand(card.getByTestId("orch-stage-1").locator(":scope > summary"), "알림 모아보기", "'1 검토'");
-      await expand(card.getByTestId("orch-stage-2").locator(":scope > summary"), "승인 기다리는 시험 계획", "'2 계획'");
+      await expand(card.getByTestId("orch-stage-2").locator(":scope > summary"), "승인 기다리는 시험 카드", "'2 계획'");
       await expand(card.getByTestId("orch-stage-3").locator(":scope > summary"), "상황판 시험 작업", "'3 개발'");
       // 펼친 줄에는 단계 설명이 보임
       for (const d of ["개발 여부를 정함", "감사 후 사용자 승인", "독립 검수 → CI"]) {
@@ -630,13 +621,8 @@ try {
       if (!(await page.getByText("전체 39과정 중 21 완료").first().isVisible())) problems.push("[projects] 3 개발을 펼쳐도 #11 작업 카드의 '전체 39과정 중' 이 안 보임");
       await expand(card.getByTestId("orch-stage-4").locator(":scope > summary"), "충돌 처리 후 main 반영", "'4 통합'");
       if (!(await card.getByTestId("orch-run-orch-screens-12").isVisible())) problems.push("[projects] 4 통합을 펼쳐도 #12 작업 카드가 안 보임");
-      await expand(card.getByTestId("orch-run-steps-orch-screens-11").locator(":scope > summary"), "알파공정 2단계 확인항목", "#11 작업 카드의 '스텝 보기'");
-      for (const text of ["스텝 1/3 통과", "지금 2번"]) {
-        if (!(await page.getByText(text).first().isVisible())) problems.push(`[projects] #11 스텝 보기를 펼쳐도 '${text}' 이 안 보임`);
-      }
-      await page.getByText("Step 3. 알파공정 3단계 제목").click();
-      try { await page.getByText("알파공정 3단계 확인항목").waitFor({ state: "visible", timeout: 5000 }); }
-      catch { problems.push("[projects] 대기 스텝을 눌러도 할 일이 안 보임"); }
+      await expand(card.getByTestId("orch-run-steps-orch-screens-11").locator(":scope > summary"), "스텝 0/1 통과", "#11 작업 카드의 '스텝 보기'");
+      if (!(await page.getByText("지금 1번").first().isVisible())) problems.push("[projects] #11 스텝 보기를 펼쳐도 '지금 1번' 이 안 보임");
       for (const w of WIDTHS) {
         await page.setViewportSize({ width: w, height: 844 });
         await page.waitForTimeout(150);
@@ -708,8 +694,8 @@ try {
         const p4 = group("P4");
         if ((await p4.count()) !== 1) problems.push(`[projects] 'P4' 묶음이 1개가 아님 (${await p4.count()})`);
         else {
-          if ((await p4.locator(`a[href="https://github.com/${REPO2}/issues/32"]`).count()) !== 1) problems.push("[projects] 'P4' 묶음에 '#32' 링크가 없음 (계획 JSON phase)");
-          if (/font-semibold/.test((await p4.locator(":scope > p").getAttribute("class")) ?? "")) problems.push("[projects] 할 일 단계 P4 머리가 굵게 표시됨");
+          if ((await p4.locator(`a[href="https://github.com/${REPO2}/issues/32"]`).count()) !== 1) problems.push("[projects] 'P4' 묶음에 '#32' 링크가 없음 (ref 32)");
+          if (!/font-semibold/.test((await p4.locator(":scope > p").getAttribute("class")) ?? "")) problems.push("[projects] 진행 중 단계 P4 머리가 굵게 표시되지 않음");
           if (((await p4.locator(":scope > p").textContent()) ?? "").includes("예정")) problems.push("[projects] item 이 있는 'P4' 묶음에 '예정' 이 있음");
         }
         const none = group("none");
@@ -868,8 +854,8 @@ try {
         if (!/text-warn/.test(cls)) problems.push("[switch-partial] 일부 실패 문구가 warn 색이 아님");
       }
       const writes = ghCalls.slice(before).filter((c) => !c.startsWith("GET"));
-      const want = [`PATCH /repos/${REPO}/actions/variables/ORCH_CODEX`, `POST /repos/${REPO}/actions/workflows/orchestrator.yml/dispatches`, `PATCH /repos/${REPO2}/actions/variables/ORCH_CODEX`, `PATCH /repos/${REPO3}/actions/variables/ORCH_CODEX`, `PATCH /repos/${REPO4}/actions/variables/ORCH_CODEX`];
-      if (SWITCH === "ok") for (const r of [REPO2, REPO3, REPO4]) want.push(`POST /repos/${r}/actions/workflows/orchestrator.yml/dispatches`);
+      const want = [`PATCH /repos/${REPO}/actions/variables/ORCH_CODEX`, `POST /repos/${REPO}/actions/workflows/orch.yml/dispatches`, `PATCH /repos/${REPO2}/actions/variables/ORCH_CODEX`, `PATCH /repos/${REPO3}/actions/variables/ORCH_CODEX`, `PATCH /repos/${REPO4}/actions/variables/ORCH_CODEX`];
+      if (SWITCH === "ok") for (const r of [REPO2, REPO3, REPO4]) want.push(`POST /repos/${r}/actions/workflows/orch.yml/dispatches`);
       for (const w of want) if (!writes.includes(w)) problems.push(`[switch-${SWITCH}] 가짜 GitHub 에 '${w}' 가 없음 (${writes.join(", ")})`);
       if (SWITCH === "partial" && writes.some((w) => w.startsWith(`POST /repos/${REPO2}/actions/workflows`))) problems.push("[switch-partial] 저장 실패한 저장소에 dispatch 를 보냄");
       // 재조회 GET 은 결과 문구 뒤(reload)에 오므로 기록될 때까지 최대 10초 기다린 뒤 검사한다 (단언 내용은 그대로)
@@ -985,8 +971,8 @@ try {
             const pc = count(`PATCH /repos/${r}/actions/variables/ORCH_FABLE`);
             if (pc !== 1) problems.push(`${P} ${r} ORCH_FABLE PATCH 가 1회가 아님 (${pc})`);
             const wantD = SWITCH === "partial" && r === REPO2 ? 0 : 1;
-            const dc = count(`POST /repos/${r}/actions/workflows/orchestrator.yml/dispatches`);
-            if (dc !== wantD) problems.push(`${P} ${r} orchestrator.yml dispatch 가 ${wantD}회가 아님 (${dc})`);
+            const dc = count(`POST /repos/${r}/actions/workflows/orch.yml/dispatches`);
+            if (dc !== wantD) problems.push(`${P} ${r} orch.yml dispatch 가 ${wantD}회가 아님 (${dc})`);
           }
           const codexN = fw.filter((c) => c.endsWith("/actions/variables/ORCH_CODEX")).length;
           if (codexN) problems.push(`${P} Fable 구간에 ORCH_CODEX PATCH 가 있음 (${codexN})`);
@@ -1088,131 +1074,53 @@ try {
     if (unknown < 2) problems.push(`${P}: '확인 불가' 가 ${unknown}번뿐(두 번 이상이어야 함)`);
     if (!checked.includes("지난 기록은 초기화 시각이 지나 표시하지 않음")) problems.push(`${P}: usage-codex-checked 줄에 이유가 없음 (${checked.slice(0, 120)})`);
   };
-  /** 기준 저장소의 실행 목록을 멈춘 작업 #14·#15 둘로 덮어쓰고 캐시를 새로 채운 뒤 fn 을 돌리고, 끝나면 반드시 지우고 다시 채운다. */
-  const withBlockedRuns = async (pg, fn) => {
+  /** 기준 저장소에 기다리는 카드 #14·#15·#16 을 더하고 캐시를 새로 채운 뒤 fn 을 돌리고, 끝나면 반드시 지우고 다시 채운다. */
+  const withWaitingCards = async (pg, fn) => {
+    const { issues, comments } = waitingCards(new Date());
+    const paths = Object.entries(comments).map(([n, body]) => [`/repos/${REPO}/issues/${n}/comments`, body]);
     try {
-      runOverrides.set(REPO, blockedRunIssues(new Date()));
+      openOverrides.set(REPO, issues);
+      for (const [k, body] of paths) ghOverrides.set(k, { status: 200, body });
       await refreshOrchCache(pg);
       await fn();
     } finally {
-      runOverrides.clear();
+      openOverrides.clear();
+      for (const [k] of paths) ghOverrides.delete(k);
       await refreshOrchCache(pg);
     }
   };
-  const checkBlockedRuns = async (pg) => {
-    const P = "[briefing-blocked] chrome 390px";
+  const checkWaitingCards = async (pg) => {
+    const P = "[briefing-waiting] chrome 390px";
     await pg.setViewportSize({ width: 390, height: 844 });
     await pg.goto(`${base}/briefing`);
-    const CARD = { 14: "orch-run-orch-screens-14", 15: "orch-run-orch-screens-15" };
-    const card = (n) => pg.getByTestId(CARD[n]);
+    const card = (n) => pg.getByTestId(`orch-run-orch-screens-${n}`);
     try { await card(14).waitFor({ state: "visible", timeout: 15000 }); await card(15).waitFor({ state: "visible", timeout: 15000 }); }
     catch { problems.push(`${P}: #14 또는 #15 카드(orch-run-orch-screens-14/15)가 보이지 않음`); return; }
     await pg.waitForTimeout(150);
     const read = (n) => card(n).evaluate((el) => ({ text: (el.textContent ?? "").replace(/\s+/g, " "), badge: el.querySelector("span.rounded-full")?.className ?? "" }));
     const a = await read(14), b = await read(15);
-    for (const want of ["멈춤 · PM 진단 대기", "PM이 원인을 자동으로 진단"]) if (!a.text.includes(want)) problems.push(`${P}: #14 카드에 '${want}' 이 없음 (${a.text.slice(0, 120)})`);
-    if (a.text.includes("orch:go")) problems.push(`${P}: #14 카드에 orch:go 안내가 있음`);
-    if (!a.badge.includes("text-text-muted")) problems.push(`${P}: #14 배지가 회색(text-text-muted)이 아님 (${a.badge})`);
+    for (const want of ["대기 · 구현 중", "Claude 사용량 한도", "Claude 한도가 풀리면 자동으로 이어감"]) if (!a.text.includes(want)) problems.push(`${P}: #14 카드에 '${want}' 이 없음 (${a.text.slice(0, 120)})`);
     if (a.badge.includes("text-danger")) problems.push(`${P}: #14 배지가 빨간색(text-danger)임 (${a.badge})`);
-    if (!b.text.includes("중단 · 판단 필요")) problems.push(`${P}: #15 카드에 '중단 · 판단 필요' 가 없음 (${b.text.slice(0, 120)})`);
+    for (const want of ["답을 기다림", "어느 색으로 할까요?", "채팅에서 답하면 이어서 진행"]) if (!b.text.includes(want)) problems.push(`${P}: #15 카드에 '${want}' 이 없음 (${b.text.slice(0, 160)})`);
+    const c = await read(16);
+    for (const want of ["대기 · 시작 전", "이번 주 사용량 60%가 잠금 60%에 닿아", "풀리면 자동으로 시작"]) if (!c.text.includes(want)) problems.push(`${P}: #16 카드에 '${want}' 이 없음 (${c.text.slice(0, 160)})`);
+    fs.mkdirSync(OUT, { recursive: true });
+    const file = path.join(OUT, "briefing-waiting-390.png");
+    await shoot(pg, { path: file, fullPage: true });
+    shots.push(path.relative(ROOT, file));
     if (!b.badge.includes("text-danger")) problems.push(`${P}: #15 배지가 빨간색(text-danger)이 아님 (${b.badge})`);
     const head = ((await pg.getByTestId("orch-decisions").locator("h2").first().textContent()) ?? "").replace(/\s+/g, " ");
     const count = /·\s*(\S+)\s*$/.exec(head)?.[1];
-    if (count !== "2") problems.push(`${P}: 결정 필요 제목 숫자가 '${count}' (2 이어야 함: #15와 둘째 저장소 #33) — ${head}`);
+    if (count !== "3") problems.push(`${P}: 결정 필요 제목 숫자가 '${count}' (3 이어야 함: #12·#15와 둘째 저장소 #33) — ${head}`);
     if (await pg.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) problems.push(`${P}: 가로 넘침`);
     await pg.goto(`${base}/agents`);
     // 사용자 차례인 작업은 작은 글이 '나 · '로 시작한다
-    const mine = pg.getByTestId("orch-agent-work").filter({ hasText: /나 · (멈춤 확인 필요|반영 승인 대기|사진 확인 대기)/ });
+    const mine = pg.getByTestId("orch-agent-work").filter({ hasText: /나 · / });
     try { await mine.first().waitFor({ state: "visible", timeout: 15000 }); }
     catch { problems.push(`${P}: /agents 에 사용자 차례('나 · …') 작업이 보이지 않음`); return; }
     const user = (await mine.allTextContents()).join(" ").replace(/\s+/g, " ");
     if (!user.includes("#15")) problems.push(`${P}: /agents 사용자 차례 작업에 #15 가 없음 (${user.slice(0, 120)})`);
-    if (user.includes("#14")) problems.push(`${P}: /agents 사용자 차례 작업에 #14 가 있음 (저절로 이어질 멈춤은 빠져야 함)`);
-  };
-  /**
-   * 읽지 못한 계획 검사:기준 저장소에 멈춘 작업 #16·#17(labels=orch:blocked)과 형식이 깨진 시작 전 계획 #18(열린 목록)을 넣고 캐시를 새로 채운 뒤 fn 을 돌린다.
-   * mode "append": 기본 열린 목록 뒤에 #18 과 정상 계획을 덧붙임(후보 6개 이상 → 숨은 수) · "replace": 열린 목록을 #18 하나로 통째로 바꿈(정상 계획 0개).
-   * 끝나면 반드시 덮어쓰기를 비우고 캐시를 다시 채운다.
-   */
-  const withUnreadablePlans = async (pg, mode, extra, fn) => {
-    try {
-      const u = unreadablePlanIssues(new Date());
-      blockedOverrides.set(REPO, u.blocked);
-      openOverrides.set(REPO, { mode, issues: mode === "append" ? [...u.open, ...extra] : u.open });
-      await refreshOrchCache(pg);
-      await fn();
-    } finally {
-      blockedOverrides.clear();
-      openOverrides.clear();
-      await refreshOrchCache(pg);
-    }
-  };
-  const checkUnreadablePlans = async (pg, scenario, w, want) => {
-    const P = `[briefing-unreadable] ${scenario} chrome ${w}px`;
-    const ID = "orch-broken-plan-orch-screens-18";
-    const flat = (s) => (s ?? "").replace(/\s+/g, " ");
-    const testText = (id) => pg.getByTestId(id).evaluate((el) => (el.textContent ?? "").replace(/\s+/g, " "));
-    await pg.setViewportSize({ width: w, height: 844 });
-    await pg.goto(`${base}/briefing`);
-    try { await pg.getByTestId(ID).waitFor({ state: "visible", timeout: 15000 }); }
-    catch { problems.push(`${P}: /briefing 에 깨진 계획 줄(${ID})이 보이지 않음`); return; }
-    await pg.waitForTimeout(150);
-    const broken = await pg.getByTestId(ID).evaluate((el) => ({ text: (el.textContent ?? "").replace(/\s+/g, " "), buttons: el.querySelectorAll("button").length }));
-    for (const t of ["형식 깨진 시험 계획", "형식 오류", "계획 보기"]) if (!broken.text.includes(t)) problems.push(`${P}: 깨진 계획 줄에 '${t}' 이 없음 (${broken.text.slice(0, 120)})`);
-    if (broken.buttons !== 0) problems.push(`${P}: 깨진 계획 줄 안에 버튼이 ${broken.buttons}개 (0개여야 함)`);
-    const body = flat(await pg.evaluate(() => document.body.innerText));
-    const head = flat(await pg.getByTestId("orch-decisions").locator("h2").first().textContent());
-    const count = /·\s*(\S+)\s*$/.exec(head)?.[1];
-    const plansHead = flat(await pg.getByTestId("orch-plans").locator("h2").first().textContent().catch(() => ""));
-    const plansCount = /·\s*(\S+)\s*$/.exec(plansHead)?.[1];
-    if (scenario === "①") {
-      const c16 = await testText("orch-run-orch-screens-16").catch(() => ""), c17 = await testText("orch-run-orch-screens-17").catch(() => "");
-      for (const t of ["중단 · 판단 필요", "시험용 시작 끊김"]) if (!c16.includes(t)) problems.push(`${P}: #16 카드에 '${t}' 이 없음 (${c16.slice(0, 120)})`);
-      for (const t of ["스텝 수를 읽지 못함", "계획 형식을 고친 뒤 orch:go"]) if (!c17.includes(t)) problems.push(`${P}: #17 카드에 '${t}' 이 없음 (${c17.slice(0, 120)})`);
-      const hiddenText = await testText("orch-plans-hidden-orch-screens").catch(() => "");
-      if (!hiddenText.includes(`승인 대기 계획 ${want.hidden}개 더 있음`)) problems.push(`${P}: '승인 대기 계획 ${want.hidden}개 더 있음' 이 없음 (${hiddenText.slice(0, 120)})`);
-      const href = await pg.getByTestId("orch-plans-hidden-orch-screens").locator("a", { hasText: "GitHub에서 보기" }).getAttribute("href").catch(() => null);
-      if (href !== `https://github.com/${REPO}/issues?q=is%3Aissue+is%3Aopen+in%3Atitle+plan`) problems.push(`${P}: 'GitHub에서 보기' 링크 주소가 '${href}'`);
-      const shown = await pg.evaluate(() => [...document.querySelectorAll('[data-testid^="orch-plan-"]')].filter((el) => /^orch-plan-.+-\d+$/.test(el.getAttribute("data-testid") ?? "")).length);
-      if (plansCount !== String(shown + want.hidden)) problems.push(`${P}: 승인 대기 계획 제목 숫자가 '${plansCount}' (보이는 ${shown} + 숨은 ${want.hidden} = ${shown + want.hidden} 이어야 함, 깨진 계획은 세지 않음)`);
-      if (plansCount !== String(want.candidates)) problems.push(`${P}: 승인 대기 계획 제목 숫자가 '${plansCount}' (후보 ${want.candidates}개여야 함)`);
-      if (count !== "4") problems.push(`${P}: 결정 필요 제목 숫자가 '${count}' (4 이어야 함: #12·#16·#17과 둘째 저장소 #33) — ${head}`);
-      if (/\d\/0(?!\d)/.test(body)) problems.push(`${P}: 본문에 '/0' 이 있음`);
-    } else {
-      if (body.includes("승인 대기 계획 없음")) problems.push(`${P}: 깨진 계획이 있는데 '승인 대기 계획 없음' 이 보임`);
-      if (!plansHead.includes("승인 대기 계획")) problems.push(`${P}: orch-plans 안에 '승인 대기 계획' 제목이 없음 (${plansHead})`);
-      if (plansCount !== "0") problems.push(`${P}: 승인 대기 계획 제목 숫자가 '${plansCount}' (0 이어야 함)`);
-    }
-    if (await pg.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) problems.push(`${P}: /briefing 가로 넘침`);
-    if (w === 390) {
-      fs.mkdirSync(OUT, { recursive: true });
-      const file = path.join(OUT, `briefing-unreadable-${scenario === "①" ? "1" : "2"}-390.png`);
-      await shoot(pg, { path: file, fullPage: true });
-      shots.push(path.relative(ROOT, file));
-    }
-    // 프로젝트 탭: 같은 덮어쓰기 안에서 깨진 계획 줄과 머리 '확인 필요 N'
-    const PP = `${P} /projects`;
-    await pg.goto(`${base}/projects`);
-    try { await pg.getByTestId("orch-project-orch-screens").waitFor({ state: "attached", timeout: 15000 }); }
-    catch { problems.push(`${PP}: orch-screens 카드가 없음`); return; }
-    await pg.waitForTimeout(150);
-    const card = await testText("orch-project-orch-screens");
-    if (!card.includes("계획 #18 형식을 읽지 못함")) problems.push(`${PP}: orch-screens 카드에 '계획 #18 형식을 읽지 못함' 이 없음`);
-    const summary = await pg.getByTestId("orch-project-orch-screens").getByTestId("orch-project-summary").evaluate((el) => (el.textContent ?? "").replace(/\s+/g, " "));
-    const needs = /확인 필요\s*(\d+)/.exec(summary)?.[1];
-    if (needs !== String(want.needs)) problems.push(`${PP}: 머리 '확인 필요' 가 '${needs}' (${want.needs} 이어야 함: #12·#16·#17 + 깨진 계획 #18) — ${summary}`);
-    if (await pg.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) problems.push(`${PP}: 가로 넘침`);
-  };
-  /** 시나리오 ①(후보 ≥ 6, 숨은 수 ≥ 1) · ②(정상 계획 0개)를 폭 360·390 에서 본다. 기대 숫자는 가짜 데이터에서 세어 계산한다. */
-  const checkUnreadableScenarios = async (pg) => {
-    const extra = extraPendingPlanIssues(new Date());
-    const baseCandidates = gh("GET", new URL(`/repos/${REPO}/issues?state=open&per_page=100`, "http://x")).body
-      .filter((i) => i.title.startsWith("[plan]") && !(i.labels ?? []).length).length;
-    const candidates = baseCandidates + extra.length;
-    const want = { candidates, hidden: candidates - 5, needs: 3 + 1 };
-    if (want.hidden < 1) { problems.push(`[briefing-unreadable] 가짜 데이터 후보가 ${candidates}개뿐(6개 이상이어야 함)`); return; }
-    await withUnreadablePlans(pg, "append", extra, async () => { for (const w of [360, 390]) await checkUnreadablePlans(pg, "①", w, want); });
-    await withUnreadablePlans(pg, "replace", [], async () => { for (const w of [360, 390]) await checkUnreadablePlans(pg, "②", w, want); });
+    if (user.includes("#14")) problems.push(`${P}: /agents 사용자 차례 작업에 #14 가 있음 (저절로 이어질 카드는 빠져야 함)`);
   };
   if (!SWITCH) {
     for (const kind of ["long", "short"]) {
@@ -1221,12 +1129,9 @@ try {
     }
     try { await withCodexUsage(page, "expired", () => checkCodexExpired(page)); }
     catch (e) { problems.push(`[agents-codex-expired] chrome 확인 실패: ${String(e?.message ?? e).split("\n")[0]}`); }
-    // 저절로 이어질 멈춤(#14)은 결정 필요 목록에 회색 배지로 남고 숫자에 세지 않고, 사람 확인 멈춤(#15)은 빨간 배지로 센다.
-    try { await withBlockedRuns(page, () => checkBlockedRuns(page)); }
-    catch (e) { problems.push(`[briefing-blocked] chrome 확인 실패: ${String(e?.message ?? e).split("\n")[0]}`); }
-    // 읽지 못한 계획(#16 시작 끊김 · #17 형식 깨진 멈춤 · #18 형식 깨진 시작 전)과 상한에 가려진 계획 수는 말없이 빠지지 않고 보인다.
-    try { await checkUnreadableScenarios(page); }
-    catch (e) { problems.push(`[briefing-unreadable] chrome 확인 실패: ${String(e?.message ?? e).split("\n")[0]}`); }
+    // 저절로 이어질 카드(#14·#16)는 결정 필요 목록에 남아도 숫자에 세지 않고, 답을 기다리는 카드(#15)는 빨간 배지로 센다.
+    try { await withWaitingCards(page, () => checkWaitingCards(page)); }
+    catch (e) { problems.push(`[briefing-waiting] chrome 확인 실패: ${String(e?.message ?? e).split("\n")[0]}`); }
     await page.setViewportSize({ width: 390, height: 844 });
   }
   // 2.104.14 재발 방지: 크롬 사진은 괜찮았는데 아이폰 사파리에서 주간 잠금 선택 칸이 얇게 나왔음(사파리가 기본 select 모양으로 높이를 무시).
@@ -1275,7 +1180,7 @@ try {
   if (external.length) problems.push(`외부 요청 차단됨: ${[...new Set(external)].slice(0, 3).join(", ")}`);
   if (!SWITCH && ghCalls.some((c) => c.startsWith("POST") || c.startsWith("PATCH"))) problems.push(`화면 조회 중 GitHub 쓰기 요청: ${ghCalls.filter((c) => !c.startsWith("GET")).join(", ")}`);
   if (SWITCH) {
-    const allowed = /^(PATCH \/repos\/[^/]+\/[^/]+\/actions\/variables\/ORCH_(CODEX|FABLE)|POST \/repos\/[^/]+\/[^/]+\/actions\/workflows\/orchestrator\.yml\/dispatches)$/;
+    const allowed = /^(PATCH \/repos\/[^/]+\/[^/]+\/actions\/variables\/ORCH_(CODEX|FABLE)|POST \/repos\/[^/]+\/[^/]+\/actions\/workflows\/orch\.yml\/dispatches)$/;
     const odd = ghCalls.filter((c) => !c.startsWith("GET") && !allowed.test(c));
     if (odd.length) problems.push(`쓰기 시나리오에서 예상 밖 GitHub 쓰기: ${odd.join(", ")}`);
   }

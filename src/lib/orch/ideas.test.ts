@@ -191,5 +191,5 @@ test("readRepo: ideas + ideasError; newest 15 '[idea]' Issues from one list requ
   assert.deepEqual(bad.ideas, []);
   assert.match(bad.ideasError!, /권한/);
   assert.ok(bad.switches);
-  assert.deepEqual([bad.runsError, bad.switchesError, bad.plansError], [null, null, null]);
+  assert.deepEqual([bad.runsError, bad.switchesError], [null, null]);
 });

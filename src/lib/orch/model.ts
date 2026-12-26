@@ -1,13 +1,10 @@
 import type { PatchNote } from "@/lib/patchnotes";
-import { formatKstShort } from "../time/kst";
-import { workName } from "./workName";
-// Orchestrator engine (scripts/orch) → dashboard view model. Pure: no I/O.
-// Source of truth is the run Issue body: plan (first ```json block) + <!-- orch-state:v1 {...} --> marker.
-// ON/OFF switches are GitHub repository variables (ORCH_*), the same values the Actions engine reads.
+// 새 엔진의 카드 → 상황판이 보여 주는 모양. 순수 함수만(I/O 없음). 카드를 읽는 곳은 card.ts 하나다.
+// ON/OFF 스위치는 엔진이 읽는 것과 같은 저장소 변수(ORCH_*)다.
 
 export type OrchStatus =
   | "waiting" | "implementing" | "reviewing" | "fixing" | "blocked"
-  | "rechecking" | "finalizing" | "awaiting_merge" | "done" | "cancelled";
+  | "finalizing" | "done" | "cancelled";
 
 export const STATUS_LABEL: Record<OrchStatus, string> = {
   waiting: "시작 전",
@@ -15,9 +12,7 @@ export const STATUS_LABEL: Record<OrchStatus, string> = {
   reviewing: "검수 중",
   fixing: "수정 중",
   blocked: "중단 · 판단 필요",
-  rechecking: "Claude 재검수 중",
   finalizing: "최종 확인 중",
-  awaiting_merge: "반영 승인 대기",
   done: "완료",
   cancelled: "취소",
 };
@@ -28,88 +23,45 @@ export interface RunStep {
   title: string;
   state: StepState;
   checks: { text: string; done: boolean }[];
-  /** Plan step.model (any string the engine accepts), null when unset. */
-  model: string | null;
-  /** Plan step.task, null when unset. */
-  task: string | null;
-  /** Plan step.paths (files the step will change; engine 2.89.0 picks the model from them), absent/null when unset. */
-  paths?: string[] | null;
 }
 
-/** One side-by-side step (engine lanes entry). */
-export interface RunLane { step: number; status: "implementing" | "reviewing" | "fixing"; retries: number; held: string | null; mark?: WorkMark }
-/**
- * 스텝 단위로 엔진이 적어 둔 표식(커밋 번호 글자는 화면으로 보내지 않고 true·false로만).
- * codexReviewFor·claudeReviewFor·codexFallbackFor → *Asked·codexFailed, impl, dispatchedAt(시각으로 읽히는 글자만).
- */
-export interface WorkMark { codexAsked: boolean; claudeAsked: boolean; codexFailed: boolean; impl: "codex" | "claude" | null; dispatchedAt: string | null }
-/** run 단위 Claude·Codex 한도(엔진은 한도를 레인이 아니라 run에 적는다). 시각으로 못 읽으면 null. */
-export interface RunLimits { claudeUntil: string | null; claudeAt: string | null; codexUntil: string | null }
-const LANE_STATUSES = ["implementing", "reviewing", "fixing"];
-const HELD_STATUSES = ["implementing", "reviewing", "fixing", "rechecking"];
-/** scripts/health.mjs WAIT_TELL_H(3) · scripts/orch/core.mjs pmWaiting의 30분 여유. */
-const WAIT_TELL_MS = 3 * 3600_000;
-const PM_GRACE_MS = 30 * 60_000;
-export const LANES_ERROR = "동시 진행 스텝을 읽지 못함";
-export const PLAN_ERROR = "계획 형식을 읽지 못함";
-/** 계획을 못 읽어도 작업 목록에 남기는 진행 중 상태(엔진 main.mjs haltBrokenPlan이 멈추기 전·후). */
-const KEEP_BROKEN_STATUSES = ["implementing", "reviewing", "fixing", "blocked", "rechecking", "finalizing", "awaiting_merge"];
-
 export interface OrchRun {
-  /** Lanes of a side-by-side run (step ascending); null when none or unreadable (see lanesError). Optional for test builders. */
-  lanes?: RunLane[] | null;
-  /** '동시 진행 스텝을 읽지 못함' when the marker's lanes are malformed; null otherwise. */
-  lanesError?: string | null;
-  /** '계획 형식을 읽지 못함'(PLAN_ERROR): 계획 JSON을 못 읽은 진행 중 작업에만 있다. 읽은 작업에는 키가 없다. */
-  planError?: string;
   steps: RunStep[];
   repo: string;
   number: number;
   url: string;
   goal: string;
-  /** 화면에 보여 주는 작업 이름(workName.ts): 계획 JSON "plain" → Issue 제목 → goal. */
+  /** 화면에 보여 주는 작업 이름(workName.ts). */
   name: string;
   status: OrchStatus;
   statusLabel: string;
   step: number | null;
-  /** Steps in progress now: several when the engine runs steps side by side (2.23.0 lanes), else [step]. */
   nowSteps: number[];
   total: number;
   passed: number;
   pr: number | null;
   finalPr: number | null;
   retries: number;
-  /** plan JSON max_retries (engine default 3). */
-  maxRetries: number;
-  /** Plan-level model (plan.model), null when unset. */
-  planModel: string | null;
   held: string | null;
-  /**
-   * blocked인데 사람 손 없이 저절로 이어질 멈춤. "pm" = AI 한도가 풀리기를 기다리는 PM 진단(엔진 core.pmWaiting),
-   * "resume" = 사람이 이미 재개해 앞 계획을 기다리는 중(orch:wait·orch:go + 멈춘 지 3시간 안, health.mjs WAIT_TELL_H).
-   * 해당 없으면 키가 없다. status는 그대로 'blocked'.
-   */
-  blockedWait?: "pm" | "resume";
-  /** blocked인데 모든 스텝이 이미 통합 갈래에 들어가 최종 PR에서 멈춘 것(모은 스텝이 아직 검수 전이라 steps로는 알 수 없음, 엔진 2.259.0). 아니면 키가 없다. */
-  blockedFinal?: true;
-  /**
-   * 사진 확인 대기(엔진 core.waitingScreenOnly: finalizing + screenAskFp): "ask" = orch:screen-ok 라벨 없음, "labeled" = 있음, null = 아님.
-   * 엔진은 부탁 댓글과 screenAskFp를 늘 함께 남긴다(최종 PR 파일 목록을 못 읽으면 묻지 않고 다음 순찰로, main.mjs askScreen).
-   * 엔진이 라벨을 떼지 않아 "labeled"가 앞 부탁 때 붙은 것인지 이번 확인인지는 알 수 없다 — 그래서 "labeled"도 확인 끝으로 치지 않는다.
-   */
-  screenWait?: "ask" | "labeled" | null;
-  /** run 단위 스텝 표식(레인이 없을 때 쓴다). 다섯 값이 모두 비면 키가 없다. */
-  mark?: WorkMark;
-  /** run 단위 한도. 셋 다 null이면 키가 없다. */
-  limits?: RunLimits;
-  /** 계획 kind가 'mockup'(엔진 mockup.mjs isMockup)일 때만 true, 아니면 키가 없다. */
-  mockup?: true;
+  /** 사용자의 답을 기다리면 무엇을 기다리는지 짧게("사진 확인 대기" 등), 아니면 null. */
+  waits?: string | null;
   reason: string | null;
   updatedAt: string | null;
   needsUser: boolean;
   next: string;
-  /** Plan JSON top-level "phase" (roadmap phases[].id), null when unset or malformed. */
+  /** 로드맵 단계(phases[].id). 옛 계획에만 있다(past-plans.json). */
   phase: string | null;
+  /** 시작을 기다리는 카드에만: 승인할 때 카드가 그새 바뀌지 않았는지 보는 값. */
+  approve?: string;
+}
+
+type Json = Record<string, unknown>;
+const obj = (v: unknown): Json | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : null);
+const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+function parseJson(text: string | undefined): Json | null {
+  if (!text) return null;
+  try { return obj(JSON.parse(text)); } catch { return null; }
 }
 
 export interface IssueLike {
@@ -120,291 +72,12 @@ export interface IssueLike {
   state?: string;
   labels?: { name?: string }[];
   pull_request?: unknown;
+  user?: { login?: string } | null;
+  comments?: number;
 }
 
-/**
- * 2.97.0: 닫혔고 orch:done 라벨이 있는 계획 Issue는 본문 상태 표시와 상관없이 끝난 것.
- * scripts/orch/core.mjs doneByLabel과 같은 판정(model.test.ts가 둘을 맞춰 봄).
- * ai-teaching #190: 끝난 뒤 다시 돌아 본문에 '중단'이 남았고, 상황판이 본문만 읽어 '중단 · 판단 필요'로 보여 줬다.
- */
-export function doneByLabel(issue: Pick<IssueLike, "state" | "labels" | "pull_request">): boolean {
-  return !issue.pull_request && issue.state === "closed" && (issue.labels ?? []).some((l) => l?.name === "orch:done");
-}
-
-/** Engine state marker: one-line JSON with < > escaped; the last valid one wins (a plan may mention the marker in prose). */
-const STATE_RE = /<!-- orch-state:v1 (\{[^<>\n]*\}) -->/g;
-const lastState = (body: string) => {
-  let found: ReturnType<typeof parseJson> = null;
-  for (const m of body.matchAll(STATE_RE)) { const j = parseJson(m[1]); if (j && j.v === 1) found = j; }
-  return found;
-};
-/**
- * 이 Issue의 엔진 상태(없으면 null) — 엔진 markers.mjs planState와 같은 판단: 마지막 유효 표식을 고른 뒤 issue 번호를 비교한다.
- * 번호가 다르면(다른 Issue에서 복사한 본문) 앞 표식으로 돌아가지 않고 상태 없음, issue 칸이 없으면 그대로 쓴다.
- * parseRun(진행 중 계획)과 plans.ts isPlanCandidate(승인 대기 계획)가 같이 쓴다.
- */
-export function stateForIssue(body: string | null | undefined, issueNumber: number): Record<string, unknown> | null {
-  const found = lastState(body ?? "");
-  return found && found.issue != null && Number(found.issue) !== Number(issueNumber) ? null : found;
-}
-const PLAN_RE = /```json[^\n]*\n([\s\S]*?)```/;
-const STATUSES = new Set<string>(Object.keys(STATUS_LABEL));
-
-type Json = Record<string, unknown>;
-const obj = (v: unknown): Json | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : null);
-const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
-const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
-
-/** 시각으로 읽히는 글자만(아니면 null). */
-const timeStr = (v: unknown): string | null => { const s = str(v); return s !== null && Number.isFinite(Date.parse(s)) ? s : null; };
-
-/** 상태 객체(run 또는 레인)에서 스텝 표식을 읽는다. 다섯 값이 모두 비면 undefined. */
-function markOf(o: Json | null): WorkMark | undefined {
-  if (!o) return undefined;
-  const m: WorkMark = {
-    codexAsked: str(o.codexReviewFor) !== null,
-    claudeAsked: str(o.claudeReviewFor) !== null,
-    codexFailed: str(o.codexFallbackFor) !== null,
-    impl: o.impl === "codex" || o.impl === "claude" ? o.impl : null,
-    dispatchedAt: timeStr(o.dispatchedAt),
-  };
-  return m.codexAsked || m.claudeAsked || m.codexFailed || m.impl || m.dispatchedAt ? m : undefined;
-}
-
-function limitsOf(o: Json | null): RunLimits | undefined {
-  if (!o) return undefined;
-  const l: RunLimits = { claudeUntil: timeStr(o.claudeLimitedUntil), claudeAt: timeStr(o.claudeLimitedAt), codexUntil: timeStr(o.codexLimitedUntil) };
-  return l.claudeUntil || l.claudeAt || l.codexUntil ? l : undefined;
-}
-
-/** Plan JSON top-level "phase": a string or integer (-> string), 1~10 chars after trim; anything else -> null. */
-export function phaseOf(v: unknown): string | null {
-  const s = typeof v === "number" ? (Number.isInteger(v) ? String(v) : null) : str(v);
-  return s && s.length <= 10 ? s : null;
-}
-
-function parseJson(text: string | undefined): Json | null {
-  if (!text) return null;
-  try { return obj(JSON.parse(text)); } catch { return null; }
-}
-
-/** Same default as scripts/orch/core.mjs (DEFAULT_MAX_RETRIES = 3); missing, non-integer or negative → 3. */
-const maxRetriesOf = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 3);
-
-/** 엔진 core.mjs WEEKLY_LOCK_PREFIX와 같은 글자(model.test.ts가 대조). */
-const WEEKLY_LOCK_PREFIX = "Claude 주간 사용량 잠금";
-
-/** 대기(held) 이유별 '다음' 안내. 위에서부터 먼저 맞는 하나. until = 상태 held.until(없으면 null). */
-export function heldNextText(held: { reason: string; until: string | null }): string {
-  const reason = held.reason ?? "";
-  if (reason.startsWith(WEEKLY_LOCK_PREFIX)) return "주간 잠금이 풀리면 자동으로 이어감";
-  if (reason.startsWith("전체 일시정지")) return "전체 일시정지를 풀면 자동으로 이어감";
-  if (reason.startsWith("Claude 사용량 한도")) {
-    const ok = typeof held.until === "string" && Number.isFinite(Date.parse(held.until));
-    return ok ? `Claude 한도가 풀리면(${formatKstShort(held.until)}) 자동으로 이어감` : "Claude 한도가 풀리면 자동으로 이어감";
-  }
-  if (reason.includes("OFF")) return "스위치가 켜지면 자동으로 이어감";
-  return "대기 이유가 풀리면 자동으로 이어감";
-}
-
-/**
- * 계획 JSON을 못 읽은 Issue. 열린 Issue(PR 아님)에 진행 중 상태 표식이 있을 때만 작업으로 남긴다(엔진 haltBrokenPlan이 멈추고 사람을 기다림).
- * 그 밖(상태 없음·waiting·cancelled·done·모르는 상태·닫힘·state 칸 없음·다른 Issue 번호의 표식)은 null.
- */
-function unreadablePlanRun(repo: string, issue: IssueLike, plan: Json | null): OrchRun | null {
-  if (issue.state !== "open" || issue.pull_request) return null;
-  const st = stateForIssue(issue.body, issue.number);
-  const raw = st ? str(st.status) : null;
-  if (!st || !raw || !KEEP_BROKEN_STATUSES.includes(raw)) return null;
-  const status = raw as OrchStatus;
-  const name = workName({ plain: plan?.plain, title: issue.title, goal: `계획 #${issue.number}` });
-  const held = HELD_STATUSES.includes(status) ? str(obj(st.held)?.reason) : null;
-  const finalPr = num(st.finalPr);
-  const runMark = markOf(st);
-  const runLimits = limitsOf(st);
-  return {
-    repo,
-    number: issue.number,
-    url: issue.html_url,
-    goal: name,
-    name,
-    status,
-    statusLabel: held ? `대기 · ${STATUS_LABEL[status]}` : STATUS_LABEL[status],
-    step: num(st.step),
-    nowSteps: [],
-    total: 0,
-    passed: 0,
-    steps: [],
-    pr: num(st.pr),
-    finalPr,
-    retries: num(st.retries) ?? 0,
-    maxRetries: 3,
-    planModel: null,
-    held,
-    screenWait: null,
-    ...(runMark ? { mark: runMark } : {}),
-    ...(runLimits ? { limits: runLimits } : {}),
-    lanes: null,
-    lanesError: null,
-    planError: PLAN_ERROR,
-    reason: status === "blocked" ? str(st.reason) : null,
-    updatedAt: str(st.updatedAt),
-    needsUser: true,
-    next: status === "blocked" ? "계획 Issue 본문의 계획 형식을 고친 뒤 orch:go(재개) 또는 orch:cancel" : "계획 Issue 본문의 계획 형식을 고쳐야 함 · 그대로면 엔진이 곧 멈춤",
-    phase: null,
-  };
-}
-
-/** 사람이 멈춰 둔 계획 표시. scripts/orch/reconcile.mjs HUMAN_LABEL·personHeld와 같게(model.test.ts가 대조). 계획으로 읽은 Issue에만 쓴다. */
+/** 사람이 멈춰 둔 카드 표시. */
 export const HOLD_LABEL = "orch:human";
-export const personHeld = (issue: { labels?: (string | { name?: string })[] | null }): boolean =>
-  (issue.labels ?? []).some((l) => (typeof l === "string" ? l : l?.name) === HOLD_LABEL);
-
-/** Parse one run Issue. Returns null when the Issue is not an orchestrator plan. */
-export function parseRun(repo: string, issue: IssueLike, nowMs: number = Date.now()): OrchRun | null {
-  const body = issue.body ?? "";
-  const plan = parseJson(PLAN_RE.exec(body)?.[1]);
-  const steps = Array.isArray(plan?.steps) ? (plan!.steps as unknown[]) : null;
-  if (!plan || !steps || !str(plan.goal)) return unreadablePlanRun(repo, issue, plan);
-  const goal = str(plan.goal)!;
-  const written = stateForIssue(body, issue.number);
-  const raw = written ? str(written.status) : null;
-  const shown: OrchStatus = doneByLabel(issue) ? "done" : raw && STATUSES.has(raw) ? (raw as OrchStatus) : "waiting";
-  // 엔진 main.mjs liveState: orch:wait(앞 계획·알림을 기다리는 중)인 열린 Issue에서 상태가 없음·취소·완료면 아직 시작 전이다.
-  const notStarted = issue.state === "open" && !issue.pull_request && (issue.labels ?? []).some((l) => l?.name === "orch:wait")
-    && (shown === "waiting" || shown === "cancelled" || shown === "done");
-  const status: OrchStatus = notStarted ? "waiting" : shown;
-  const st = notStarted ? null : written;
-  const passedMap = obj(st?.passed) ?? {};
-  const curStep = num(st?.step);
-  // 2.23.0: 병렬 run은 st.lanes의 키가 지금 진행 중인 스텝들이다.
-  const lanes = obj(st?.lanes);
-  const laneIds = lanes ? Object.keys(lanes).map(Number).filter((k) => Number.isInteger(k) && k > 0) : null;
-  const isNow = (id: number) => (laneIds ? laneIds.includes(id) : id === curStep);
-  const allPassed = status === "done" || status === "awaiting_merge" || status === "finalizing" || status === "rechecking";
-  // 엔진 2.259.0: 검수를 뒤 스텝과 모아 받으려고 먼저 합친 스텝은 검수를 받을 때까지 통과가 아니다(계획 Issue의 빈 칸과 같게, core.renderBoard)
-  const waiting = (id: number) => { const i = obj(obj(st?.stepInfo)?.[String(id)]); return status !== "done" && i?.provisional === true && i.reviewer === "gathered"; };
-  const runSteps: RunStep[] = [];
-  for (const item of steps) {
-    const s = obj(item);
-    const id = s?.id;
-    if (!s || typeof id !== "number" || !Number.isInteger(id)) continue;
-    const state: StepState = !waiting(id) && (allPassed || Object.prototype.hasOwnProperty.call(passedMap, String(id))) ? "passed"
-      : status !== "waiting" && status !== "cancelled" && isNow(id) ? "current"
-      : "pending";
-    const checks = (Array.isArray(s.done_when) ? s.done_when : [])
-      .map((c) => str(c))
-      .filter((c): c is string => c !== null)
-      .map((c) => ({ text: c.slice(0, 200), done: state === "passed" }));
-    runSteps.push({ id, title: (str(s.title) ?? `스텝 ${id}`).slice(0, 200), state, checks, model: str(s.model), task: typeof s.task === "string" ? s.task : null, ...(Array.isArray(s.paths) ? { paths: s.paths.filter((x: unknown): x is string => typeof x === "string").slice(0, 50) } : {}) });
-  }
-  // 레인 목록: 일하는 상태(구현·검수·수정)일 때만 읽는다. 칸 하나라도 깨지면 일부만 고르지 않고 오류로 둔다.
-  let runLanes: RunLane[] | null = null;
-  let lanesError: string | null = null;
-  let firstLaneUntil: string | null = null;
-  if (LANE_STATUSES.includes(status) && st && st.lanes != null) {
-    const raw = obj(st.lanes);
-    if (!raw) lanesError = LANES_ERROR;
-    else if (Object.keys(raw).length) {
-      const list: RunLane[] = [];
-      for (const [key, value] of Object.entries(raw)) {
-        const id = /^[1-9]\d*$/.test(key) ? Number(key) : null;
-        const v = obj(value);
-        const ls = v ? str(v.status) : null;
-        if (id === null || !runSteps.some((s) => s.id === id) || !v || !ls || !LANE_STATUSES.includes(ls)) { list.length = 0; break; }
-        const laneMark = markOf(v);
-        list.push({ step: id, status: ls as RunLane["status"], retries: num(v.retries) ?? 0, held: str(obj(v.held)?.reason), ...(laneMark ? { mark: laneMark } : {}) });
-      }
-      if (list.length === Object.keys(raw).length) {
-        runLanes = list.sort((a, b) => a.step - b.step);
-        firstLaneUntil = str(obj(obj(raw[String(runLanes[0].step)])?.held)?.until);
-      } else lanesError = LANES_ERROR;
-    }
-  }
-  // 엔진이 실제로 대기를 거는 상태에서만 읽는다. block()·finishRun()은 held를 지우지 않아 옛 대기가 남을 수 있다.
-  const held = !HELD_STATUSES.includes(status) ? null : runLanes ? (runLanes.every((l) => l.held) ? runLanes[0].held : null) : str(obj(st?.held)?.reason);
-  // 레인 전부 대기면 가장 앞 레인의 until(run 값과 섞지 않음), 레인이 없으면 run의 held.until.
-  const heldUntil = runLanes ? firstLaneUntil : str(obj(st?.held)?.until);
-  // 사진 확인 대기 = 엔진 core.waitingScreenOnly(finalizing + screenAskFp 참). 라벨은 issue.labels만 읽는다(API 호출 없음).
-  const screenWait: "ask" | "labeled" | null = status === "finalizing" && st?.screenAskFp
-    ? ((issue.labels ?? []).some((l) => l?.name === "orch:screen-ok") ? "labeled" : "ask") : null;
-  const runMark = markOf(st);
-  const runLimits = limitsOf(st);
-  const reason = status === "blocked" ? str(st?.reason) : null;
-  const finalPr = num(st?.finalPr);
-  const pr = num(st?.pr);
-  // 저절로 이어질 멈춤. 시각을 못 읽거나 칸이 없으면 '저절로 이어짐'으로 치지 않는다(사용자 확인 필요 유지).
-  const labelSet = new Set((issue.labels ?? []).map((l) => l?.name));
-  const stoppedAtRaw = st?.blockedAt ?? st?.updatedAt;   // health.mjs와 같게: blockedAt이 있으면 그것만(읽히지 않아도 updatedAt으로 넘어가지 않음)
-  const stoppedAt = typeof stoppedAtRaw === "string" ? Date.parse(stoppedAtRaw) : NaN;
-  const pmUntil = typeof st?.pmWaitUntil === "string" ? Date.parse(st.pmWaitUntil) : NaN;
-  const blockedWait: "pm" | "resume" | undefined = status !== "blocked" ? undefined
-    : (labelSet.has("orch:wait") || labelSet.has("orch:go")) && Number.isFinite(stoppedAt) && nowMs - stoppedAt < WAIT_TELL_MS ? "resume"
-    : !st?.unblockAt && Number.isFinite(pmUntil) && pmUntil + PM_GRACE_MS > nowMs ? "pm"
-    : undefined;
-  const needsUser = (status === "blocked" && !blockedWait) || status === "awaiting_merge" || screenWait !== null;
-  const next =
-    status !== "done" && status !== "cancelled" && personHeld(issue) ? "사람이 멈춰 둠 · 다시 하려면 orch:human을 떼고 orch:go 붙이기"
-    : status === "waiting" && notStarted ? "앞 계획이나 알림이 정리되면 자동으로 시작 (이유는 계획 Issue 댓글)"
-    : status === "waiting" ? "계획 확인 후 orch:go 라벨을 붙이면 시작"
-    : blockedWait === "resume" ? "앞 계획이 끝나면 자동으로 재개 (이유는 계획 Issue 댓글)"
-    : blockedWait === "pm" ? (pmUntil > nowMs ? `AI 사용량 한도가 풀리면(${formatKstShort(st!.pmWaitUntil as string)}) PM이 원인을 자동으로 진단` : "한도가 풀려 곧 PM이 원인을 자동으로 진단")
-    : status === "blocked" && labelSet.has("orch:wait") ? "재개 차례를 기다리는 중 · 오래 그대로면 자동 모드와 앞 계획 확인"
-    : status === "blocked" ? "사유 확인 후 orch:go(재개) 또는 orch:cancel"
-    : status === "awaiting_merge" ? `완공 보고서 확인 후 반영 (최종 PR #${finalPr ?? "?"})`
-    : screenWait === "ask" ? "계획 Issue의 사진을 보고 orch:screen-ok 라벨을 붙이면 반영"
-    : screenWait === "labeled" ? "사진을 확인했으면 곧 자동 반영 · 오래 그대로면 orch:screen-ok 라벨을 뗐다 다시 붙이기"
-    : held ? heldNextText({ reason: held, until: heldUntil })
-    : status === "rechecking" ? "임시 통과 스텝을 Claude가 재검수한 뒤 반영"
-    : status === "finalizing" ? "최종 CI 통과 시 자동 반영"
-    : status === "done" || status === "cancelled" ? "없음"
-    : "자동 진행 중";
-  return {
-    repo,
-    number: issue.number,
-    url: issue.html_url,
-    goal,
-    name: workName({ plain: plan.plain, title: issue.title, goal }),
-    status,
-    statusLabel: screenWait ? "사진 확인 대기"
-      : blockedWait === "pm" ? "멈춤 · PM 진단 대기"
-      : blockedWait === "resume" ? "멈춤 · 재개 대기"
-      : held && HELD_STATUSES.includes(status) ? `대기 · ${STATUS_LABEL[status]}` : STATUS_LABEL[status],
-    step: num(st?.step),
-    nowSteps: runSteps.filter((s) => s.state === "current").map((s) => s.id),
-    total: steps.length,
-    passed: runSteps.filter((s) => s.state === "passed").length,
-    steps: runSteps,
-    pr,
-    finalPr,
-    retries: num(st?.retries) ?? 0,
-    maxRetries: maxRetriesOf(plan.max_retries),
-    planModel: str(plan.model),
-    held,
-    ...(blockedWait ? { blockedWait } : {}),
-    ...(status === "blocked" && runSteps.length > 0 && runSteps.every((s) => Object.prototype.hasOwnProperty.call(passedMap, String(s.id))) ? { blockedFinal: true as const } : {}),
-    screenWait,
-    ...(runMark ? { mark: runMark } : {}),
-    ...(runLimits ? { limits: runLimits } : {}),
-    ...(plan.kind === "mockup" ? { mockup: true as const } : {}),
-    lanes: runLanes,
-    lanesError,
-    reason,
-    updatedAt: str(st?.updatedAt),
-    needsUser,
-    next,
-    phase: phaseOf(plan.phase),
-  };
-}
-
-/** 'Step 2 대기 · 이유' for lanes waiting while others work (joined by ' / '); null when no lanes, none held, or all held. */
-export function heldLaneText(r: Pick<OrchRun, "lanes">): string | null {
-  const lanes = r.lanes;
-  if (!lanes?.length) return null;
-  const held = lanes.filter((l) => l.held);
-  if (!held.length || held.length === lanes.length) return null;
-  return held.map((l) => `Step ${l.step} 대기 · ${l.held}`).join(" / ");
-}
 
 // ---------------------------------------------------------------- switches
 
@@ -433,7 +106,7 @@ const flag = (v: string | undefined, dflt: boolean) => {
   return dflt;
 };
 
-/** Same defaults as scripts/orch/core.mjs readSwitches: unset → AI on, not paused, auto mode off. */
+/** 엔진(switches.mjs)과 같은 기본값: unset → AI on, not paused, auto mode off. */
 export function switchesFromVars(vars: { name: string; value: string }[]): Switches {
   const get = (k: string) => vars.find((v) => v.name === k)?.value;
   return {
@@ -685,54 +358,12 @@ export function usageStale(u: UsageView | null | undefined, nowMs: number, maxAg
 
 export type UsageRefresh = "fresh" | "requested" | "running" | "unavailable";
 
-/** A '[plan]' Issue waiting for the owner's orch:go, with the latest plan-review (audit) result. Built in plans.ts (server). */
-export interface PendingPlan {
-  repo: string;
-  number: number;
-  url: string;
-  goal: string;
-  /** 화면에 보여 주는 작업 이름(OrchRun.name과 같은 규칙). plain은 hash에 들어가지 않는다. */
-  name: string;
-  steps: number;
-  /** Same as scripts/orch/plan-review.mjs planHash of the normalized plan. */
-  hash: string;
-  /** Plan JSON top-level "phase" (not part of the normalized plan / hash), null when unset or malformed. */
-  phase: string | null;
-  review: {
-    round: number;
-    verdict: "OK" | "REVISE" | "ERROR";
-    reviewer: string;
-    at: string | null;
-    hash: string;
-    /** The plan changed after this review (marker hash ≠ current hash). */
-    stale: boolean;
-  } | null;
-}
-
-/** 계획 형식이 깨져 읽을 수 없는 '[plan]' Issue(시작 전·승인 불가). 상황판이 말없이 빼지 않고 보여 주는 용도. */
-export interface BrokenPlan { repo: string; number: number; url: string; name: string; error: string }
-
-/** Plan-review rounds per plan (scripts/orch/plan-review.mjs MAX_ROUNDS). */
-export const PLAN_REVIEW_ROUNDS = 3;
-
-export type PlanBadgeTone = "ok" | "warn" | "danger" | "muted";
-
-/** Audit badge for a pending plan card. A review of an older plan version is shown as stale, whatever its verdict. */
-export function planReviewBadge(review: PendingPlan["review"]): { text: string; tone: PlanBadgeTone; revise: boolean } {
-  if (!review) return { text: "감사 전", tone: "muted", revise: false };
-  if (review.stale) return { text: "감사 후 수정됨 · 재감사 대기", tone: "muted", revise: false };
-  const r = `${review.round}/${PLAN_REVIEW_ROUNDS}`;
-  if (review.verdict === "OK") return { text: `감사 OK ${r}`, tone: "ok", revise: false };
-  if (review.verdict === "REVISE") return { text: `수정 필요 ${r}`, tone: "warn", revise: true };
-  return { text: "감사 실패", tone: "danger", revise: false };
-}
-
 /** Result line after POST { action: 'approve' } (status + JSON body from /api/orch). */
 export function approveMessage(status: number, body: { ok?: boolean; error?: string; detail?: string } | null): { ok: boolean; text: string } {
-  if (status === 200 && body?.ok) return { ok: true, text: "승인함 · orch:go 라벨을 붙였습니다. 엔진이 곧 시작합니다." };
+  if (status === 200 && body?.ok) return { ok: true, text: "승인함 · 엔진이 곧 시작합니다." };
   const e = body?.error;
-  if (e === "plan_changed") return { ok: false, text: "계획이 바뀌었습니다. 새로고침 후 다시 확인하세요" };
-  if (e === "not_pending") return { ok: false, text: "승인 실패 · 이미 승인됐거나 승인 대기 계획이 아닙니다. 새로고침 후 확인하세요" };
+  if (e === "plan_changed") return { ok: false, text: "카드가 바뀌었습니다. 새로고침 후 다시 확인하세요" };
+  if (e === "not_pending") return { ok: false, text: "승인 실패 · 이미 승인됐거나 승인 대기 카드가 아닙니다. 새로고침 후 확인하세요" };
   if (e === "write_unconfigured") return { ok: false, text: "승인 실패 · 서버에 쓰기 토큰(ORCH_GITHUB_TOKEN)이 없습니다" };
   if (e === "unauthorized" || status === 401 || status === 403) return { ok: false, text: "승인 실패 · 관리자 로그인이 필요합니다" };
   return { ok: false, text: `승인 실패 · ${body?.detail ?? e ?? status}` };
@@ -787,13 +418,8 @@ export function deployLabel(mode: DeployMode, pending: number | null): string {
 /** 오케스트레이터 계획 밖에서 AI가 도는 GitHub Actions 작업(실험실 설계·판정, 아이디어 검토, AI 브리프). */
 export interface AiJob { workflow: string; title: string; url: string; agent: "fable" | "opus" | "sonnet" | "codex"; activity: string; startedAt: string; /** planner 실행(엔진 AI 작업)에만 붙음 */ engine?: true }
 
-/** planner 실행: 워크플로 파일 이름 → Claude 모델 종류·활동 글. claude 값은 scripts/orch/models.mjs POLICY와 같다(agents.test.ts가 비교). */
+/** 지금 어느 AI의 단계인지 읽어야 하는 실행: 워크플로 파일 이름 → Claude 모델 종류·활동 글. */
 export const PLANNER_JOBS: Record<string, { claude: "opus" | "sonnet"; activity: string }> = {
-  "plan-next.yml": { claude: "opus", activity: "다음 계획 쓰는 중" },
-  "plan-review.yml": { claude: "opus", activity: "계획 감사 중" },
-  "plan-revise.yml": { claude: "sonnet", activity: "계획 고치는 중" },
-  "pm-unblock.yml": { claude: "opus", activity: "멈춘 계획 살펴보는 중" },
-  "pm-merge.yml": { claude: "opus", activity: "PM PR 검수 중" },
   "idea-review.yml": { claude: "sonnet", activity: "아이디어 검토 중" },
 };
 
@@ -867,12 +493,6 @@ export interface RepoView {
   aiJobs?: AiJob[];
   /** aiJobs를 못 읽었거나(조회 실패·형식 깨짐) 목록이 잘려 일부만 읽었을 때의 오류 글. 정상이면 null. */
   aiJobsError?: string | null;
-  plans: PendingPlan[];
-  plansError: string | null;
-  /** 계획 형식이 깨져 승인 대기·작업 목록 어디에도 안 나오는 계획(번호는 GitHub가 준 순서). 열린 목록을 못 읽으면 []. */
-  brokenPlans?: BrokenPlan[];
-  /** 승인 대기 후보 중 상한(5개) 때문에 plans에 못 담은 수(후보 수 - 5, 0 이상). 열린 목록을 못 읽으면 0. */
-  plansHidden?: number;
   ideas: Idea[];
   ideasError: string | null;
   usage?: UsageView | null;
@@ -1220,15 +840,14 @@ export function stepRef(step: number | string, total: number): string {
   return total > 0 ? `Step ${step}/${total}` : `Step ${step}`;
 }
 
-/** 작업 줄의 스텝 글. 계획을 못 읽었으면 '스텝 수를 읽지 못함'(0개·0/0으로 보이지 않게). */
-export function runStepText(r: Pick<OrchRun, "status" | "nowSteps" | "total" | "passed" | "planError">): string {
-  if (r.planError) return "스텝 수를 읽지 못함";
+/** 작업 줄의 스텝 글. */
+export function runStepText(r: Pick<OrchRun, "status" | "nowSteps" | "total" | "passed">): string {
   const now = nowStepsLabel(r);
   return r.status === "waiting" ? `${r.total}개 스텝` : `스텝 ${r.passed}/${r.total} 통과${now ? ` · 지금 ${now}` : ""}`;
 }
 
 /** "2번" or, while steps run side by side, "2·3번". null when no step is in progress. */
 export function nowStepsLabel(r: Pick<OrchRun, "status" | "nowSteps">): string | null {
-  if (["done", "awaiting_merge", "finalizing", "rechecking", "waiting", "cancelled"].includes(r.status) || !r.nowSteps.length) return null;
+  if (["done", "finalizing", "waiting", "cancelled"].includes(r.status) || !r.nowSteps.length) return null;
   return `${r.nowSteps.join("·")}번`;
 }

@@ -50,7 +50,7 @@ test("screens fixtures: idea Issues parse as done + collecting", async () => {
   assert.equal(byNo[22].status, "collecting");
 });
 
-// 화면 테스트 픽스처 두 저장소가 '지금 일하는 AI' 예시(구현 중·검수 중·승인 대기·쉬는 중)로 읽히는지.
+// 화면 테스트 픽스처 두 저장소가 '지금 일하는 AI' 예시(구현 중·검수 중·사진 확인 대기·쉬는 중)로 읽히는지.
 test("screens fixtures: two repos give the 지금 일하는 AI example rows", async () => {
   const { pathToFileURL } = await import("node:url");
   const path = await import("node:path");
@@ -69,10 +69,10 @@ test("screens fixtures: two repos give the 지금 일하는 AI example rows", as
   const rows = activeAgents(views.flatMap((v) => v.runs), Object.fromEntries(views.map((v) => [v.repo, v.switches])));
   const got = Object.fromEntries(rows.map((r) => [r.agent, [r.off, r.items.map((i) => `${i.repo}#${i.number} ${i.activity}`)]]));
   assert.deepEqual(got, {
-    sonnet: [false, ["example/orch-screens#11 구현 중", "example/orch-second#31 구현 중"]],
-    opus: [false, []],
+    sonnet: [false, []],
+    opus: [false, ["example/orch-screens#11 구현 중", "example/orch-second#31 구현 중", "example/orch-second#32 검수 중"]],
     fable: [true, []],
-    codex: [false, ["example/orch-second#31 검수 중", "example/orch-second#32 검수 중"]],
-    user: [false, ["example/orch-screens#12 반영 승인 대기", "example/orch-second#33 반영 승인 대기"]],
+    codex: [false, []],
+    user: [false, ["example/orch-screens#12 사진 확인 대기", "example/orch-second#33 사진 확인 대기"]],
   });
 });

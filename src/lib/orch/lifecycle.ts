@@ -1,6 +1,6 @@
 // Work lifecycle (stages 1~5) and where a run / plan / idea currently sits in it.
 // Pure: imports only model.ts (pure), safe for client components.
-import { PLAN_REVIEW_ROUNDS, stepRef, type Idea, type OrchRun, type PendingPlan, type RoadmapItem, type RoadmapTask } from "./model";
+import { stepRef, type Idea, type OrchRun, type RoadmapItem, type RoadmapTask } from "./model";
 
 export type LifecycleStage = 1 | 2 | 3 | 4 | 5;
 
@@ -67,38 +67,17 @@ export function runPosition(run: OrchRun): LifecyclePosition | null {
     case "reviewing":
       return pos("3.10", waitPrefix(run, join("검수 중", step)));
     case "fixing":
-      return pos("3.13", waitPrefix(run, join("자동 수정 중", step, `수정 ${run.retries ?? 0}/${run.maxRetries ?? 3}`)));
-    case "rechecking":
-      return pos("4.3", waitPrefix(run, "Claude 재검수 중"));
+      return pos("3.13", waitPrefix(run, join("자동 수정 중", step, run.retries ? `수정 ${run.retries}번째` : null)));
     case "finalizing":
-      return run.screenWait ? pos("4.7", "사진 확인 대기") : pos("4.3", "통합 검사 중");
-    case "awaiting_merge":
-      return pos("4.7", "반영 승인 대기");
+      return run.waits ? pos("4.7", run.waits) : pos("4.3", "통합 검사 중");
     case "done":
       return pos("4.8", "완료");
-    case "blocked": {
-      // The engine does not keep the status before 'blocked'; guess from steps.
-      const steps = Array.isArray(run.steps) ? run.steps : [];
-      // 저절로 이어질 멈춤(blockedWait)은 '멈춤' 자리를 기다리는 일로 바꾼다.
-      const stop = run.blockedWait === "pm" ? "PM 진단 대기" : run.blockedWait === "resume" ? "재개 대기" : "멈춤";
-      if (run.blockedFinal || (steps.length > 0 && steps.every((s) => s.state === "passed"))) return pos("4.4", `${stop}(통합)`);
-      const k = typeof run.step === "number" && run.step > 0 ? run.step : steps.find((s) => s.state !== "passed")?.id ?? null;
-      return pos("3.12", k !== null ? (run.total > 0 ? `${stop}(Step ${k}) · ${stepRef(k, run.total)}` : `${stop}(Step ${k})`) : stop);
-    }
+    case "blocked":
+      return pos("3.12", run.statusLabel);
     case "waiting":
     default:
-      return pos("2.9", run?.held ? "ON/OFF 대기" : "시작 대기");
+      return pos(run?.approve || run?.waits ? "2.8" : "2.9", run?.statusLabel || "시작 대기");
   }
-}
-
-/** Lifecycle position of a plan waiting for audit / approval. */
-export function planPosition(plan: PendingPlan): LifecyclePosition {
-  const review = plan?.review;
-  if (!review) return pos("2.6", "감사 대기");
-  if (review.stale || review.verdict === "ERROR") return pos("2.6", "재감사 대기");
-  if (review.verdict === "REVISE") return pos("2.7", `수정 필요 ${review.round}/${PLAN_REVIEW_ROUNDS}`);
-  if (review.verdict === "OK") return pos("2.8", "승인 대기");
-  return pos("2.6", "재감사 대기");
 }
 
 /** Lifecycle position of an idea under review. Unknown status → 1.2. */
@@ -117,36 +96,8 @@ export function ideaPosition(idea: Idea): LifecyclePosition {
   }
 }
 
-export type FlowEntry =
-  | { kind: "run"; key: string; number: number; url: string; goal: string; pos: LifecyclePosition; run: OrchRun }
-  | { kind: "plan" | "idea"; key: string; number: number; url: string; goal: string; pos: LifecyclePosition };
-
-const subRank = (p: LifecyclePosition) => Number(p.sub.split(".")[1] ?? 0);
-
-/**
- * '작업 흐름' rows for one project: active runs (not done / cancelled), plans waiting for audit / approval and
- * ideas still under review (open, not 'done'), ordered by position 5→1 (later sub first within a stage).
- */
-export function flowEntries(v: { runs: OrchRun[]; plans: PendingPlan[]; ideas: Idea[] }): FlowEntry[] {
-  const out: FlowEntry[] = [];
-  for (const run of v.runs ?? []) {
-    if (run.status === "done" || run.status === "cancelled") continue;
-    const p = runPosition(run);
-    if (p) out.push({ kind: "run", key: `run-${run.number}`, number: run.number, url: run.url, goal: run.name, pos: p, run });
-  }
-  for (const p of v.plans ?? []) out.push({ kind: "plan", key: `plan-${p.number}`, number: p.number, url: p.url, goal: p.name, pos: planPosition(p) });
-  for (const i of v.ideas ?? []) {
-    if (i.closed || i.status === "done") continue;
-    out.push({ kind: "idea", key: `idea-${i.number}`, number: i.number, url: i.url, goal: i.title, pos: ideaPosition(i) });
-  }
-  return out
-    .map((e, i) => ({ e, i }))
-    .sort((a, b) => b.e.pos.stage - a.e.pos.stage || subRank(b.e.pos) - subRank(a.e.pos) || a.i - b.i)
-    .map((x) => x.e);
-}
-
 export interface BoardItem {
-  kind: "idea" | "plan" | "run";
+  kind: "idea" | "run";
   key: string;
   title: string;
   url: string;
@@ -157,9 +108,9 @@ export interface BoardItem {
   at: string | null;
   run?: OrchRun;
   blocked?: boolean;
-  /** Issue number (run / plan / idea). */
+  /** Issue number. */
   number: number;
-  /** Explicit plan JSON "phase" (run / plan only), null otherwise. */
+  /** OrchRun.phase, null for ideas. */
   phase: string | null;
 }
 
@@ -180,22 +131,17 @@ const atMs = (at: string | null) => {
 };
 
 /**
- * Stage board (4 columns: 1 검토 … 4 통합). Open ideas, plans waiting for audit / approval, active and blocked runs
+ * Stage board (4 columns: 1 검토 … 4 통합). Open ideas, active and blocked runs
  * sit in their lifecycle stage; done and cancelled runs are left out (finished work lives on the 패치노트 tab).
  * Each column is newest first.
  */
-export function stageBoard(v: { runs: OrchRun[]; plans: PendingPlan[]; ideas: Idea[] }): BoardColumn[] {
+export function stageBoard(v: { runs: OrchRun[]; ideas: Idea[] }): BoardColumn[] {
   const cols: BoardColumn[] = BOARD_TITLES.map((title, i) => ({ n: (i + 1) as BoardStage, title, items: [] }));
   const put = (stage: LifecycleStage, item: BoardItem) => cols[stage - 1]?.items.push(item);
   for (const i of v.ideas ?? []) {
     if (!i || i.closed) continue;
     const p = ideaPosition(i);
     put(p.stage, { kind: "idea", key: `idea-${i.number}`, title: i.title, url: i.url, sub: p.sub, label: p.label, at: i.review?.at ?? i.createdAt ?? null, number: i.number, phase: null });
-  }
-  for (const pl of v.plans ?? []) {
-    if (!pl) continue;
-    const p = planPosition(pl);
-    put(p.stage, { kind: "plan", key: `plan-${pl.number}`, title: pl.name, url: pl.url, sub: p.sub, label: p.label, at: pl.review?.at ?? null, number: pl.number, phase: pl.phase ?? null });
   }
   for (const run of v.runs ?? []) {
     if (!run || run.status === "cancelled" || run.status === "done") continue;

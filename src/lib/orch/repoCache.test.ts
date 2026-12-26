@@ -5,7 +5,7 @@ import type { RepoView } from "./model";
 
 const ENV = { ORCH_GITHUB_TOKEN: "fake-token" };
 const view = (repo: string, tag: string, extra: Partial<RepoView> = {}): RepoView => ({
-  repo, runs: [], runsError: null, switches: null, switchesError: null, plans: [], plansError: null, ideas: [], ideasError: null,
+  repo, runs: [], runsError: null, switches: null, switchesError: null, ideas: [], ideasError: null,
   roadmap: null, roadmapError: null, deployPending: null, deployMode: "direct", app: null, deployEvery: 10, patchNotes: null,
   patchNotesError: null, isSelf: false, aiJobs: [], usage: null, retro: null, ...({ tag } as object), ...extra,
 } as RepoView);
@@ -75,16 +75,16 @@ test("③ force always reads, readAt = that read's start", async () => {
   assert.equal(again.readAt, 1_005_000);
 });
 
-test("④ incomplete result (plansError) is not stored: next call reads again", async () => {
+test("④ incomplete result (runsError) is not stored: next call reads again", async () => {
   resetRepoCacheForTest(); clock = 1_000_000;
   const r = reader();
   const d = r.hold();
   const p = readRepoCached("o/a", ENV, { read: r.read, nowMs });
-  d.resolve({ view: view("o/a", "partial", { plansError: "GitHub 오류 500" }), complete: false });
-  assert.equal((await p).view.plansError, "GitHub 오류 500", "still returned to the caller");
+  d.resolve({ view: view("o/a", "partial", { runsError: "GitHub 오류 500" }), complete: false });
+  assert.equal((await p).view.runsError, "GitHub 오류 500", "still returned to the caller");
   const b = await readRepoCached("o/a", ENV, { read: r.read, nowMs });
   assert.equal(r.calls.length, 2);
-  assert.equal(b.view.plansError, null);
+  assert.equal(b.view.runsError, null);
 });
 
 test("⑤ clearRepoCache → next call reads again", async () => {
@@ -206,7 +206,7 @@ test("2.92.2: fresh read incomplete → next normal poll calls read again (the o
   clock = 1_010_000;
   const d = r.hold();
   const p = readRepoCached("o/a", ENV, { read: r.read, nowMs, force: true });
-  d.resolve({ view: view("o/a", "fresh-partial", { plansError: "GitHub 오류 500" }), complete: false });
+  d.resolve({ view: view("o/a", "fresh-partial", { runsError: "GitHub 오류 500" }), complete: false });
   const f = await p;
   assert.equal(f.readAt, 1_010_000);
   clock = 1_015_000;   // still within 60 s of the older entry
@@ -239,7 +239,7 @@ test("GitHub 몫이 찬 결과는 풀리는 시각까지, 길어도 10분 다시
     resetRepoCacheForTest(); clock = 1_000_000;
     const until = clock + wait;
     let n = 0;
-    const read = async () => ({ view: view("o/a", `v${++n}`, { plansError: "제한" }), complete: false, limitedUntil: until });
+    const read = async () => ({ view: view("o/a", `v${++n}`, { runsError: "제한" }), complete: false, limitedUntil: until });
     const get = async (force = false) => tagOf((await readRepoCached("o/a", ENV, { read, nowMs, force })).view);
     assert.equal(await get(), "v1");
     clock += hold - 1;

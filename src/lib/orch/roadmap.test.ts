@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
 import path from "node:path";
-import { ROADMAP_APP_LABEL_MAX, appFromEnv, ROADMAP_NOTE_MAX, ROADMAP_TITLE_MAX, SELF_REPO, phaseStatus, deployEveryFromVars, isSelfRepo, parseRoadmap, parseRun, roadmapCount, type OrchRun, type OrchStatus, type RoadmapItem } from "./model";
+import { ROADMAP_APP_LABEL_MAX, appFromEnv, ROADMAP_NOTE_MAX, ROADMAP_TITLE_MAX, SELF_REPO, phaseStatus, deployEveryFromVars, isSelfRepo, parseRoadmap, roadmapCount, type OrchRun, type OrchStatus, type RoadmapItem } from "./model";
 import { readRepo } from "./github";
 
 const REPO = "o/r";
@@ -133,14 +133,6 @@ test("deployEveryFromVars: positive integer, else 10", () => {
   for (const bad of ["", "0", "-3", "2.5", "abc", "1e3"]) assert.equal(deployEveryFromVars(v(bad)), 10, bad);
 });
 
-test("parseRun: maxRetries from plan max_retries, default 3", () => {
-  const issue = (extra: object) => ({ number: 1, html_url: "u", title: "[plan] x", body: "```json\n" + JSON.stringify({ goal: "g", steps: [{ id: 1, title: "s" }], ...extra }) + "\n```" });
-  assert.equal(parseRun(REPO, issue({}))!.maxRetries, 3);
-  assert.equal(parseRun(REPO, issue({ max_retries: 1 }))!.maxRetries, 1);
-  assert.equal(parseRun(REPO, issue({ max_retries: 0 }))!.maxRetries, 0);
-  for (const bad of ["2", -1, 1.5, null]) assert.equal(parseRun(REPO, issue({ max_retries: bad }))!.maxRetries, 3, String(bad));
-});
-
 // ---------------------------------------------------------------- readRepo: roadmap + deploy pending
 
 type Opts = { roadmap?: { status: number; body?: unknown }; compare?: { status: number; body?: unknown }; vars?: { name: string; value: string }[] | null };
@@ -193,7 +185,7 @@ test("readRepo: roadmap 404 → null without error; no tag → deployPending nul
   assert.equal(v.roadmapError, null);
   assert.equal(v.deployPending, null);
   assert.equal(v.deployEvery, 10);
-  assert.deepEqual([v.runsError, v.switchesError, v.plansError, v.ideasError], [null, null, null, null]);
+  assert.deepEqual([v.runsError, v.switchesError, v.ideasError], [null, null, null]);
 });
 
 test("readRepo: roadmap 403/500/broken file → roadmapError, everything else intact", async () => {
@@ -209,7 +201,7 @@ test("readRepo: roadmap 403/500/broken file → roadmapError, everything else in
     assert.match(v.roadmapError ?? "", re, JSON.stringify(roadmap));
     assert.ok(v.switches);
     assert.equal(v.deployPending, 1);
-    assert.deepEqual([v.runsError, v.switchesError, v.plansError, v.ideasError], [null, null, null, null]);
+    assert.deepEqual([v.runsError, v.switchesError, v.ideasError], [null, null, null]);
   }
 });
 
@@ -260,7 +252,7 @@ test("parseRoadmap phases: normal, missing, malformed skipped, ref number/string
 test("phaseStatus: run status overrides, no run keeps value, cancelled keeps, input untouched", () => {
   const it = (id: string, status: RoadmapItem["status"], ref: number | string | null): RoadmapItem => ({ id, title: id, status, note: null, ref, tasks: [] });
   const run = (number: number, status: OrchStatus) => ({ number, status }) as unknown as OrchRun;
-  const doing: OrchStatus[] = ["implementing", "reviewing", "fixing", "finalizing", "awaiting_merge", "waiting", "blocked"];
+  const doing: OrchStatus[] = ["implementing", "reviewing", "fixing", "finalizing", "waiting", "blocked"];
   for (const s of doing) assert.equal(phaseStatus([it("a", "todo", 5)], [run(5, s)])[0].status, "doing", s);
   assert.equal(phaseStatus([it("a", "todo", 5)], [run(5, "done")])[0].status, "done");
   assert.equal(phaseStatus([it("a", "doing", 5)], [run(5, "cancelled")])[0].status, "doing");
