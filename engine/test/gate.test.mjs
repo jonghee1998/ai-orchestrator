@@ -42,7 +42,7 @@ test("카드 밖 파일·메모·보호된 곳은 걸러 되돌린다. 까닭을
   const done = { ...DONE, extra: [{ path: "src/other.mjs", why: "같이 써서" }, { path: "README.md", why: "메모" }, { path: ".github/workflows/x.yml", why: "필요" }] };
   const g = go(r, card(["src/add.mjs"], { do: true }), done);
   assert.deepEqual(g.outside.sort(), [".github/workflows/x.yml", "README.md", "new.txt"]);
-  restore(r.base, g.outside, r.cwd);
+  const here = process.cwd(); process.chdir(r.cwd); restore(r.base, g.outside); process.chdir(here);   // 엔진이 부르는 그대로
   assert.deepEqual(git(["diff", "--cached", "--name-only", r.base], { cwd: r.cwd }).trim().split("\n"), ["src/add.mjs", "src/other.mjs"]);
   assert.equal(fs.readFileSync(path.join(r.cwd, "README.md"), "utf8"), "글\n");
   assert.ok(!fs.existsSync(path.join(r.cwd, "new.txt")));

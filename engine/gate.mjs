@@ -75,7 +75,7 @@ export function gate({ card, answers: before, done, base, cwd = process.cwd(), t
 }
 
 /** 카드 밖 파일을 base의 모습으로 되돌린다. */
-export function restore(base, files, cwd) {
+export function restore(base, files, cwd = process.cwd()) {
   for (const f of files) {
     if (git(["cat-file", "-e", `${base}:${f}`], { cwd, ok: true }) !== null) git(["checkout", base, "--", f], { cwd });
     else git(["rm", "-q", "-f", "--cached", "--", f], { cwd, ok: true }), fs.rmSync(path.join(cwd, f), { force: true });
