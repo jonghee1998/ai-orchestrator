@@ -5,6 +5,7 @@ import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { HEADS } from "./card.mjs";
 import { FIX, JOB, MODES, PRECHECK, SAVE } from "./claude.mjs";
+import { EFFORT, LOGIN_DAYS } from "./codex.mjs";
 import { LOST_MS } from "./desk.mjs";
 import { PRICE } from "./meter.mjs";
 import { BIG, CI_WAIT, STUCK, WHERES } from "./next.mjs";
@@ -13,13 +14,11 @@ import { MOST, QUESTIONS, REASONS, STORE, reviewersOf, route } from "./scope.mjs
 import { RULES } from "./secrets.mjs";
 import { NEED } from "./shots.mjs";
 import { ASKS } from "./state.mjs";
-import { CAP, SEATS, usable } from "./switches.mjs";
+import { CAP, SEATS, isClaude, nameOf, usable } from "./switches.mjs";
 import { MINUTES } from "./tests.mjs";
 
 const time = (m) => [m >= 60 && `${Math.floor(m / 60)}시간`, m % 60 && `${m % 60}분`].filter(Boolean).join(" ");
 const times = (n) => ["", "한", "두", "세", "네", "다섯"][n] ?? n, many = (n) => ["", "하나", "둘", "셋", "넷", "다섯"][n] ?? `${n}가지`;
-/** claude-opus-1-2 → Opus 1.2 */
-const label = (id) => { const [, name, version] = /^claude-([a-z]+)-([\d-]+)$/.exec(id); return `${name[0].toUpperCase()}${name.slice(1)} ${version.replace(/-/g, ".")}`.trim(); };
 /** 엔진에 있는 것과 그림이 설명하는 것이 꼭 같아야 한다. */
 export function match(what, engine, told) {
   const only = (a, b) => [...new Set(a)].filter((x) => !b.includes(x)), lack = only(engine, told), old = only(told, engine);
@@ -28,9 +27,9 @@ export function match(what, engine, told) {
 
 /** 그림에 값을 쓰지 않는 엔진 값과 그 까닭. 엔진에 대문자 이름의 값이 새로 생기면 위에서 가져다 설명하거나 여기에 까닭을 적어야 한다. */
 const QUIET = {
-  "단계 설명에 말로 적음": ["SHEET", "ACTS", "LOOK", "OUTSIDE", "TEST_FILE", "MEMO_FILE", "STORE_FILE", "FIGURE_FILE", "COMMAND_MS"],
+  "단계 설명에 말로 적음": ["SHEET", "ACTS", "LOOK", "OUTSIDE", "TEST_FILE", "MEMO_FILE", "STORE_FILE", "FIGURE_FILE", "COMMAND_MS", "RUN", "SWITCH", "SHUT"],
   "보안: 무엇을 어떤 모양으로 거르는지 알리면 피해 가기 쉬움": ["PROTECTED", "SKIP", "PASS", "READ", "AUTH"],
-  "프로그램끼리 쓰는 이름과 모양이라 볼 것이 없음": ["LABEL", "PHASES", "MARK", "RE", "WORKFLOW", "BRANCH", "HUB", "API", "OUT", "STARTED", "OK", "ENGINE_FILE", "TESTS", "KINDS", "KIND_ORDER", "ONE_THREAD", "RUNS", "PNG_MAGIC", "CHANNELS", "SOURCE", "MADE", "NUMBER", "NAMED", "UNNAMED"],
+  "프로그램끼리 쓰는 이름과 모양이라 볼 것이 없음": ["LABEL", "PHASES", "MARK", "RE", "WORKFLOW", "BRANCH", "HUB", "API", "OUT", "HOME", "LOCKED", "BIN", "STARTED", "OK", "ENGINE_FILE", "TESTS", "KINDS", "KIND_ORDER", "ONE_THREAD", "RUNS", "PNG_MAGIC", "CHANNELS", "SOURCE", "MADE", "NUMBER", "NAMED", "UNNAMED"],
   "잘못 읽은 값을 거르는 상한이라 평소에는 닿지 않음": ["WEEK", "MAX", "MAX_PIXELS", "UNSEEN", "ROOM"],
   "SEATS와 usable()로 이미 나옴": ["MODELS", "NEXT"],
   "엔진 글과 코드의 크기 상한. 작업에는 쓰지 않음": ["LIMITS"],
@@ -91,10 +90,11 @@ const AGAIN = {
   ready: "준비 실패: 처음부터 다시 준비", lost: "실행이 사라짐: 끊긴 단계만 재실행",
 };
 /** 모델을 쓰는 자리: 화면에서 부르는 이름과 그 모델을 고른 까닭. */
-const DESKS = { make: ["구현", "비용이 적은 모델"], review: ["검수", "버그를 더 잘 찾는 모델"] };
-const models = (seat) => usable(SEATS[seat], {}).map(label);
-const uses = (seat) => { const [first, ...rest] = models(seat); return `${first}. 상황판에서 끄면 ${rest.join(", ")}`; };
-const cost = (seat) => { const id = models(seat)[0], [input, , , output] = PRICE[Object.keys(PRICE).find((k) => id.toLowerCase().startsWith(k))]; return `${id} 입력 $${input}, 출력 $${output}`; };
+const DESKS = { make: ["구현", "비용이 적은 모델"], review: ["검수", "버그를 더 잘 찾고 만든 AI와 회사가 다른 모델"] };
+const models = (seat) => usable(SEATS[seat], {}).map(nameOf);
+const uses = (seat) => { const [first, ...rest] = models(seat); return `${first}. ${isClaude(usable(SEATS[seat], {})[0]) ? "상황판에서 끄면" : "상황판에서 끄거나 한도가 차면"} ${rest.join(", ")}`; };
+const costs = () => [...new Set(Object.keys(SEATS).flatMap((k) => usable(SEATS[k], {})))].filter(isClaude).map((id) => { const [input, , , output] = PRICE[Object.keys(PRICE).find((k) => id.includes(k))]; return `${nameOf(id)} 입력 $${input}, 출력 $${output}`; }).join(" / ");
+const maker = (seat) => (isClaude(usable(SEATS[seat], {})[0]) ? "Claude" : "Codex");
 const APP = "GitHub Actions", APART = "구현과 별도 세션";
 
 /** 단계. asks = 여기서 여쭙는 물음, jobs = 여기서 도는 워크플로의 자리. */
@@ -113,10 +113,10 @@ function steps() {
     before: { who: "user", name: "착수 승인", sub: "되돌리는 방법 확인", by: "사용자", asks: ["before"],
       rules: ["데이터 구조를 바꾸기 전에 되돌리는 방법을 확인하고 승인"],
       stuck: "승인할 때까지 구현하지 않고 대기" },
-    precheck: { who: "ai", name: "명세 검토", sub: "누락 조건 확인", by: `Claude (${APART})`,
+    precheck: { who: "ai", name: "명세 검토", sub: "누락 조건 확인", by: `${maker("review")} (${APART})`,
       rules: [`명세대로 구현하면 틀릴 경우를 찾아 완료 조건을 최대 ${MOST.more}개 추가`, "코드는 수정하지 않음", `최대 ${time(PRECHECK)}`, `모델: ${uses("review")}`],
       stuck: "명세가 두 가지로 해석되면 멈추고 질문" },
-    make: { who: "ai", name: "구현", sub: "AI 하나가 처음부터 끝까지", by: "Claude 1개", asks: ["stop"], jobs: ["make"],
+    make: { who: "ai", name: "구현", sub: "AI 하나가 처음부터 끝까지", by: `${maker("make")} 1개`, asks: ["stop"], jobs: ["make"],
       rules: [`모델: ${uses("make")}`, "명세에 적힌 것만 변경. 명세에 없는 드문 경우는 다루지 않음", "명세의 '지금'이 실제와 같은지 먼저 확인", "사용자의 답이 명세와 다르면 답을 따름", `새 테스트는 ${TYPES.do.name} ${only("do").maxTests}개, ${TYPES.risk.name} ${only("risk").maxTests}개까지. ${TYPES.store.name}이면 ${only("store").maxTests}개 추가`, "화면 변경은 화면을 띄워 직접 확인", "문서는 문서 작업일 때만 수정", "확인하지 못한 값은 숫자 대신 '확인하지 못했어요'로 표시", `한 번에 최대 ${time(JOB.make)}. 넘으면 만든 데까지 저장하고 이어서 진행`],
       stuck: ["명세가 실제와 다르면 멈추고 질문", "필요한 프로그램을 설치하지 못하면 AI를 부르지 않고 다시 준비"] },
     gate: { who: "app", name: "사전 검사 · PR 생성", sub: "실패하면 같은 AI가 바로 수정", by: APP, asks: ["rise"], jobs: ["publish"],
@@ -125,7 +125,7 @@ function steps() {
         "명세에 없는 파일 변경은 되돌림. 꼭 필요한 파일은 이유를 적으면 허용하고 완료 보고에 표시", "비밀값이나 개인정보가 있으면 올리지 않음", `찾는 것: ${[...new Set(RULES.map(([name]) => name))].join(", ")}`,
         "화면 작업인데 동작도 바뀌었으면 독립 검수 추가", "변경 유형은 추가만 가능. 구현 AI가 뺄 수는 없음", "PR을 올리기 전에 최신 main에 맞춰 새 컴퓨터에서 한 번 더 검사"],
       stuck: ["저장이나 위험에 해당하는 변경이 새로 나오면 멈추고 질문", `비밀값은 시간이 다 돼도 ${time(FIX)}을 더 써서 고침. 그래도 남으면 그 파일을 빼고 다시 구현`, "마지막 검사에서도 비밀값이 나오면 멈추고 질문"] },
-    review: { who: "ai", name: "독립 검수", sub: `AI ${looks}개가 따로`, by: `Claude ${looks}개 (${APART})`, jobs: ["review"],
+    review: { who: "ai", name: "독립 검수", sub: `AI ${looks}개가 따로`, by: `${maker("review")} ${looks}개 (${APART})`, jobs: ["review"],
       rules: [`모델: ${uses("review")}`, ...LOOKS.map((x, i) => `검수 ${i + 1}: ${x}`), "서로의 결과를 보지 않고 따로 판단", "코드는 수정하지 않음. 실제로 돌려 봤거나 코드로 확인한 것만 반려", `반려 사유는 ${many(Object.keys(REASONS).length)}: ${Object.keys(REASONS).map((k) => RETURNS[k]).join(", ")}`, "약한 테스트, 이름, 더 좋은 방법은 참고로만 남기고 통과", `수정한 뒤 재검수는 ${reviewersOf({ answers: { do: true }, checked: true }).length}개. 앞서 반려된 사유가 고쳐졌는지부터 확인`, `한 번에 최대 ${time(JOB.review)}. 넘으면 못 본 부분부터 이어서 검수`],
       stuck: ["반려되면 사유를 갖고 구현으로", "AI가 고치지 않고 최신 main에 맞추기만 했으면 재검수 생략. CI는 다시 실행"] },
     ci: { who: "app", name: "자동 검사 (CI)", sub: "전체 테스트 · 화면 사진 촬영", by: APP, jobs: ["settle"],
@@ -138,7 +138,7 @@ function steps() {
       rules: ["PR을 main에 병합", "병합 직전에 일시정지와 취소를 한 번 더 확인", "검사한 코드와 같은 코드만 병합", "그사이 main이 바뀌면 최신 main에 맞춰 CI 재실행"],
       stuck: "충돌하면 구현 AI가 정리하고 다시 검사" },
     ship: { who: "app", name: "배포 · 완료 보고", sub: "시간 · 비용 기록", by: APP,
-      rules: ["배포 시점은 저장소 설정에 따름", "ai-orchestrator는 화면 변경이면 바로, 나머지는 10건마다", "작업 기록에 시간, 비용, 변경 줄 수 기록", "반려 횟수, 검수 참고 사항, 명세에 없던 파일도 기록", "답과 한도를 기다린 시간은 작업 시간에서 제외", `비용은 사용한 토큰에 모델 단가를 곱해 계산. 도중에 끊긴 실행도 포함`, `100만 토큰 단가: ${Object.keys(SEATS).map(cost).join(" / ")}`] },
+      rules: ["배포 시점은 저장소 설정에 따름", "ai-orchestrator는 화면 변경이면 바로, 나머지는 10건마다", "작업 기록에 시간, 비용, 변경 줄 수 기록", "반려 횟수, 검수 참고 사항, 명세에 없던 파일도 기록", "답과 한도를 기다린 시간은 작업 시간에서 제외", `비용은 사용한 토큰에 모델 단가를 곱해 계산. 도중에 끊긴 실행도 포함`, `100만 토큰 단가: ${costs()}`, "Codex는 정액제라 비용에 넣지 않음"] },
   };
 }
 /** 위에서 아래로. "types" = 변경 유형 단추, group = 동시에 도는 것, 한 줄에 둘이면 나란히. */
@@ -155,13 +155,13 @@ function common() {
     time: { name: "시간 제한", sub: "넘으면 저장하고 이어서", by: APP,
       rules: [`구현: 한 번에 최대 ${time(JOB.make)}`, `독립 검수: 한 번에 최대 ${time(JOB.review)}`, `관련 테스트: 최대 ${time(MINUTES)}`, `CI 결과 대기: 한 번에 최대 ${time(CI_WAIT)}`, "시간이 넘거나 실행이 끊겨도 실패로 치지 않고, 남긴 데부터 이어서 진행", `각 제한의 마지막 ${time(SAVE)}은 저장에 사용`, `한 번에 하는 동작은 ${seats.map((k) => `${DESKS[k][0]} ${MODES[k].turns}번`).join(", ")}까지. 넘으면 같은 대화를 이어서 진행`, `${patrol()}분마다 멈춘 작업을 찾아 이어서 진행. 시작한 실행이 ${time(LOST_MS / 60_000)} 넘게 안 보이면 다시 실행`, ...Object.values(AGAIN)] },
     limit: { name: "사용량 한도", sub: "풀리면 이어서 진행", by: APP,
-      rules: ["한도가 풀리면 멈춘 단계부터 이어서 진행", "한도를 기다리는 것은 실패로 치지 않음", "주간 사용량이 상황판에서 정한 잠금에 닿으면 새 작업을 시작하지 않음", "잠금 전에 시작한 작업은 끝까지 진행", `이번 주 잠금을 정하지 않으면 ${CAP}%`, "사용량을 읽지 못하면 잠그지 않음"] },
+      rules: ["검수 도중 Codex 한도가 차면 Claude가 그 검수를 처음부터 이어받음. 누가 검수했는지 작업 기록에 표시", "Claude 한도는 풀리면 멈춘 단계부터 이어서 진행", "한도를 기다리는 것은 실패로 치지 않음", "주간 사용량이 상황판에서 정한 잠금에 닿으면 새 작업을 시작하지 않음", "잠금 전에 시작한 작업은 끝까지 진행", `이번 주 잠금을 정하지 않으면 ${CAP}%`, "사용량을 읽지 못하면 잠그지 않음"] },
     stall: { name: "진전 없음", sub: "멈추고 질문", by: APP, asks: ["stuck", "big"],
       rules: [`남은 문제 수가 ${times(STUCK)} 번 연속 줄지 않으면 멈추고 질문`, "같은 종류의 문제끼리만 비교", "코드가 달라진 것만으로는 진전으로 치지 않음", `작업 하나가 ${time(BIG.minutes)}이나 $${BIG.dollars}에 닿으면 멈추고 질문`, `계속하기로 하면 ${time(BIG.minutes * 2)}이나 $${BIG.dollars * 2}에서 다시 질문`, "질문할 때 남은 문제를 함께 알림"] },
     stop: { name: "일시정지 · 취소", sub: "언제든 가능", by: "사용자",
       rules: ["일시정지: 모든 작업이 다음 단계로 넘어가지 않음. 풀면 멈춘 단계부터 이어서 진행", "작업 하나만 멈추기: 실행 중인 AI도 바로 중단. 사용자가 다시 시작시켜야 이어서 진행", "취소: PR을 닫고 병합하지 않음", "취소하면 실행을 중단하고 작업용 브랜치를 삭제. 이미 쓴 비용은 기록에 포함", "질문에 답하면 그 단계부터 이어서 진행. 고칠 내용을 답하면 구현부터 다시"] },
     power: { name: "AI 모델 · 권한", sub: seats.map((k) => `${DESKS[k][0]} ${models(k)[0]}`).join(" · "), by: APP,
-      rules: [...seats.map((k) => `${DESKS[k][0]}: ${uses(k)}`), `${seats.map((k) => `${DESKS[k][0]}${(DESKS[k][0].charCodeAt(DESKS[k][0].length - 1) - 0xac00) % 28 ? "은" : "는"} ${DESKS[k][1]}`).join(", ")}`, "쓸 모델을 모두 끄면 새 작업을 시작하지 않음", "AI에는 GitHub 권한이 없음. PR 생성과 병합은 프로그램이 처리", "자동 검사 설정과 엔진 파일은 AI가 수정할 수 없음", "구현 AI는 정해진 명령만 실행. 삭제, 이동, 복사 명령은 차단", "검수 AI는 읽기와 테스트만 가능. 정해진 것 밖의 명령은 모두 차단", "공개되는 실행 기록에 AI의 대화 내용은 남기지 않음", "AI 로그인이 만료되면 멈추고 고치는 방법을 알림"] },
+      rules: [...seats.map((k) => `${DESKS[k][0]}: ${uses(k)}`), `${seats.map((k) => `${DESKS[k][0]}${(DESKS[k][0].charCodeAt(DESKS[k][0].length - 1) - 0xac00) % 28 ? "은" : "는"} ${DESKS[k][1]}`).join(", ")}`, "쓸 모델을 모두 끄면 새 작업을 시작하지 않음", "AI에는 GitHub 권한이 없음. PR 생성과 병합은 프로그램이 처리", "자동 검사 설정과 엔진 파일은 AI가 수정할 수 없음", "구현 AI는 정해진 명령만 실행. 삭제, 이동, 복사 명령은 차단", "검수 AI는 읽기와 테스트만 가능. 정해진 것 밖의 명령은 모두 차단", "공개되는 실행 기록에 AI의 대화 내용은 남기지 않음", `Codex는 생각 깊이 ${EFFORT}로 검수`, "Claude 로그인이 만료되면 멈추고 고치는 방법을 알림", `Codex 로그인은 ${LOGIN_DAYS}일마다 자동으로 갱신. 만료되면 Claude가 대신 검수`] },
     both: { name: "동시 작업", sub: "서로 기다리지 않음", by: APP,
       rules: ["여러 작업을 동시에 진행", "먼저 병합된 작업이 있으면 나중 작업이 최신 main에 맞춤", "같은 곳을 고쳐 충돌하면 구현 AI가 양쪽을 모두 살려 정리"] },
   };

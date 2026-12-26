@@ -3,7 +3,8 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { keep, meter } from "./meter.mjs";
-import { model } from "./switches.mjs";
+import { codex, logout } from "./codex.mjs";
+import { isClaude, models, nameOf } from "./switches.mjs";
 import { MINUTES } from "./tests.mjs";
 
 const READ = ["Read", "Glob", "Grep", "LS"];
@@ -32,9 +33,9 @@ export const left = (job, now = Date.now()) => JOB[job] - SAVE - (now - (fs.exis
 const COMMAND_MS = String((MINUTES + 1) * 60_000);   // 명령 하나의 한도: 이어진 시험이 끝까지 돌 만큼
 const PASS = ["PATH", "HOME", "USER", "LANG", "TMPDIR", "RUNNER_TEMP", "VIRTUAL_ENV", "CLAUDE_CODE_OAUTH_TOKEN", "PLAYWRIGHT_BROWSERS_PATH", "CI"];
 
-export function args(mode, resume) {
+export function args(mode, model, resume) {
   const m = MODES[mode];
-  return ["-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--model", model(mode), "--max-turns", String(m.turns), "--permission-mode", m.permission,
+  return ["-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--model", model, "--max-turns", String(m.turns), "--permission-mode", m.permission,
     "--tools", [...new Set(m.allow.map((x) => x.split("(")[0]))].join(","),   // 못 쓰는 도구는 보여 주지도 않는다
     "--allowedTools", m.allow.join(","), "--disallowedTools", m.deny.join(","), ...(resume ? ["--resume", resume] : [])];
 }
@@ -63,11 +64,11 @@ export function readRun(events, now = Date.now()) {
   return out;
 }
 
-export function claude(mode, prompt, { resume, minutes, cwd = process.cwd(), bin = "claude" } = {}) {
+export function claude(mode, prompt, { model = models(mode)[0], resume, minutes, cwd = process.cwd(), bin = "claude" } = {}) {
   const env = Object.fromEntries(PASS.filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
   Object.assign(env, { DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_PROMPT_CACHE_TTL: "5m", BASH_DEFAULT_TIMEOUT_MS: COMMAND_MS, BASH_MAX_TIMEOUT_MS: COMMAND_MS });
   return new Promise((done) => {
-    const p = spawn(bin, args(mode, resume), { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    const p = spawn(bin, args(mode, model, resume), { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     const events = [], m = meter(); let rest = "", err = "";
     const timer = setTimeout(() => p.kill("SIGTERM"), minutes * 60_000);
     p.stdout.on("data", (d) => {
@@ -81,19 +82,35 @@ export function claude(mode, prompt, { resume, minutes, cwd = process.cwd(), bin
     p.stdin.end(prompt);
   });
 }
+const company = (id) => (isClaude(id) ? "Claude" : "Codex"), RUN = { Claude: claude, Codex: codex };
 /**
- * 낼 파일이 나올 때까지 같은 대화를 잇는다. 시간이 다 되어 가면 본 데까지 적게 한다. → { until, auth, session, cut, missing }
+ * 자리의 일을 맡긴다. 앞 모델의 회사가 막히면(한도, 로그인, 켜지지 않음) 다음 회사의 모델이 처음부터 맡는다.
+ * → stay의 답 + { by: 일한 모델, passed: 넘긴 까닭 }
+ */
+export async function talk(mode, prompt, file, { resume, minutes, wrap, run, who = models(mode) } = {}) {
+  const end = Date.now() + minutes * 60_000; let passed = "";
+  for (let id = who[0]; ;) {
+    if (isClaude(id)) logout();
+    const r = await stay(mode, prompt, file, { model: id, resume, minutes: (end - Date.now()) / 60_000, wrap, run: run ?? RUN[company(id)] });
+    const shut = r.auth ? "로그인 안 됨" : r.until ? "사용량 한도" : r.shut, next = shut && r.missing && who.slice(who.indexOf(id) + 1).find((x) => company(x) !== company(id));
+    if (!next) return { ...r, by: id, passed };
+    passed = `${company(id)} ${shut}`; console.log(`[검수] ${passed}: ${nameOf(next)}가 이어받음`);
+    id = next;
+  }
+}
+/**
+ * 낼 파일이 나올 때까지 한 모델과 같은 대화를 잇는다. 시간이 다 되어 가면 본 데까지 적게 한다. → { until, auth, shut, session, cut, missing }
  * 턴이 다 됐는지, 시간이 다 됐는지는 여기서만 다룬다.
  */
-export async function talk(mode, prompt, file, { resume, minutes, wrap = "", run = claude } = {}) {
+async function stay(mode, prompt, file, { model, resume, minutes, wrap = "", run }) {
   const end = Date.now() + minutes * 60_000, left = () => (end - Date.now()) / 60_000, last = MODES[mode].wrap;
   let r = null, say = prompt;
   while (left() > (r ? last : 0)) {
-    r = await run(mode, say, { resume: r?.session ?? resume, minutes: left() - last });
-    if (r.until || r.auth || !r.session || fs.existsSync(file)) return { ...r, missing: !fs.existsSync(file) };
+    r = await run(mode, say, { model, resume: r?.session ?? resume, minutes: left() - last });
+    if (r.until || r.auth || r.shut || !r.session || fs.existsSync(file)) return { ...r, missing: !fs.existsSync(file) };
     say = "아직 다 안 됐다. 하던 데서 이어서 마친다.";
   }
-  if (last && r?.session) r = await run(mode, wrap, { resume: r.session, minutes: last });
+  if (last && r?.session) r = await run(mode, wrap, { model, resume: r.session, minutes: last });
   return { ...r, missing: !fs.existsSync(file) };
 }
 /** 진행을 로그에: 도구 이름만(내용은 공개 로그에 찍지 않는다). 1분 넘게 걸린 명령만 앞머리를 적는다. */

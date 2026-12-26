@@ -62,7 +62,7 @@ test("명령 막기: 지우기·옮기기·올리기는 어디에도 없고, 검
     for (const c of ["rm", "mv", "cp"]) assert.ok(m.deny.includes(`Bash(${c}:*)`));
     assert.ok(!m.allow.some((a) => /Bash\((git push|gh|curl|wget|sudo|bash|sh)\b/.test(a) || a === "Bash"));
   }
-  const a = args("review"); assert.equal(a[a.indexOf("--permission-mode") + 1], "dontAsk"); assert.ok(MODES.review.deny.includes("Edit"));
+  const a = args("review", "m"); assert.equal(a[a.indexOf("--permission-mode") + 1], "dontAsk"); assert.ok(MODES.review.deny.includes("Edit"));
 });
 test("겉만: 스타일 파일만이면 예, 가릴 수 없으면 아니오", () => {
   assert.equal(notOnlyLook([{ file: "a.css", before: "a", after: "b" }]), null);

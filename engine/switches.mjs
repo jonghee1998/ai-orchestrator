@@ -1,19 +1,27 @@
 // 상황판의 스위치와 주간 사용량 잠금. 새 일을 시작해도 되는지와 어느 모델로 할지를 여기서만 읽는다. 하던 일은 끝까지 간다.
 // 카드(desk)도, 카드 밖에서 AI를 부르는 워크플로(`run: allow`)도 여기에 묻는다.
-export const MODELS = { fable: "claude-fable-5-2", opus: "claude-opus-5-6", sonnet: "claude-sonnet-5-5" };
-/** 카드의 자리마다 바라는 모델. 자리 이름은 claude.mjs의 MODES와 같다. review는 만들기 전에 명세를 보는 일도 한다. */
-export const SEATS = { make: "sonnet", review: "opus" };
-/** 바라는 모델이 꺼져 있으면 차례로 다음 것. */
-const NEXT = { fable: ["fable", "opus", "sonnet"], opus: ["opus", "sonnet"], sonnet: ["sonnet", "opus"] };
+export const MODELS = { fable: "claude-fable-5-2", opus: "claude-opus-5-6", sonnet: "claude-sonnet-5-5", astra: "gpt-6.3-astra", sol: "gpt-6.2-sol" };
+/** 상황판 스위치의 이름(ORCH_…). 없으면 모델 이름 그대로. */
+const SWITCH = { astra: "codex", sol: "codex" };
+export const isClaude = (id) => id.startsWith("claude-");
+/** 카드의 자리마다 바라는 모델. 자리 이름은 claude.mjs의 MODES와 같다. review는 만들기 전에 명세를 보는 일도 한다. 누가 검수하나는 이 표와 NEXT, 스위치로만 정한다. */
+export const SEATS = { make: "sonnet", review: "astra" };
+/** 바라는 모델이 꺼져 있거나 그 회사의 한도가 찼으면 차례로 다음 것. */
+const NEXT = { fable: ["fable", "opus", "sonnet"], opus: ["opus", "sonnet"], sonnet: ["sonnet", "opus"], astra: ["astra", "opus", "sonnet"], sol: ["sol", "opus", "sonnet"] };
 /** 이번 주 잠금을 정하지 않았을 때의 %. */
 export const CAP = 50;
 const HUB = "/repos/jonghee1998/ai-orchestrator", WEEK = 8 * 864e5;
 const on = (v, d = true) => (v == null || String(v).trim() === "" ? d : ["on", "true", "1"].includes(String(v).trim().toLowerCase()));
 
 export const paused = (env = process.env) => on(env.ORCH_PAUSED, false);
-export const usable = (want, env) => NEXT[want].filter((m) => on(env[`ORCH_${m.toUpperCase()}`])).map((m) => MODELS[m]);
-/** 카드의 자리가 지금 쓸 모델. 하던 일은 끝까지 가므로, 도는 동안 모두 껐어도 바라던 것을 쓴다. */
-export const model = (seat, env = process.env) => usable(SEATS[seat], env)[0] ?? MODELS[SEATS[seat]];
+export const usable = (want, env) => NEXT[want].filter((m) => on(env[`ORCH_${(SWITCH[m] ?? m).toUpperCase()}`])).map((m) => MODELS[m]);
+/** 카드의 자리가 지금 쓸 모델, 바라는 차례로. 앞의 것이 한도에 닿으면 claude.mjs의 talk가 다른 회사의 다음 것으로 잇는다. 하던 일은 끝까지 가므로, 도는 동안 모두 껐어도 바라던 것을 쓴다. */
+export const models = (seat, env = process.env) => { const l = usable(SEATS[seat], env); return l.length ? l : [MODELS[SEATS[seat]]]; };
+/** claude-opus-1-2 → Opus 1.2, gpt-1.2-name → GPT-1.2 Name */
+export const nameOf = (id) => {
+  const [, kind, a, b] = /^claude-(\w+)-(\d+)-(\d+)$/.exec(id) ?? [], [, v, x] = /^gpt-([\d.]+)-(\w+)$/.exec(id) ?? [], big = (w) => w[0].toUpperCase() + w.slice(1);
+  return kind ? `${big(kind)} ${a}.${b}` : v ? `GPT-${v} ${big(x)}` : id;
+};
 
 /** 잠금 %(허브 라벨 "60@초기화 시각", 지난 주 것이면 CAP)와 저장소마다 적힌 사용량 가운데 가장 새것. */
 export function weekly(cap, memos, now = Date.now()) {

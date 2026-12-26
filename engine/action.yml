@@ -2,7 +2,7 @@
 name: orch-step
 description: 새 엔진의 한 단계를 돌린다.
 inputs:
-  run: { required: true, description: "tools(자동 검사가 쓸 도구 자리를 $ORCH로)·setup·desk·prep·make·publish·review·settle, 카드 밖에서는 allow·spent" }
+  run: { required: true, description: "tools(자동 검사가 쓸 도구 자리를 $ORCH로)·setup·desk·prep·login(Codex 로그인)·make·publish·review·settle, 카드 밖에서는 allow·spent" }
   model: { required: false, default: opus, description: "allow: 바라는 모델(fable·opus·sonnet)" }
   role: { required: false, default: "", description: "spent: 하는 일의 이름. 비우면 이번 주 사용량만 적는다" }
   file: { required: false, default: "", description: "spent: 실행 기록. 비우면 claude-code-action이 남긴 것" }
@@ -23,11 +23,26 @@ runs:
     - if: inputs.run == 'tools'
       shell: bash
       run: echo "ORCH=$GITHUB_ACTION_PATH" >> "$GITHUB_ENV"
+    # Codex 로그인. 열쇠(CODEX_AUTH_KEY)를 AI를 부르는 단계와 나눠 둔다. 새로 받는 것(FRESH)은 한 번에 하나만 도는 desk에서만.
+    - if: inputs.run == 'login' && env.FRESH != 'true'
+      uses: actions/cache@v4
+      with: { path: ~/.orch-codex, key: "orch-codex-0.177.1-${{ runner.os }}-${{ runner.arch }}" }
+    - if: inputs.run == 'login'
+      uses: actions/cache/restore@v4
+      with: { path: ~/.orch/codex-auth.enc, key: codex-auth-latest, restore-keys: codex-auth- }
+    - id: login
+      if: inputs.run == 'login'
+      shell: bash
+      run: node "$GITHUB_ACTION_PATH/codex.mjs" login
+      env: { CODEX_CLI: 0.177.1 }
+    - if: steps.login.outputs.changed == 'true'
+      uses: actions/cache/save@v4
+      with: { path: ~/.orch/codex-auth.enc, key: "codex-auth-${{ github.run_id }}-${{ github.run_attempt }}" }
     - if: inputs.run == 'setup'
       shell: bash
       run: bash "$GITHUB_ACTION_PATH/setup.sh"
     - id: step
-      if: inputs.run != 'setup' && inputs.run != 'tools'
+      if: !contains('setup tools login', inputs.run)
       shell: bash
       run: node "$GITHUB_ACTION_PATH/main.mjs" "$STEP"
       env: { STEP: "${{ inputs.run }}", MODEL: "${{ inputs.model }}", ROLE: "${{ inputs.role }}", FILE: "${{ inputs.file || format('{0}/claude-execution-output.json', runner.temp) }}" }

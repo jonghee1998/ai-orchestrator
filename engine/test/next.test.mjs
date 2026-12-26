@@ -6,7 +6,7 @@ import path from "node:path";
 import { cutFirst, goOn, track } from "../next.mjs";
 import { talk } from "../claude.mjs";
 import { newState, readState } from "../state.mjs";
-import { MODELS, allow, closed, model, remember, weekly } from "../switches.mjs";
+import { MODELS, allow, closed, models, nameOf, remember, weekly } from "../switches.mjs";
 import { decideGate } from "../../scripts/orch/gate.mjs";
 import { failures, runners } from "../tests.mjs";
 
@@ -62,8 +62,12 @@ test("상황판 스위치와 주간 잠금", async () => {
   assert.deepEqual(weekly(cap, [memo(61, "2026-12-26T06:44:18.634Z"), memo(28, "2026-12-25T06:00:00.000Z"), null], NOW), { limit: 60, used: 61, resetsAt: "2026-12-31T15:00:00.000Z", shut: true });
   assert.equal(weekly(cap, [memo(51, "2026-12-26T06:44:18.634Z")], NOW).shut, false);
   assert.equal(weekly("60@2026-12-24T15:00:00.000Z", [memo(51, "2026-12-26T06:44:18.634Z")], NOW).shut, true);   // 지난 주 잠금은 50%로
-  const off = { ORCH_OPUS: "off", ORCH_SONNET: "false" }, { fable, ...M } = MODELS;
-  assert.deepEqual([{}, { ORCH_SONNET: "off" }, { ORCH_OPUS: "off" }, off].map((e) => [model("make", e), model("review", e)]), [[M.sonnet, M.opus], [M.opus, M.opus], [M.sonnet, M.sonnet], [M.sonnet, M.opus]]);
+  const off = { ORCH_OPUS: "off", ORCH_SONNET: "false" };
+  const seat = (k, e) => models(k, e).map((id) => Object.keys(MODELS).find((m) => MODELS[m] === id)).join(" ");
+  assert.deepEqual([{}, { ORCH_SONNET: "off" }, { ORCH_OPUS: "off" }, off].map((e) => seat("make", e)), ["sonnet opus", "opus", "sonnet", "sonnet"]);
+  // 누가 검수하나: 기본은 Codex, 껐으면 Claude. 도는 동안 모두 껐으면 바라던 것으로 끝낸다
+  assert.deepEqual([{}, { ORCH_CODEX: "off" }, { ORCH_OPUS: "off" }, off, { ...off, ORCH_CODEX: "off" }].map((e) => seat("review", e)), ["astra opus sonnet", "opus sonnet", "astra sonnet", "astra", "astra"]);
+  assert.deepEqual([MODELS.opus, MODELS.astra].map(nameOf), ["Opus 5.6", "GPT-6.3 Astra"]);
   const gh = { async get(p) { if (p.includes("claude-cap")) return { description: cap }; if (p.includes("claude-week")) return { description: memo(60, "2026-12-26T06:44:18.634Z") }; throw new Error("없음"); } };
   assert.match(await closed(gh, {}, NOW), /60%가 잠금 60%/);
   assert.match(await closed(gh, off, NOW), /모두 껐어요/);

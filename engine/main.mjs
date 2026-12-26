@@ -12,7 +12,7 @@ import { CI_WAIT, cutFirst, few, goOn, passed, track } from "./next.mjs";
 import { againPrompt, cardCheckPrompt, makePrompt, reviewPrompt, wrapPrompt } from "./prompts.mjs";
 import { OUTSIDE, gate, git, lay, raise, readJson, restore } from "./gate.mjs";
 import { MINUTES, failures, tail } from "./tests.mjs";
-import { allow, paused, remember } from "./switches.mjs";
+import { allow, nameOf, paused, remember } from "./switches.mjs";
 import { hide, scan } from "./secrets.mjs";
 import { compare, publish as publishPhotos } from "./photos.mjs";
 import { desk, wake } from "./desk.mjs";
@@ -179,7 +179,7 @@ const steps = {
     if (had && !had.unseen.length) return;
     const r = await talk("review", reviewPrompt({ ...card, answers: s.answers }, who, { base, done: s.done, findings: s.round > 1 ? s.findings : [], unseen: had?.unseen }), file, { minutes: left("review"), wrap: wrapPrompt(file, 'findings와 notes에는 지금까지 확인한 것만, "unseen": ["아직 못 본 것"]에는 남은 것을') });
     const v = readJson(file), list = (x) => (Array.isArray(x) ? x : []);
-    save(`verdict-${who}.json`, { ...(Array.isArray(v?.findings) ? { findings: [...list(had?.findings), ...v.findings], notes: [...list(had?.notes), ...list(v.notes)], unseen: list(v.unseen).map(String) } : {}), until: r.until });
+    save(`verdict-${who}.json`, { ...(Array.isArray(v?.findings) ? { findings: [...list(had?.findings), ...v.findings], notes: [...list(had?.notes), ...list(v.notes)], unseen: list(v.unseen).map(String) } : {}), by: `${nameOf(r.by)}${r.passed ? `(${r.passed})` : ""}`, until: r.until });
   },
 
   async settle() {
@@ -191,11 +191,11 @@ const steps = {
     for (const w of need) {
       const v = readJson(path.join(OUT, `verdict-${w}.json`));
       until = Math.max(until, v?.until ?? 0);
-      if (v?.findings) s.verdicts[w] = { findings: v.findings, notes: v.notes, unseen: v.unseen };
+      if (v?.findings) s.verdicts[w] = { findings: v.findings, notes: v.notes, unseen: v.unseen, by: v.by };
     }
     const verdicts = need.map((w) => s.verdicts[w]), whole = verdicts.filter((v) => v && !v.unseen.length).length;
     if (whole < need.length) {
-      if (until) { s.until = until; s.held = Date.now(); note(s, `검수 중 Claude 사용량 한도. ${kst(until)}에 풀리면 이어서 해요`); return saveState(gh, n, s); }
+      if (until) { s.until = until; s.held = Date.now(); note(s, `검수 중 사용량 한도. ${kst(until)}에 풀리면 이어서 해요`); return saveState(gh, n, s); }
       return goOn(gh, n, s, { phase: "check", why: "검수가 안 끝나 남은 데부터 이어서 봄", ...(verdicts.every(Boolean) ? { left: verdicts.flatMap((v) => v.unseen) } : { size: verdicts.filter(Boolean).length }) });
     }
     const ci = await waitCi(gh, s);
@@ -205,7 +205,8 @@ const steps = {
     if (now.stopped) return;
     const findings = verdicts.flatMap((v) => v.findings).filter((f) => REASONS[f?.reason]).map((f) => `[${REASONS[f.reason]}] ${f.where ?? ""} ${f.what}`);
     s.notes = [...(s.notes ?? []), ...verdicts.flatMap((v) => [...(v.notes ?? []), ...v.findings.filter((f) => !REASONS[f?.reason]).map((f) => f?.what)])].filter(Boolean).map((x) => String(x).slice(0, 300)).slice(-12);
-    if (need.length) note(s, findings.length ? `검수에서 ${findings.length}개로 돌아옴: ${[...new Set(findings.map((f) => /\[(.+?)\]/.exec(f)[1]))].join(", ")}` : "검수 통과");
+    const looked = [...new Set(verdicts.map((v) => v.by))].join(", ");   // 누가 봤나
+    if (need.length) note(s, findings.length ? `검수에서 ${findings.length}개로 돌아옴: ${[...new Set(findings.map((f) => /\[(.+?)\]/.exec(f)[1]))].join(", ")} · ${looked}` : `검수 통과 · ${looked}`);
     if (!ci.ok) note(s, `자동 검사 실패: ${ci.names.join(", ")}`);
     if (findings.length || !ci.ok) {
       s.findings = findings; s.ci = ci.ok ? "" : ci.log; s.fails = [...(s.fails ?? []), { round: s.round, review: findings, ci: ci.names }];
