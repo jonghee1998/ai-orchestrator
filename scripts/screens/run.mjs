@@ -15,7 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, webkit } from "playwright";
 import { githubFixtures, usageIssuesWithCodex, waitingCards, contentsBody, FIGURE, FIGURE_PATH, REPO, REPO2, REPO3, REPO4 } from "./fixtures.mjs";
-import { maxVersion, takenVersions } from "../orch/changes.mjs";
+import { maxVersion, takenVersions } from "../lib/changes.mjs";
 import { buildFailures, writeFailures } from "./failures.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -234,7 +234,7 @@ try {
     { name: "agents", path: "/agents", nav: "AI 팀", expect: ["AI 사용량", "42% 사용", "AI ON/OFF"], forbid: ["확인 불가"] },
     { name: "briefing", path: "/briefing", nav: "PM 브리핑", expect: ["결정 필요", "사진 기다리는 시험 작업", "orch-screens #12", "승인 대기 계획", "승인 기다리는 시험 카드", "아이디어함", "상황판 채팅", "알림 모아보기", "묻고 답하는 흐름을 먼저 붙이면 효과가 큽니다", "의견 수집 중", "아이디어 적기"], forbid: ["승인 대기 계획 없음"] },
     { name: "architecture", path: "/architecture", nav: "구조", expect: ["단계를 누르면 규칙, 변경 유형을 누르면 분류 기준 표시", "변경 유형을 누르면 분류 기준과 해당 경로 표시", "모든 단계 공통", ...FIGURE.steps.map((s) => s.name), "둘째 프로젝트의 시험용 구조 문서", "구조 문서 없음", "구조 읽기 실패"], forbid: ["엔진 구조 읽기 실패", "지금은 못 읽음", "보조 도구", "20분마다"] },
-    { name: "patch-notes", path: "/patch-notes", nav: "패치노트", expect: [`v${CURRENT_VERSION}`, "ai-orchestrator", "v2.x", "v1.x", "새 디자인과 전체 흐름"], forbid: [] },
+    { name: "patch-notes", path: "/patch-notes", nav: "패치노트", expect: [`v${CURRENT_VERSION}`, "ai-orchestrator", "v3.x", "v2.x", "v1.x", "엔진을 처음부터 새로 짰어요"], forbid: [] },
   ];
   const navLabels = (await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link").allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim());
   for (const t of TABS) if (!navLabels.some((l) => l.includes(t.nav))) problems.push(`하단 탭에 '${t.nav}' 없음 (${navLabels.join(", ")})`);

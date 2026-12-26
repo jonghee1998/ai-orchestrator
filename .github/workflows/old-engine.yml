@@ -2,7 +2,7 @@
 name: old-engine
 on:
   pull_request:
-    paths: ["scripts/orch/**", ".github/**", "docs/**", "package.json"]
+    paths: ["scripts/orch/**"]   # 이제 허브의 일은 scripts/lib를 쓴다. 옛 엔진은 지울 때까지 고치지 않는다
 permissions:
   contents: read
 jobs:

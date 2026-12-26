@@ -1,5 +1,4 @@
-// Claude 주간 사용량 잠금 (엔진 2.103.0) — 상황판 쪽. 규칙은 scripts/orch/core.mjs 와 같다
-// (validCap·capFor·capValue·parseWeekMemo·pickWeekReading·weeklyLockReason). weeklyLock.test.ts 가 엔진과 대조한다.
+// Claude 주간 사용량 잠금 (엔진 2.103.0) — 상황판 쪽. 판정은 엔진 switches.mjs(week)와 같다. weeklyLock.test.ts 가 엔진과 대조한다.
 //   잠금 %   : 허브 라벨 orch:claude-cap 설명 "<pct>@<그 주 초기화 ISO>". 10단위만. 그 주가 지나면 기본 50.
 //   사용량   : 저장소마다 라벨 orch:claude-week 설명 "7일 63% · 초기화 <ISO> · 확인 <ISO>".
 // 잠긴 동안은 Claude·Codex 모두 새 작업을 시작하지 않는다(하던 작업 하나는 끝냄) — 사용자 결정 2026-12-18.
@@ -64,7 +63,7 @@ export function pickWeekReading(readings: readonly (WeekReading | null | undefin
   return best;
 }
 
-/** 상황판에 보여 줄 잠금 상태. locked는 엔진(weeklyLockReason)과 같은 판정. */
+/** 상황판에 보여 줄 잠금 상태. locked는 엔진(switches.mjs week)과 같은 판정. */
 export interface WeeklyLockView { cap: number; stored: string; reading: WeekReading | null; locked: boolean; capUntil: string | null }
 
 export function weeklyLockView(capRaw: unknown, readings: readonly (WeekReading | null | undefined)[], nowMs = Date.now()): WeeklyLockView {

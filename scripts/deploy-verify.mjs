@@ -5,15 +5,15 @@
 //   drift           — 실제 주소 빌드 커밋과 main 사이에 화면 변경이 30분 넘게 남아 있으면 알림 (health.yml)
 // 실패·어긋남은 허브의 [deploy] Issue(라벨 orch:deploy) 하나에 적고, 맞으면 그 Issue를 닫는다.
 import { execFileSync } from "node:child_process";
-import { countApi, API as API_ORIGIN } from "./orch/github.mjs";
-import { changedPaths } from "./orch/changed-paths.mjs";
-import { isoTime } from "./orch/iso-time.mjs";
+import { countApi, API as API_ORIGIN } from "./lib/github.mjs";
+import { changedPaths } from "./lib/changed-paths.mjs";
+import { isoTime } from "./lib/time.mjs";
 
 /** 화면(상황판 앱) 빌드에 들어가는 파일. 엔진(scripts/·.github/)·문서만 바뀐 건 10개마다 배포 그대로. 한 곳에서만 정한다.
  *  docs/projects.json은 src/lib/orch/registry.ts가 빌드 때 묶어 상황판 프로젝트 목록을 만드므로 화면 파일이다
- *  docs/changes/*.json(패치노트)과 그것을 읽는 scripts/orch/changes.mjs는 next.config.mjs가 빌드 때 넣는다(2.196.0).
+ *  docs/changes/*.json(패치노트)과 그것을 읽는 scripts/lib/changes.mjs는 next.config.mjs가 빌드 때 넣는다(2.196.0).
  *  (src/ 밖에서 빌드에 들어가는 파일이 새로 생기면 여기와 deploy-workflow.test의 '빌드 입력 전수' 검사가 같이 잡는다). */
-export const SCREEN_PATH_RE = /^(src\/|public\/|docs\/projects\.json$|docs\/changes\/.*\.json$|scripts\/orch\/changes\.mjs$|next\.config\.mjs$|tailwind\.config\.ts$|postcss\.config\.mjs$|package(-lock)?\.json$|tsconfig\.json$)/;
+export const SCREEN_PATH_RE = /^(src\/|public\/|docs\/projects\.json$|docs\/changes\/.*\.json$|scripts\/lib\/(changes|time)\.mjs$|next\.config\.mjs$|tailwind\.config\.ts$|postcss\.config\.mjs$|package(-lock)?\.json$|tsconfig\.json$)/;
 /** GitHub compare API가 돌려주는 바뀐 파일 수 상한. 이만큼 왔으면 목록이 잘렸을 수 있다. */
 export const COMPARE_FILES_CAP = 300;
 export const DEPLOY_LABEL = "orch:deploy";
@@ -53,7 +53,7 @@ export const DRIFT_FUTURE_SKEW_MS = 300000;
  *  now+5분 넘는 미래는 NaN(= 날짜 모름 → 경고 쪽). 5분 이내 미래는 now. now가 유한한 숫자가 아니면 NaN. */
 export function commitTime(value, now) {
   if (typeof now !== "number" || !Number.isFinite(now)) return NaN;
-  const t = isoTime(value);   // 2.152.0: 형식·날짜 검사는 scripts/orch/iso-time.mjs 한 곳(건강검진과 같은 함수)
+  const t = isoTime(value);   // 2.152.0: 형식·날짜 검사는 scripts/lib/time.mjs 한 곳(건강검진과 같은 함수)
   if (!Number.isFinite(t)) return NaN;
   if (t > now + DRIFT_FUTURE_SKEW_MS) return NaN;
   return t > now ? now : t;
@@ -140,7 +140,7 @@ export function driftAge({ changedCount, inspected, listed = [], total, filesCap
   return { mins, stale: unknown || stale || bad, unknown, truncated: truncated || bad };
 }
 
-// 2.223.0: 새 경로와 옛 경로를 모두 뽑는 함수는 엔진과 한 벌(orch/changed-paths.mjs) — canary·deploy가 여기서 가져다 쓴다.
+// 2.223.0: 새 경로와 옛 경로를 모두 뽑는 함수는 lib/changed-paths.mjs — canary·deploy가 여기서 가져다 쓴다.
 export { changedPaths };
 
 /** GitHub 파일 항목 목록의 모양 검사. 하나라도 깨졌으면 false(모름으로 처리). */

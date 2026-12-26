@@ -6,8 +6,6 @@ import { execFileSync } from "node:child_process";
 import { freshRegistry, patrolRepos, tickActions, tick, isMorningTick, shouldYield, yieldTo, TICK_MIN, RUN_FOR_MIN, RETRO_EVERY, PATROL_EVENT,
   sleepMs, waitForTick, blobSha, keeperChanged, LIMIT_POLL_MIN, LIMIT_MARGIN_SEC, lockLift, readLock, QUOTA_LOW } from "./keeper.mjs";
 import { client, etagStore } from "./orch/github.mjs";
-import { readWeeklyLock } from "./orch/weekly-lock.mjs";
-import { weekMemo, WEEKLY_MEMO_LABEL, WEEKLY_CAP_LABEL } from "./orch/core.mjs";
 
 const REG = JSON.parse(fs.readFileSync(new URL("../docs/projects.json", import.meta.url), "utf8"));
 
@@ -135,32 +133,14 @@ test("주간 잠금 깨우기(2.146.0): 잠겨 있다가 풀리면 깨우고, �
   assert.deepEqual(lockLift({ ...LOCKED(12), resetsAt: MAXD }, OPEN(false), T0).lifted, false, "가장 먼 초기화 전 + 못 읽음 → 안 깨움");
 });
 
-/** 가짜 GitHub(엔진의 진짜 readWeeklyLock이 읽음): 저장소마다 사용량 메모, 허브 잠금 %. */
-function fakeFetch(state) {
-  return async (url) => {
-    const u = new URL(url);
-    const m = /^\/repos\/([^/]+\/[^/]+)\/(labels\/(.+)|contents\/docs\/projects\.json)$/.exec(u.pathname);
-    const body = (() => {
-      if (!m) return null;
-      if (m[2].startsWith("contents")) return { content: Buffer.from(JSON.stringify({ projects: state.repos.map((repo) => ({ repo })) })).toString("base64") };
-      const label = decodeURIComponent(m[3]);
-      if (label === WEEKLY_MEMO_LABEL) return state.week[m[1]] ? { description: weekMemo(state.week[m[1]]) } : null;
-      if (label === WEEKLY_CAP_LABEL) return state.cap ? { description: state.cap } : null;
-      return null;
-    })();
-    return { ok: !!body, json: async () => body };
-  };
-}
-
-test("주간 잠금 깨우기: 엔진과 같은 판단으로 읽고, 못 읽으면 안 잠김·못 읽음", async () => {
-  const reset = new Date(Date.now() + 3 * 24 * 3600_000).toISOString(), checkedAt = new Date(Date.now() - 60_000).toISOString();
-  const state = { repos: [REG.hub, "o/a"], week: { "o/a": { pct: 60, resetsAt: reset, checkedAt } }, cap: `60@${reset}` };
-  const read = (env) => readWeeklyLock(env, { fetchFn: fakeFetch(state) });
-  const cur = await readLock("t", REG.hub, read);
-  assert.match(cur.lock, /주간 사용량 잠금/); assert.equal(cur.resetsAt, reset);
-  state.cap = `70@${reset}`;   // 상황판에서 잠금 % 올림
-  assert.equal(lockLift(cur, await readLock("t", REG.hub, read), Date.now()).lifted, true);
-  assert.deepEqual(await readLock("t", REG.hub, async () => { throw new Error("502"); }), { lock: "", resetsAt: null, read: false });
+test("주간 잠금 깨우기: 잠금 %를 올리면 풀린 것으로 보고, 못 읽으면 안 잠김·못 읽음", async () => {
+  const reset = new Date(Date.now() + 3 * 24 * 3600_000).toISOString(), E = (used, limit) => ({ week: async () => ({ used, limit, resetsAt: used == null ? null : reset, shut: used != null && used >= limit }) });
+  const cur = await readLock({}, E(60, 60));
+  assert.deepEqual(cur, { lock: true, resetsAt: reset, read: true });
+  assert.equal(lockLift(cur, await readLock({}, E(60, 70)), Date.now()).lifted, true);   // 상황판에서 잠금 % 올림
+  const none = { lock: false, resetsAt: null, read: false };
+  assert.deepEqual(await readLock({}, E(null, 60)), none); assert.deepEqual(await readLock({}, { week: async () => { throw new Error("502"); } }), none);
+  assert.equal(lockLift(cur, none, Date.now()).lifted, false, "못 읽은 것은 풀린 것이 아님");
 });
 
 test("주간 잠금 깨우기(2.146.0): 초기화 1분 뒤, 잠금 % 올림은 다음 읽기(2분 안)에 모든 저장소를 한 번 깨움, 창을 넘어 이어짐", async () => {

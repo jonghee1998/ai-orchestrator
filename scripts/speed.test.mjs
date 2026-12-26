@@ -5,7 +5,6 @@ import {
   SITUATIONS, TOKEN_WARN, parseTokenArtifact, tokenCost, tokenSummary, dayWarning, prevTokenTotals, dailyComment, cardTable, recordWindow,
   collectTokens, tokenTable, shouldPublish, publishDaily, dueWindows, SPEED_CATCH_UP, SPEED_MARK,
 } from "./speed.mjs";
-import { artifactName } from "./orch/tokens.mjs";
 
 const rules = fs.readFileSync("docs/pm/rules.md", "utf8");
 const CARDS = [
@@ -65,29 +64,14 @@ test("하루 기록: 새 엔진이 카드에 적은 값을 그대로 쓰고, 옛
   assert.match(part, /못 읽은 저장소가 있어 실제보다 적어요: b/); assert.match(part, /"partial":true/);
 });
 
-test("토큰 아티팩트 이름: tokens.mjs가 만든 이름을 speed가 그대로 읽음", () => {
-  const s = { role: "step-impl", models: ["claude-haiku-5-5", "claude-opus-5-5"], input: 120, output: 5000, cacheRead: 900000, cacheWrite: 40000, turns: 20, seconds: 300 };
-  const name = artifactName(s, { GITHUB_JOB: "work_main", GITHUB_RUN_ATTEMPT: "2" });
-  assert.equal(name, "orch-tokens_step-impl_opus_120_5000_900000_40000_20_300_work_main_2");
-  const r = parseTokenArtifact(name);
+test("토큰 기록 이름 읽기: 5분과 1시간 보관 몫을 나눠 값을 매기고, 모르는 이름은 버림", () => {
+  const r = parseTokenArtifact("orch-tokens_step-impl_opus_120_5000_900000_40000_20_300_work_main_2");
   assert.deepEqual(r, { role: "step-impl", fam: "opus", input: 120, output: 5000, cacheRead: 900000, cacheWrite: 40000, cacheWrite1h: 40000, turns: 20, seconds: 300, job: "work_main", attempt: 2 });
-  assert.equal(tokenCost(r), 0.6, "옛 기록은 모두 1시간 보관(2.197.0)");
-  assert.equal(parseTokenArtifact("screens-390"), null);
-  assert.equal(parseTokenArtifact("orch-tokens_x_gpt_1_1_1_1_1_1_j_1"), null);
-  assert.equal(artifactName(null), "");
-});
-
-test("2.197.0 캐시 쓰기 값: 5분·1시간 몫을 나눠 계산하고, 이름에 1시간 몫을 남김", () => {
-  const s = { role: "step-impl", models: ["claude-opus-5-6"], input: 0, output: 0, cacheRead: 0, cacheWrite: 100000, turns: 1, seconds: 1 };
-  const cost = (w) => tokenCost(parseTokenArtifact(artifactName({ ...s, ...(w == null ? {} : { cacheWrite1h: w }) }, { GITHUB_JOB: "work" })));
-  assert.equal(cost(0), 0.5, "5분 보관만");
-  assert.equal(cost(100000), 0.8, "1시간 보관만");
-  assert.equal(cost(40000), 0.62, "섞임");
-  assert.equal(cost(null), 0.8, "구분 없는 옛 기록은 1시간");
-  const r = parseTokenArtifact(artifactName({ ...s, cacheWrite1h: 0 }, { GITHUB_JOB: "work_a", GITHUB_RUN_ATTEMPT: "3" }));
-  assert.deepEqual([r.job, r.attempt, r.cacheWrite1h], ["work_a", 3, 0]);
+  assert.equal(tokenCost(r), 0.6, "구분 없는 옛 기록은 모두 1시간 보관");
+  const cost = (w) => tokenCost(parseTokenArtifact(`orch-tokens_a_opus_0_0_0_100000_1_1_work_1_w1h${w}`));
+  assert.deepEqual([cost(0), cost(100000), cost(40000)], [0.5, 0.8, 0.62]);
   assert.equal(parseTokenArtifact("orch-tokens_a_opus_1_1_1_5_1_1_j_1_w1h9").cacheWrite1h, 5, "전체보다 클 수 없음");
-  assert.equal(parseTokenArtifact("orch-tokens_a_opus_1_1_1_5_1_1_j_1_w1h"), null);
+  for (const x of ["screens-390", "orch-tokens_x_gpt_1_1_1_1_1_1_j_1", "orch-tokens_a_opus_1_1_1_5_1_1_j_1_w1h"]) assert.equal(parseTokenArtifact(x), null);
 });
 
 test("하루 경고: 앞 기록 중간값의 1.5배를 넘을 때만", () => {

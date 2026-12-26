@@ -4,10 +4,9 @@
 //   node scripts/speed.mjs            (ORCH=엔진 폴더, GITHUB_TOKEN, GITHUB_REPOSITORY; 직접 볼 때 SPEED_HOURS=24 SPEED_DRY=1)
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-import { client } from "./orch/github.mjs";
-import { isActionsBot } from "./orch/core.mjs";
-import { writeMarker, readMarker } from "./orch/markers.mjs";
-import { kstDay, kstHour, KST_DAY_START_HOUR } from "./orch/iso-time.mjs";
+import { client } from "./lib/github.mjs";
+import { writeMarker, readMarker, isActionsBot } from "./lib/markers.mjs";
+import { kstDay, kstHour, KST_DAY_START_HOUR } from "./lib/time.mjs";
 import { closedCards, engineState } from "./cards.mjs";
 
 export const SPEED_LABEL = "orch:speed";

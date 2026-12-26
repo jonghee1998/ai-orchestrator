@@ -54,7 +54,7 @@ jobs:
           ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
       - name: Decide
         id: prep
-        run: node scripts/orch/idea-review.mjs prepare
+        run: node scripts/idea-review.mjs prepare
         env:
           GITHUB_TOKEN: ${{ github.token }}
           ISSUE: ${{ inputs.issue || github.event.issue.number }}
@@ -81,7 +81,7 @@ jobs:
       - name: Codex login lock
         id: codexlock
         if: steps.prep.outputs.skip == 'false' && steps.prep.outputs.codex == 'true'
-        run: node scripts/orch/codex-lock.mjs acquire
+        run: node scripts/lib/codex-lock.mjs acquire
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
           WAIT_MIN: '10'
@@ -134,7 +134,7 @@ jobs:
             | while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" --silent || true; done
       - name: Release Codex login lock
         if: always() && steps.codexlock.outputs.held == 'true'
-        run: node scripts/orch/codex-lock.mjs release
+        run: node scripts/lib/codex-lock.mjs release
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
 
@@ -142,7 +142,7 @@ jobs:
       - name: Build Claude prompt (with Codex opinion if any)
         id: cp
         if: steps.prep.outputs.skip == 'false'
-        run: node scripts/orch/idea-review.mjs claude-prompt
+        run: node scripts/idea-review.mjs claude-prompt
       - name: Claude opinion and synthesis
         id: claude
         if: steps.prep.outputs.skip == 'false'
@@ -172,7 +172,7 @@ jobs:
 
       - name: Post opinion
         if: always() && steps.prep.outputs.skip == 'false'
-        run: node scripts/orch/idea-review.mjs publish
+        run: node scripts/idea-review.mjs publish
         env:
           GITHUB_TOKEN: ${{ github.token }}
           ISSUE: ${{ inputs.issue || github.event.issue.number }}

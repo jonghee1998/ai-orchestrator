@@ -1,4 +1,4 @@
-import "./orch/test-env.mjs";   // 바깥 ORCH_* 값에 흔들리지 않게(맨 앞)
+import "./lib/test-env.mjs";   // 바깥 ORCH_* 값에 흔들리지 않게(맨 앞)
 // 매일 건강검진(2.47.0). 2026-12 퀀트: 순찰 1~3번/일·같은 이유로 계획 10개 멈춤을 주 1회 회고 말고는 아무도 몰랐던 일의 재발 방지.
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -15,12 +15,12 @@ const E = {
 };
 const card = (state) => [{ user: { login: "o" }, body: `<!-- orch-card ${JSON.stringify(state)} -->` }];
 
-test("judgeRepo: open alerts, low patrol (not paused, not recovering), keeper off and plans waiting on a person are red; 3+ failures are yellow; quiet repo is green", () => {
-  assert.equal(judgeRepo({ repo: "o/a", alerts: [], patrol: 70, asking: [], fails: [] }).level, "green");
-  const q = judgeRepo({ repo: "o/q", alerts: [{ title: "[알림] 같은 이유로 또 멈춤", url: "u" }], patrol: 2, asking: [{ number: 361, url: "b", title: "t" }], fails: [{ name: "claude-review", count: 4 }] });
+test("judgeRepo: low patrol (not paused, not recovering), keeper off and plans waiting on a person are red; 3+ failures are yellow; quiet repo is green", () => {
+  assert.equal(judgeRepo({ repo: "o/a", patrol: 70, asking: [], fails: [] }).level, "green");
+  const q = judgeRepo({ repo: "o/q", patrol: 2, asking: [{ number: 361, url: "b", title: "t" }], fails: [{ name: "claude-review", count: 4 }] });
   assert.equal(q.level, "red");
-  assert.deepEqual(q.items.map((i) => i.level), ["red", "red", "red", "yellow"], "답을 기다리는 카드는 🔴");
-  assert.match(q.items[1].text, /순찰 2\/72회/);
+  assert.deepEqual(q.items.map((i) => i.level), ["red", "red", "yellow"], "답을 기다리는 카드는 🔴");
+  assert.match(q.items[0].text, /순찰 2\/72회/);
   assert.equal(judgeRepo({ repo: "o/a", patrol: 36 }).level, "green", "half is enough");
   assert.equal(judgeRepo({ repo: "o/a", patrol: 35 }).level, "red");
   assert.equal(judgeRepo({ repo: "o/a", fails: [{ name: "ci", count: 2 }] }).level, "green");
@@ -67,14 +67,14 @@ test("decideNotify: new red → tell; still red → once per KST day after 08:00
 });
 
 test("report and notice: per-project rows, owner mention lists only red items, state round-trips", () => {
-  const res = [judgeRepo({ repo: "o/quant", alerts: [{ title: "a|b", url: "u" }], patrol: 2, asking: [{ number: 1, url: "b", title: "t" }] }), judgeRepo({ repo: "o/pd", patrol: 72 })];
+  const res = [judgeRepo({ repo: "o/quant", patrol: 2, asking: [{ number: 1, url: "b", title: "a|b" }] }), judgeRepo({ repo: "o/pd", patrol: 72 })];
   const body = reportBody(res, NOW, { level: "red", notifiedDay: "2026-12-12" });
   assert.match(body, /\*\*전체: 🔴 고칠 것 있음\*\*/);
-  assert.match(body, /\| quant \| 🔴 \| 🔴 열린 알림: \[a／b\]\(u\)<br>🔴 지난 24시간 순찰 2\/72회/);
+  assert.match(body, /\| quant \| 🔴 \| 🔴 지난 24시간 순찰 2\/72회.*a／b/);
   assert.match(body, /\| pd \| 🟢 \| 이상 없음 \|/);
   assert.deepEqual(readState(body), { level: "red", notifiedDay: "2026-12-12" });
   const n = notifyBody("jh", "red", res);
-  assert.match(n, /^@jh 건강검진에서 고칠 것이 3개/);
+  assert.match(n, /^@jh 건강검진에서 고칠 것이 2개/);
   assert.match(n, /답을 기다리는 카드.*\[#1\]\(b\)/, "답을 기다리는 카드는 멘션에 들어감");
   const y = judgeRepo({ repo: "o/y", patrol: 72, fails: [{ name: "ci", count: 3 }] });
   assert.doesNotMatch(notifyBody("jh", "red", [...res, y]), /실행 실패/, "yellow items are not in the ping");
@@ -93,30 +93,29 @@ function fakeGh(db) {
   return gh;
 }
 
-test("checkRepo reads alerts, cards waiting for an answer, patrol and failures (24h), and the keeper only on the hub", async () => {
+test("checkRepo reads cards waiting for an answer, patrol and failures (24h), and the keeper only on the hub", async () => {
   const old = new Date(NOW - 2 * 86400_000).toISOString(), fresh = new Date(NOW - 3600_000).toISOString();
   const gh = fakeGh({
     "/repos/o/q/issues/361/comments": card({ phase: "ask", ask: { kind: "stop", at: NOW - 2 * 3600_000 } }), "/repos/o/q/issues/362/comments": card({ phase: "make" }),
     "/repos/o/q/issues/363/comments": card({ phase: "ask", ask: { kind: "stop", at: NOW } }), "/repos/o/q/issues/364/comments": card({ phase: "ask", ask: { kind: "final", at: NOW - 60_000 } }),
     "/repos/o/q/issues": [
-      { number: 5, title: "[알림] x", html_url: "a", labels: [{ name: "orch:alert" }], updated_at: fresh },
       { number: 361, title: "[카드] 답 기다림", html_url: "p", labels: [{ name: "orch:human" }] },
       { number: 362, title: "[카드] 사용자가 멈춤", html_url: "p2", labels: [{ name: "orch:human" }] },
       { number: 363, title: "[카드] 답을 받음", html_url: "p3", labels: [{ name: "orch:human" }, { name: "orch:go" }] },
       { number: 364, title: "[카드] 사진", html_url: "p4", labels: [{ name: "orch:screen-review" }] },
-      { number: 9, pull_request: {}, labels: [{ name: "orch:alert" }] },
+      { number: 9, pull_request: {}, labels: [{ name: "orch:human" }] },
     ],
     "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": [{ id: 1, path: ".github/workflows/orchestrator.yml", event: "schedule", created_at: fresh }],
     "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=repository_dispatch": Object.assign(new Error("nf"), { status: 404 }),
   });
   const r = await checkRepo(gh, "o/q", NOW, { E });
   assert.equal(r.level, "red");
-  assert.deepEqual(r.items.map((i) => i.text.slice(0, 12)), ["열린 알림: [[알림]", "지난 24시간 순찰 1", "답을 기다리는 카드(2", "답을 기다리는 카드(0"]);
-  assert.deepEqual(r.items.slice(2).map((i) => i.key), [`card:o/q#361@${NOW - 2 * 3600_000}`, `card:o/q#364@${NOW - 60_000}`], "엔진이 여쭌 것만, 이미 답한 것은 뺌");
-  assert.doesNotMatch(r.items[2].text, /orch:|라벨/);
+  assert.deepEqual(r.items.map((i) => i.text.slice(0, 12)), ["지난 24시간 순찰 1", "답을 기다리는 카드(2", "답을 기다리는 카드(0"]);
+  assert.deepEqual(r.items.slice(1).map((i) => i.key), [`card:o/q#361@${NOW - 2 * 3600_000}`, `card:o/q#364@${NOW - 60_000}`], "엔진이 여쭌 것만, 이미 답한 것은 뺌");
+  assert.doesNotMatch(r.items[1].text, /orch:|라벨/);
   assert.ok(!gh.calls.some(([, p]) => p.includes("keeper.yml")), "projects don't check the keeper");
   assert.ok(gh.calls.filter(([, p]) => p.includes("/actions/runs?status=")).length === 3);
-  assert.equal(r.items[1].level, "red", "1 patrol in 24h, 1 in 6h");
+  assert.equal(r.items[0].level, "red", "1 patrol in 24h, 1 in 6h");
   // 일시정지는 프로젝트 저장소의 순찰 판정에도 닿음
   const rp = await checkRepo(gh, "o/q", NOW, { paused: true });
   assert.ok(rp.items.some((i) => i.level === "yellow" && /일시정지 중이라 순찰이 적음/.test(i.text)), JSON.stringify(rp.items));
@@ -627,13 +626,8 @@ test("2.95.1 checkRepo: 열린 Issue 조회가 실패해도 순찰·지킴이는
   assert.ok(texts.some((t) => /지난 24시간 순찰 1\/72회/.test(t)), "순찰이 적은 것도 보인다");
   assert.ok(texts.some((t) => /순찰 지킴이\(keeper\.yml\)가 꺼져 있음/.test(t)), "지킴이 점검도 돈다");
   assert.equal(r.level, "red");
-  // 실행 조회가 실패해도 열린 알림은 보인다
-  const g2 = fakeGh({
-    "/repos/o/q/issues": [{ number: 5, title: "[알림] x", html_url: "a", labels: [{ name: "orch:alert" }], updated_at: fresh }],
-    "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": Object.assign(new Error("x"), { status: 500 }),
-  });
-  const r2 = await checkRepo(g2, "o/q", NOW);
-  assert.ok(r2.items.some((i) => /^열린 알림/.test(i.text)));
+  // 순찰 조회가 실패해도 0회로 보이지 않는다
+  const r2 = await checkRepo(fakeGh({ "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": Object.assign(new Error("x"), { status: 500 }) }), "o/q", NOW);
   assert.ok(!r2.items.some((i) => /순찰 0\//.test(i.text)), "못 읽은 순찰을 0회로 보이지 않는다");
 });
 
@@ -1187,24 +1181,24 @@ test("2.146.7 checkRepo 부분 실패: 순찰·실행 실패·지킴이·호출 
   noPatrol(r8a, "8a");
 });
 
-test("2.193.0 같은 날 이미 알린 빨강이어도 답을 기다리는 카드·열린 알림 줄이 새로 생기면 다시 멘션(🆕 표시), 숫자만 바뀐 빨강·사라졌다 남은 줄은 다시 안 알림, 밤엔 미룸", async () => {
+test("2.193.0 같은 날 이미 알린 빨강이어도 답을 기다리는 카드 줄이 새로 생기면 다시 멘션(🆕 표시), 숫자만 바뀐 빨강·사라졌다 남은 줄은 다시 안 알림, 밤엔 미룸", async () => {
   // 재발 방지(2.193.0 스스로 검수): decideNotify가 '오늘 알린 빨강'이면 null이라, 다른 빨강이 남아 있는 날 새로 여쭌 카드는 다음 날까지 멘션이 없었다.
   const day = Date.parse("2026-12-13T05:00:00Z");   // 14:00 KST
-  const r1 = [judgeRepo({ repo: "o/q", patrol: 72, alerts: [{ title: "a", url: "ua" }] })];
-  const r2 = [judgeRepo({ repo: "o/q", patrol: 72, alerts: [{ title: "a", url: "ua" }], asking: [{ number: 693, url: "u693", title: "장부", hours: 0, at: 1 }] })];
+  const r1 = [judgeRepo({ repo: "o/q", patrol: 72, mainCi: { id: "ua", url: "ua", hours: 5, title: "a" } })];
+  const r2 = [judgeRepo({ repo: "o/q", patrol: 72, mainCi: { id: "ua", url: "ua", hours: 5, title: "a" }, asking: [{ number: 693, url: "u693", title: "장부", hours: 0, at: 1 }] })];
   const s1 = nextState(null, "red", "red", day, redKeys(r1));
-  assert.deepEqual(s1.toldKeys, ["alert:o/q:ua"]);
-  assert.deepEqual(redKeys(r2), ["alert:o/q:ua", "card:o/q#693@1"]);
+  assert.deepEqual(s1.toldKeys, ["mainci:o/q:ua"]);
+  assert.deepEqual(redKeys(r2), ["card:o/q#693@1", "mainci:o/q:ua"]);
   assert.equal(decideNotify(s1, "red", day + 60_000, redKeys(r1)), null, "같은 빨강 그대로면 같은 날 다시 안 알림");
   assert.equal(decideNotify(s1, "red", day + 60_000, redKeys(r2)), "red", "새 물음이면 같은 날이어도 알림");
   assert.equal(decideNotify(s1, "red", Date.parse("2026-12-13T15:00:00Z"), redKeys(r2)), null, "밤(00시 KST)은 아침까지 미룸");
   assert.match(notifyBody("jh", "red", r2, newKeys(s1, redKeys(r2))), /새로 생긴 것 1개\(🆕\)\.[\s\S]*🆕 답을 기다리는 카드/);
-  assert.ok(!/🆕 열린 알림/.test(notifyBody("jh", "red", r2, newKeys(s1, redKeys(r2)))));
+  assert.ok(!/🆕 main/.test(notifyBody("jh", "red", r2, newKeys(s1, redKeys(r2)))));
   // 알린 뒤엔 둘 다 알린 것으로, 하나가 사라지면 남은 것만 기억(다시 생기면 새로 알림)
   const s2 = nextState(s1, "red", "red", day + 60_000, redKeys(r2));
-  assert.deepEqual(s2.toldKeys, ["alert:o/q:ua", "card:o/q#693@1"]);
+  assert.deepEqual(s2.toldKeys, ["card:o/q#693@1", "mainci:o/q:ua"]);
   const s3 = nextState(s2, "red", null, day + 120_000, redKeys(r1));
-  assert.deepEqual(s3.toldKeys, ["alert:o/q:ua"]);
+  assert.deepEqual(s3.toldKeys, ["mainci:o/q:ua"]);
   assert.equal(decideNotify(s3, "red", day + 180_000, redKeys(r2)), "red", "사라졌다 다시 생긴 계획은 다시 알림");
   assert.deepEqual(nextState(s2, "green", null, day, []).toldKeys, []);
   // 숫자가 바뀌는 빨강(순찰 횟수 등)은 열쇠가 없어 같은 날 다시 알리지 않음
@@ -1220,7 +1214,7 @@ test("2.193.0 같은 날 이미 알린 빨강이어도 답을 기다리는 카�
   assert.equal(posted.length, 1);
   assert.match(posted[0][2].body, /🆕 답을 기다리는 카드/);
   const last = g.calls.filter(([m, p]) => m === "PATCH" && /\/issues\/9$/.test(p)).at(-1)[2].body;
-  assert.deepEqual(readState(last).toldKeys, ["alert:o/q:ua", "card:o/q#693@1"]);
+  assert.deepEqual(readState(last).toldKeys, ["card:o/q#693@1", "mainci:o/q:ua"]);
 });
 
 test("2.193.0 [겹침] 알림 상태(pending·toldKeys) 모든 순서: 점검 A(카드 1)·B(1·2)·A 다시를 세 순서 × 댓글 성공·실패 8가지로 실제 publish에 잇달아 — 알린 뒤 상태는 그 점검의 열쇠, 실패 뒤엔 다음 점검이 다시 알림, 같은 줄 🆕는 이어지는 동안 한 번", async () => {
@@ -1288,22 +1282,21 @@ test("2.193.0 [되풀이]·[실패] 열쇠는 물음마다(같은 카드가 새�
   const r2 = await checkRepo(fakeGh({ "/repos/o/q/issues/693/comments": [human(b1), human(b2)], "/repos/o/q/issues": [plan(b2)] }), "o/q", day + 60_000, { E });
   assert.equal(decideNotify(s1, "red", day + 60_000, redKeys([r2])), "red", "같은 카드의 새 물음은 같은 날도 다시 알림");
   assert.match(notifyBody("o", "red", [r2], newKeys(s1, redKeys([r2]))), /🆕 답을 기다리는 카드/);
-  // (2) 알린 뒤 다음 점검에서 그 카드 댓글만 못 읽음(열린 알림 때문에 전체는 빨강) → 그다음 점검이 다시 읽으면 🆕 다시 알림 없음
-  const alert = { "/repos/o/q/issues?labels": [] };
-  const withAlert = (extra) => fakeGh({ ...extra, "/repos/o/q/issues": [plan(b1), { number: 7, title: "[alert] x", html_url: "ua", labels: [{ name: "orch:alert" }], body: "", updated_at: at(1) }] });
-  const rA = await checkRepo(withAlert({ "/repos/o/q/issues/693/comments": [human(b1)] }), "o/q", day, { E });
+  // (2) 알린 뒤 다음 점검에서 그 카드 댓글만 못 읽음(다른 카드도 열려 있음) → 그다음 점검이 다시 읽으면 🆕 다시 알림 없음
+  const withOther = (extra) => fakeGh({ ...extra, "/repos/o/q/issues/7/comments": [human(b1)], "/repos/o/q/issues": [plan(b1), { ...plan(b1), number: 7 }] });
+  const rA = await checkRepo(withOther({ "/repos/o/q/issues/693/comments": [human(b1)] }), "o/q", day, { E });
   const sA = nextState(null, "red", "red", day, redKeys([rA]), unknownRepos([rA]));
   assert.equal(sA.toldKeys.length, 2);
-  const rB = await checkRepo(withAlert({ "/repos/o/q/issues/693/comments": Object.assign(new Error("x"), { status: 502 }) }), "o/q", day + 60_000, { E });
+  const rB = await checkRepo(withOther({ "/repos/o/q/issues/693/comments": Object.assign(new Error("x"), { status: 502 }) }), "o/q", day + 60_000, { E });
   assert.ok(rB.error, "댓글을 못 읽은 것이 결과에 남음");
   assert.equal(decideNotify(sA, "red", day + 60_000, redKeys([rB])), null);
   const sB = nextState(sA, "red", null, day + 60_000, redKeys([rB]), unknownRepos([rB]));
   assert.deepEqual(sB.toldKeys.sort(), sA.toldKeys.sort(), "모르는 저장소의 앞 열쇠는 남김");
-  const rC = await checkRepo(withAlert({ "/repos/o/q/issues/693/comments": [human(b1)] }), "o/q", day + 120_000, { E });
+  const rC = await checkRepo(withOther({ "/repos/o/q/issues/693/comments": [human(b1)] }), "o/q", day + 120_000, { E });
   assert.equal(decideNotify(sB, "red", day + 120_000, redKeys([rC])), null, "같은 물음을 🆕로 다시 알리지 않음");
   // 읽기에 성공한 저장소에서 사라진 열쇠는 지움(그대로 동작)
-  const sD = nextState(sB, "red", null, day, ["alert:o/q:ua"], []);
-  assert.deepEqual(sD.toldKeys, ["alert:o/q:ua"]);
+  const sD = nextState(sB, "red", null, day, [`card:o/q#7@${b1}`], []);
+  assert.deepEqual(sD.toldKeys, [`card:o/q#7@${b1}`]);
 });
 
 test("2.193.0 [실패] 유일한 빨강(카드)이 읽기 실패로 노랑이 됐다 돌아와도 같은 날 다시 멘션하지 않음 — 실제 publish 잇달아, 열쇠 없는 빨강·정말 나은 뒤는 예전처럼(#903 검수)", async () => {
@@ -1342,7 +1335,7 @@ test("2.193.0 [실패] 유일한 빨강(카드)이 읽기 실패로 노랑이 �
 // 2.204.0: 일시정지를 막 풀면 저장소 넷이 모두 '순찰 4/72회 — 절반도 못 돎'으로 주인을 불렀다(2026-12-18 09:36, 12-22 09:57 KST).
 test("2.204.0 [순서·실패] 막 풀린 일시정지는 멈춘 시간을 빼고 셈: 12-22 실제 기록이면 조용, 풀린 뒤에도 안 돌면 빨강, 기록을 못 읽으면 예전 기준", async () => {
   const { readPauses } = await import("./health.mjs");
-  const { patrolLow } = await import("./orch/pause-log.mjs");
+  const { patrolLow } = await import("./lib/pause.mjs");
   const now = Date.parse("2026-12-22T00:57:12Z");
   const keeper = [["2026-12-20T18:00:00Z", "success"], ["2026-12-21T01:47:59Z", "skipped"], ["2026-12-21T08:22:04Z", "skipped"], ["2026-12-21T18:36:21Z", "skipped"], ["2026-12-22T00:56:21Z", null]]
     .map(([created_at, conclusion]) => ({ created_at, updated_at: created_at, conclusion }));
@@ -1394,7 +1387,7 @@ test("2.204.0 [실패·경계·없음] main 자동 검사가 실패한 채면 3�
 });
 
 test("2.219.0 [경로·없음·되풀이] Codex 로그인이 풀리면 허브 줄이 빨강이 되어 주인을 한 번 부르고, 못 읽거나 정상이면 그대로", async () => {
-  const { readCodexLogin, addCodexLogin } = await import("./health.mjs"), { writeMarker } = await import("./orch/markers.mjs");
+  const { readCodexLogin, addCodexLogin } = await import("./health.mjs"), { writeMarker } = await import("./lib/markers.mjs");
   const gh = (body) => ({ get: async () => { if (body instanceof Error) throw body; return body == null ? [] : [{ number: 1, body }]; } });
   const mark = (codex) => `글\n${writeMarker("usage", { codex })}`;
   assert.equal(await readCodexLogin(gh(mark({ needsLogin: true })), "o/h"), true); assert.equal(await readCodexLogin(gh(mark({ needsLogin: false })), "o/h"), false);
@@ -1413,8 +1406,8 @@ test("2.219.0 [경로·없음·되풀이] Codex 로그인이 풀리면 허브 �
   await check(null, 4); assert.equal(told.length, 1); assert.equal(issue.state, "open"); await check(true, 5); assert.equal(told.length, 1, "알린 빨강 → 못 읽음 → 다시 빨강");
   const other = { repo: "o/b", level: "red", items: [{ level: "red", key: "card:o/b#1", text: "멈춤" }] };
   await check(null, 6, [other]); assert.equal(told.length, 2, "새 빨강만 알림"); await check(true, 7, [other]); assert.equal(told.length, 2);
-  assert.match(issue.body, /기준: 열린 알림 Issue·Codex 로그인이 풀림/); // 사용량 읽기가 로그인과 상관없이 실패해도 기록이 '정상'으로 바뀌지 않음(기록 → 읽기 → 알림까지 이어서)
-  const { codexQuota } = await import("./orch/usage.mjs"); let rec = codexQuota({ ok: false, needsLogin: true, error: "로그인 필요" }, null, "T1");
+  assert.match(issue.body, /기준: Codex 로그인이 풀림/); // 사용량 읽기가 로그인과 상관없이 실패해도 기록이 '정상'으로 바뀌지 않음(기록 → 읽기 → 알림까지 이어서)
+  const { codexQuota } = await import("./lib/usage.mjs"); let rec = codexQuota({ ok: false, needsLogin: true, error: "로그인 필요" }, null, "T1");
   for (const [k, read] of [{ ok: false, needsLogin: false, error: "조회 실패" }, null, { ok: false, needsLogin: true }].entries()) { rec = codexQuota(read, rec, "T2"); await check(await readCodexLogin(gh(mark(rec)), "o/h"), 7 + (k + 1) / 10, [other]); }
   assert.equal(told.length, 2, "풀림 → 조회 실패 → 건너뜀 → 풀림"); assert.equal(codexQuota({ ok: true }, rec, "T3").needsLogin, false, "읽기에 성공하면 지움");
   await check(false, 8); assert.equal(told.length, 3); assert.match(told[2], /다시 🟢/); assert.equal(issue.state, "closed");
@@ -1534,18 +1527,17 @@ test("끝난 갈래 실행 실패를 못 읽으면 /pulls를 묻지 않음", asy
   assert.equal(g.calls.filter(isPulls).length, 0);
 });
 
-test("새 엔진(orch.yml) 순찰: 옛 파일과 함께 세고, 다른 알림은 그대로", async () => {
+test("새 엔진(orch.yml) 순찰: 옛 파일과 함께 센다", async () => {
   assert.equal(isPatrol({ path: ".github/workflows/orch.yml", event: "repository_dispatch" }), true);
   assert.equal(isPatrol({ path: ".github/workflows/orch.yml", event: "issues" }), false);
   const at = new Date(NOW - 3600_000).toISOString();
   const runs = (file, from, n) => Array.from({ length: n }, (_, i) => ({ id: from + i, path: file, event: "repository_dispatch", created_at: at }));
   const db = {
-    "/repos/o/n/issues": [{ number: 5, title: "[알림] x", html_url: "a", labels: [{ name: "orch:alert" }], updated_at: at }],
     "/repos/o/n/actions/workflows/orch.yml/runs?event=repository_dispatch": runs("orch.yml", 1, 35),
     "/repos/o/n/actions/workflows/orchestrator.yml/runs?event=repository_dispatch": runs("orchestrator.yml", 100, 35),
   };
   const r = await checkRepo(fakeGh(db), "o/n", NOW);   // 옮긴 날: 35 + 35. 한쪽만 세면 기준(36)에 못 미친다
-  assert.deepEqual(r.items.map((i) => i.text.slice(0, 6)), ["열린 알림:"], JSON.stringify(r.items));
+  assert.deepEqual(r.items, []);
   const after = { "/repos/o/n/actions/workflows/orch.yml/runs?event=repository_dispatch": runs("orch.yml", 1, 72), "/repos/o/n/actions/workflows/orchestrator.yml": Object.assign(new Error("nf"), { status: 404 }) };
   assert.deepEqual((await checkRepo(fakeGh(after), "o/n", NOW)).items, [], "옮긴 뒤: 옛 파일은 404");
 });

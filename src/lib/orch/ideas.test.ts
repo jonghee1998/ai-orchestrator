@@ -24,11 +24,11 @@ const comment = (m: Record<string, unknown>, user: IdeaComment["user"] = BOT, at
 type Engine = { ideaHash: (t: string, b: string | null) => string };
 const load = (rel: string) => (new Function("p", "return import(p)") as (p: string) => Promise<Engine>)(pathToFileURL(path.resolve(rel)).href);
 
-test("ideas: hash matches the fixed vectors and scripts/orch/idea-review.mjs ideaHash", async () => {
+test("ideas: hash matches the fixed vectors and scripts/idea-review.mjs ideaHash", async () => {
   assert.equal(ideaHash("[idea] 상황판 채팅", "폰에서 바로 물어보고 싶음"), "57e1f32b956025f9");
   assert.equal(ideaHash("[idea] 빈 본문", null), "b8a97170da4301be");
   assert.equal(ideaHash("[idea] 빈 본문", undefined), "b8a97170da4301be");
-  const engine = await load("scripts/orch/idea-review.mjs");
+  const engine = await load("scripts/idea-review.mjs");
   for (const [t, b] of [["[idea] 상황판 채팅", "폰에서 바로 물어보고 싶음"], ["[idea] 빈 본문", null], ["[idea] x", "a\r\nb\n"], ["[idea]붙임", ""]] as [string, string | null][]) {
     assert.equal(ideaHash(t, b), engine.ideaHash(t, b), JSON.stringify([t, b]));
   }
@@ -78,7 +78,7 @@ test("ideas: owner-authored '[idea]' Issues only (no PRs); closed and long bodie
 });
 
 const FOUND = [{ name: "orch:found" }];
-/** What scripts/orch/work-source.mjs foundBody writes, plus the signature line. */
+/** What the old engine wrote for a found idea, plus the signature line. */
 const FOUND_BODY = [
   "자동 모드가 찾은 일입니다. **아직 시작하지 않았고, 저절로 시작하지 않습니다.** 하시려면 PM에게 번호로 말씀해 주세요. 안 하실 거면 '계획 안 함(not planned)'으로 닫아 주세요.",
   "**왜**\n값이 비면 멈춥니다",

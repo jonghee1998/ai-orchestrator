@@ -239,7 +239,7 @@ export function expireClaude(u: UsageView | null, nowMs = Date.now()): UsageView
 }
 
 /**
- * Codex 판: 초기화 시각이 지난 fiveHour·weekly 창은 '확인 불가'(pct null)로 바꾼다. scripts/orch/usage.mjs 는 Codex 조회가 실패하면
+ * Codex 판: 초기화 시각이 지난 fiveHour·weekly 창은 '확인 불가'(pct null)로 바꾼다. scripts/lib/usage.mjs 는 Codex 조회가 실패하면
  * 지난 값을 그대로 남기므로, 실시간 조회도 안 될 때 '100% 사용'이 지금 값처럼 보이지 않게 한다. 바꾼 창이 없으면 받은 객체 그대로.
  * 한도 걸림(limited·limitedUntil 등)과 Claude 값은 건드리지 않는다.
  */
@@ -369,7 +369,7 @@ export function approveMessage(status: number, body: { ok?: boolean; error?: str
   return { ok: false, text: `승인 실패 · ${body?.detail ?? e ?? status}` };
 }
 
-/** One model's opinion on an idea (scripts/orch/idea-review.mjs clean()). */
+/** One model's opinion on an idea (scripts/idea-review.mjs clean()). */
 export interface Opinion {
   value: "high" | "medium" | "low";
   effort: "S" | "M" | "L";
