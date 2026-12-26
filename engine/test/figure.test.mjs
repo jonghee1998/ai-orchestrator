@@ -29,7 +29,7 @@ test("엔진 값을 바꾸면 그림이 따라 바뀐다", () => {
   const now = said(figure());
   for (const [file, from, to, want] of [
     ["claude.mjs", "make: 150", "make: 90", "한 번에 최대 1시간 30분"], ["tests.mjs", "MINUTES = 8", "MINUTES = 12", "최대 12분 실행"], ["next.mjs", "CI_WAIT = 35", "CI_WAIT = 50", "한 번에 최대 50분"],
-    ["next.mjs", "dollars: 80", "dollars: 70", "$140에서"], ["next.mjs", "STUCK = 2", "STUCK = 3", "세 번 연속"], ["switches.mjs", "claude-opus-", "claude-opus-9-", "구현과 검수는 Opus 9."],
+    ["next.mjs", "dollars: 80", "dollars: 70", "$140에서"], ["next.mjs", "STUCK = 2", "STUCK = 3", "세 번 연속"], ["switches.mjs", "claude-opus-", "claude-opus-9-", "검수: Opus 9."], ["switches.mjs", 'make: "sonnet"', 'make: "opus"', "구현: Opus"],
     ["scope.mjs", "a.do ? 6", "a.do ? 8", "새 테스트 최대 8개"], ["scope.mjs", '".sql"', '".ddl"', ".ddl"], ["scope.mjs", "more: 3", "more: 5", "완료 조건을 최대 5개"],
   ]) { assert.ok(!now.includes(want), want); assert.ok(said(after(file, from, to)).includes(want), want); }
   const f = after("scope.mjs", "askMerge: !!a.risk", "askMerge: !!(a.risk || a.store)");   // 거치는 단계도 route에서 셈한다
@@ -40,5 +40,6 @@ test("엔진에 생긴 것이 그림에 없으면 멈춘다", () => {
   for (const [file, from, to] of [
     ["scope.mjs", "askMerge: !!a.risk,", "askMerge: !!a.risk, askLegal: false,"], ["scope.mjs", '{ key: "risk"', '{ key: "speed", name: "빠르기", ask: "" },\n  { key: "risk"'], ["scope.mjs", '4: "네 답', '5: "새 까닭", 4: "네 답'],
     ["state.mjs", '"final"];', '"final", "late"];'], ["card.mjs", '"그대로 둘 것"]', '"그대로 둘 것", "마감"]'], ["scope.mjs", "judged ? 2", "judged ? 3"],
+    ["switches.mjs", 'review: "opus" }', 'review: "opus", plan: "opus" }'], ["claude.mjs", "\n  review: {", "\n  plan: { allow: [], deny: [] },\n  review: {"],
   ]) assert.throws(() => after(file, from, to), /구조 그림/, `${file}: ${to}`);
 });

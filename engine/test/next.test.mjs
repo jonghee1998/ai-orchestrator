@@ -6,7 +6,7 @@ import path from "node:path";
 import { cutFirst, goOn, track } from "../next.mjs";
 import { talk } from "../claude.mjs";
 import { newState, readState } from "../state.mjs";
-import { allow, closed, model, remember, weekly } from "../switches.mjs";
+import { MODELS, allow, closed, model, remember, weekly } from "../switches.mjs";
 import { decideGate } from "../../scripts/orch/gate.mjs";
 import { failures, runners } from "../tests.mjs";
 
@@ -62,9 +62,11 @@ test("상황판 스위치와 주간 잠금", async () => {
   assert.deepEqual(weekly(cap, [memo(61, "2026-12-26T06:44:18.634Z"), memo(28, "2026-12-25T06:00:00.000Z"), null], NOW), { limit: 60, used: 61, shut: true });
   assert.equal(weekly(cap, [memo(51, "2026-12-26T06:44:18.634Z")], NOW).shut, false);
   assert.equal(weekly("60@2026-12-24T15:00:00.000Z", [memo(51, "2026-12-26T06:44:18.634Z")], NOW).shut, true);   // 지난 주 잠금은 50%로
-  assert.deepEqual([model({}), model({ ORCH_OPUS: "off" }), model({ ORCH_OPUS: "off", ORCH_SONNET: "false" })], ["claude-opus-5-6", "sonnet", null]);
+  const off = { ORCH_OPUS: "off", ORCH_SONNET: "false" }, { fable, ...M } = MODELS;
+  assert.deepEqual([{}, { ORCH_SONNET: "off" }, { ORCH_OPUS: "off" }, off].map((e) => [model("make", e), model("review", e)]), [[M.sonnet, M.opus], [M.opus, M.opus], [M.sonnet, M.sonnet], [M.sonnet, M.opus]]);
   const gh = { async get(p) { if (p.includes("claude-cap")) return { description: cap }; if (p.includes("claude-week")) return { description: memo(60, "2026-12-26T06:44:18.634Z") }; throw new Error("없음"); } };
   assert.match(await closed(gh, {}, NOW), /60%가 잠금 60%/);
+  assert.match(await closed(gh, off, NOW), /모두 껐어요/);
   assert.equal(await closed({ get: async () => { throw new Error("못 읽음"); } }, {}, NOW), null);
 });
 test("시험을 어떻게 돌리는지는 그 저장소의 npm test에서 읽는다", () => {
@@ -79,7 +81,7 @@ test("카드 밖에서 AI를 불러도 되나: 스위치 48가지에서 옛 관�
     const env = { ORCH_FABLE, ORCH_OPUS, ORCH_SONNET, ORCH_PAUSED }, a = await allow(gh, want, env, NOW), b = decideGate(want, env, NOW), key = JSON.stringify({ want, ...env });
     assert.equal(a.run, b.run, key);
     // 다른 것 하나: 옛 관문은 Fable이 붐빌 때 꺼 둔 모델로도 넘겼다
-    if (!(want === "fable" && ORCH_FABLE === "on" && ORCH_OPUS === "off" && ORCH_SONNET === "off")) assert.equal(a.args, b.args, key);
+    if (!(want === "fable" && ORCH_FABLE === "on" && ORCH_OPUS === "off" && ORCH_SONNET === "off")) assert.equal(a.args, b.args.replace(/\bsonnet\b/, MODELS.sonnet), key);   // 새 엔진은 별명 대신 판을 적는다
   }
   await assert.rejects(allow(gh, "gpt", {}), /모르는 모델/);
 });

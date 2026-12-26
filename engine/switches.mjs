@@ -1,6 +1,8 @@
 // 상황판의 스위치와 주간 사용량 잠금. 새 일을 시작해도 되는지와 어느 모델로 할지를 여기서만 읽는다. 하던 일은 끝까지 간다.
 // 카드(desk)도, 카드 밖에서 AI를 부르는 워크플로(`run: allow`)도 여기에 묻는다.
-export const MODELS = { fable: "claude-fable-5-2", opus: "claude-opus-5-6", sonnet: "sonnet" };   // sonnet은 별명 그대로(옛 엔진과 같음)
+export const MODELS = { fable: "claude-fable-5-2", opus: "claude-opus-5-6", sonnet: "claude-sonnet-5-5" };
+/** 카드의 자리마다 바라는 모델. 자리 이름은 claude.mjs의 MODES와 같다. review는 만들기 전에 명세를 보는 일도 한다. */
+export const SEATS = { make: "sonnet", review: "opus" };
 /** 바라는 모델이 꺼져 있으면 차례로 다음 것. */
 const NEXT = { fable: ["fable", "opus", "sonnet"], opus: ["opus", "sonnet"], sonnet: ["sonnet", "opus"] };
 const HUB = "/repos/jonghee1998/ai-orchestrator", WEEK = 8 * 864e5;
@@ -8,8 +10,8 @@ const on = (v, d = true) => (v == null || String(v).trim() === "" ? d : ["on", "
 
 export const paused = (env = process.env) => on(env.ORCH_PAUSED, false);
 export const usable = (want, env) => NEXT[want].filter((m) => on(env[`ORCH_${m.toUpperCase()}`])).map((m) => MODELS[m]);
-/** 카드는 Opus로 만들고 검수한다. 상황판에서 껐으면 Sonnet, 둘 다 껐으면 없음. */
-export const model = (env = process.env, want = "opus") => usable(want, env)[0] ?? null;
+/** 카드의 자리가 지금 쓸 모델. 하던 일은 끝까지 가므로, 도는 동안 모두 껐어도 바라던 것을 쓴다. */
+export const model = (seat, env = process.env) => usable(SEATS[seat], env)[0] ?? MODELS[SEATS[seat]];
 
 /** 잠금 %(허브 라벨 "60@초기화 시각", 지난 주 것이면 50)와 저장소마다 적힌 사용량 가운데 가장 새것. */
 export function weekly(cap, memos, now = Date.now()) {
@@ -29,9 +31,9 @@ export async function remember(gh, week, now = Date.now()) {
 }
 
 /** 새 일을 시작하면 안 되는 까닭. 없으면 null. 사용량을 못 읽으면 막지 않는다(진짜 한도는 Claude가 알려 준다). */
-export async function closed(gh, env = process.env, now = Date.now(), want = "opus") {
+export async function closed(gh, env = process.env, now = Date.now(), want = SEATS.make) {
   if (paused(env)) return "전체 멈춤이 켜져 있어요";
-  if (!model(env, want)) return "상황판에서 쓸 모델을 모두 껐어요";
+  if (!usable(want, env).length) return "상황판에서 쓸 모델을 모두 껐어요";
   const label = (repo, name) => gh.get(`${repo}/labels/${encodeURIComponent(name)}`).then((l) => l.description, () => null);
   const list = await gh.get(`${HUB}/contents/docs/projects.json?ref=main`).then((f) => JSON.parse(Buffer.from(f.content, "base64")).projects.map((p) => `/repos/${p.repo}`), () => []);
   const [cap, ...memos] = await Promise.all([label(HUB, "orch:claude-cap"), ...[HUB, ...list].map((r) => label(r, "orch:claude-week"))]);

@@ -34,7 +34,7 @@ const PASS = ["PATH", "HOME", "USER", "LANG", "TMPDIR", "RUNNER_TEMP", "VIRTUAL_
 
 export function args(mode, resume) {
   const m = MODES[mode];
-  return ["-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--model", model() ?? "sonnet", "--max-turns", String(m.turns), "--permission-mode", m.permission,
+  return ["-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose", "--model", model(mode), "--max-turns", String(m.turns), "--permission-mode", m.permission,
     "--tools", [...new Set(m.allow.map((x) => x.split("(")[0]))].join(","),   // 못 쓰는 도구는 보여 주지도 않는다
     "--allowedTools", m.allow.join(","), "--disallowedTools", m.deny.join(","), ...(resume ? ["--resume", resume] : [])];
 }

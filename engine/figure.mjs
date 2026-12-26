@@ -3,17 +3,17 @@
 //   node figure.mjs    화면이 읽을 자료(JSON)
 import { pathToFileURL } from "node:url";
 import { HEADS } from "./card.mjs";
-import { JOB } from "./claude.mjs";
+import { JOB, MODES } from "./claude.mjs";
 import { BIG, CI_WAIT, STUCK } from "./next.mjs";
 import { MOST, QUESTIONS, REASONS, STORE, reviewersOf, route } from "./scope.mjs";
 import { ASKS } from "./state.mjs";
-import { usable } from "./switches.mjs";
+import { SEATS, usable } from "./switches.mjs";
 import { MINUTES } from "./tests.mjs";
 
 const time = (m) => [m >= 60 && `${Math.floor(m / 60)}시간`, m % 60 && `${m % 60}분`].filter(Boolean).join(" ");
 const times = (n) => ["", "한", "두", "세", "네", "다섯"][n] ?? n, many = (n) => ["", "하나", "둘", "셋", "넷", "다섯"][n] ?? `${n}가지`;
-/** claude-opus-1-2 → Opus 1.2, sonnet → Sonnet */
-const label = (id) => { const [, name, version] = /^(?:claude-)?([a-z]+)-?([\d-]*)$/.exec(id); return `${name[0].toUpperCase()}${name.slice(1)} ${version.replace(/-/g, ".")}`.trim(); };
+/** claude-opus-1-2 → Opus 1.2 */
+const label = (id) => { const [, name, version] = /^claude-([a-z]+)-([\d-]+)$/.exec(id); return `${name[0].toUpperCase()}${name.slice(1)} ${version.replace(/-/g, ".")}`.trim(); };
 /** 엔진에 있는 것과 그림이 설명하는 것이 꼭 같아야 한다. */
 export function match(what, engine, told) {
   const only = (a, b) => [...new Set(a)].filter((x) => !b.includes(x)), lack = only(engine, told), old = only(told, engine);
@@ -58,6 +58,10 @@ const FIELDS = {
 };
 const RETURNS = { 1: "완료 조건 미충족", 2: "기존 기능 손상", 3: "돈·삭제·비밀값 위험", 4: "변경 유형 오류" };
 const LOOKS = ["완료 조건이 실제로 충족되는지", "기존 기능이 망가지지 않았는지"];
+/** 모델을 쓰는 자리: 화면에서 부르는 이름과 그 모델을 고른 까닭. */
+const DESKS = { make: ["구현", "비용이 적은 모델"], review: ["검수", "버그를 더 잘 찾는 모델"] };
+const models = (seat) => usable(SEATS[seat], {}).map(label);
+const uses = (seat) => { const [first, ...rest] = models(seat); return `${first}. 상황판에서 끄면 ${rest.join(", ")}`; };
 const APP = "GitHub Actions", APART = "구현과 별도 세션";
 
 /** 단계. asks = 여기서 여쭙는 물음, jobs = 여기서 도는 워크플로의 자리. */
@@ -77,16 +81,16 @@ function steps() {
       rules: ["데이터 구조를 바꾸기 전에 되돌리는 방법을 확인하고 승인"],
       stuck: "승인할 때까지 구현하지 않고 대기" },
     precheck: { who: "ai", name: "명세 검토", sub: "누락 조건 확인", by: `Claude (${APART})`,
-      rules: [`명세대로 구현하면 틀릴 경우를 찾아 완료 조건을 최대 ${MOST.more}개 추가`, "코드는 수정하지 않음"],
+      rules: [`명세대로 구현하면 틀릴 경우를 찾아 완료 조건을 최대 ${MOST.more}개 추가`, "코드는 수정하지 않음", `모델: ${uses("review")}`],
       stuck: "명세가 두 가지로 해석되면 멈추고 질문" },
     make: { who: "ai", name: "구현", sub: "AI 하나가 처음부터 끝까지", by: "Claude 1개", asks: ["stop"], jobs: ["make"],
-      rules: ["명세에 적힌 것만 변경", "명세의 '지금'이 실제와 같은지 먼저 확인", `새 테스트는 ${TYPES.do.name} ${only("do").maxTests}개, ${TYPES.risk.name} ${only("risk").maxTests}개까지. ${TYPES.store.name}이면 ${only("store").maxTests}개 추가`, "화면 변경은 화면을 띄워 직접 확인", "문서는 문서 작업일 때만 수정", "확인하지 못한 값은 숫자 대신 '확인하지 못했어요'로 표시", `한 번에 최대 ${time(JOB.make)}. 넘으면 만든 데까지 저장하고 이어서 진행`],
+      rules: [`모델: ${uses("make")}`, "명세에 적힌 것만 변경", "명세의 '지금'이 실제와 같은지 먼저 확인", `새 테스트는 ${TYPES.do.name} ${only("do").maxTests}개, ${TYPES.risk.name} ${only("risk").maxTests}개까지. ${TYPES.store.name}이면 ${only("store").maxTests}개 추가`, "화면 변경은 화면을 띄워 직접 확인", "문서는 문서 작업일 때만 수정", "확인하지 못한 값은 숫자 대신 '확인하지 못했어요'로 표시", `한 번에 최대 ${time(JOB.make)}. 넘으면 만든 데까지 저장하고 이어서 진행`],
       stuck: "명세가 실제와 다르면 멈추고 질문" },
     gate: { who: "app", name: "사전 검사 · PR 생성", sub: "실패하면 같은 AI가 바로 수정", by: APP, asks: ["rise"], jobs: ["publish"],
       rules: [`바꾼 코드와 관련된 테스트만 최대 ${time(MINUTES)} 실행. 못 끝낸 테스트는 CI가 확인`, "문제가 줄어드는 동안만 같은 AI가 반복 수정", "명세에 없는 파일 변경은 되돌림", "비밀값이나 개인정보가 있으면 올리지 않음", "화면 작업인데 동작도 바뀌었으면 독립 검수 추가"],
       stuck: "저장이나 위험에 해당하는 변경이 새로 나오면 멈추고 질문" },
     review: { who: "ai", name: "독립 검수", sub: `AI ${looks}개가 따로`, by: `Claude ${looks}개 (${APART})`, jobs: ["review"],
-      rules: [...LOOKS.map((x, i) => `검수 ${i + 1}: ${x}`), `반려 사유는 ${many(Object.keys(REASONS).length)}: ${Object.keys(REASONS).map((k) => RETURNS[k]).join(", ")}`, `수정한 뒤 재검수는 ${reviewersOf({ answers: { do: true }, checked: true }).length}개`, `한 번에 최대 ${time(JOB.review)}. 넘으면 못 본 부분부터 이어서 검수`],
+      rules: [`모델: ${uses("review")}`, ...LOOKS.map((x, i) => `검수 ${i + 1}: ${x}`), `반려 사유는 ${many(Object.keys(REASONS).length)}: ${Object.keys(REASONS).map((k) => RETURNS[k]).join(", ")}`, `수정한 뒤 재검수는 ${reviewersOf({ answers: { do: true }, checked: true }).length}개`, `한 번에 최대 ${time(JOB.review)}. 넘으면 못 본 부분부터 이어서 검수`],
       stuck: "반려되면 사유를 갖고 구현으로" },
     ci: { who: "app", name: "자동 검사 (CI)", sub: "전체 테스트 · 화면 사진 촬영", by: APP, jobs: ["settle"],
       rules: ["전체 테스트 실행", "화면 사진을 찍어 main과 비교", "도중에 끊긴 검사는 끊긴 것만 재실행"],
@@ -107,7 +111,9 @@ const FLOW = [["ask", "card"], "types", ["check"], ["before"], ["precheck"], ["m
 const BACK = { to: "make", from: ["review", "merge"], near: "gate" };
 
 function common() {
-  const models = usable("opus", {}).map(label);
+  match("모델을 쓰는 자리", Object.keys(MODES), Object.keys(SEATS));
+  match("모델을 쓰는 자리", Object.keys(SEATS), Object.keys(DESKS));
+  const seats = Object.keys(SEATS);
   return {
     time: { name: "시간 제한", sub: "넘으면 저장하고 이어서", by: APP,
       rules: [`구현: 한 번에 최대 ${time(JOB.make)}`, `독립 검수: 한 번에 최대 ${time(JOB.review)}`, `관련 테스트: 최대 ${time(MINUTES)}`, `CI 결과 대기: 한 번에 최대 ${time(CI_WAIT)}`, "시간이 넘거나 실행이 끊겨도 실패로 치지 않고, 남긴 데부터 이어서 진행"] },
@@ -117,8 +123,8 @@ function common() {
       rules: [`남은 문제 수가 ${times(STUCK)} 번 연속 줄지 않으면 멈추고 질문`, `작업 하나가 ${time(BIG.minutes)}이나 $${BIG.dollars}에 닿으면 멈추고 질문`, `계속하기로 하면 ${time(BIG.minutes * 2)}이나 $${BIG.dollars * 2}에서 다시 질문`] },
     stop: { name: "일시정지 · 취소", sub: "언제든 가능", by: "사용자",
       rules: ["일시정지: 모든 작업이 다음 단계로 넘어가지 않음", "취소: PR을 닫고 병합하지 않음"] },
-    power: { name: "AI 모델 · 권한", sub: `${models[0]} · 병합 권한 없음`, by: APP,
-      rules: [`구현과 검수는 ${models[0]}. 상황판에서 끄면 ${models.slice(1).join(", ")}, ${many(models.length)} 다 끄면 새 작업을 시작하지 않음`, "AI에는 GitHub 권한이 없음. PR 생성과 병합은 프로그램이 처리", "자동 검사 설정과 엔진 파일은 AI가 수정할 수 없음"] },
+    power: { name: "AI 모델 · 권한", sub: seats.map((k) => `${DESKS[k][0]} ${models(k)[0]}`).join(" · "), by: APP,
+      rules: [...seats.map((k) => `${DESKS[k][0]}: ${uses(k)}`), `${seats.map((k) => `${DESKS[k][0]}은 ${DESKS[k][1]}`).join(", ")}`, "쓸 모델을 모두 끄면 새 작업을 시작하지 않음", "AI에는 GitHub 권한이 없음. PR 생성과 병합은 프로그램이 처리", "자동 검사 설정과 엔진 파일은 AI가 수정할 수 없음"] },
     both: { name: "동시 작업", sub: "서로 기다리지 않음", by: APP,
       rules: ["여러 작업을 동시에 진행", "먼저 병합된 작업이 있으면 나중 작업이 최신 main에 맞춤", "같은 곳을 고쳐 충돌하면 구현 AI가 양쪽을 모두 살려 정리"] },
   };
