@@ -50,15 +50,23 @@ function pixels(buf) {
     }
     let flat = true;
     for (let i = bpp; flat && i < out.length; i++) if (out[i] !== out[i - bpp]) flat = false;
-    return flat ? null : { shape: `${width}x${height}:${color}`, out };
+    return flat ? null : { shape: `${width}x${height}:${color}`, ch, width, out };
   } catch {
     return null;
   }
 }
 
 const UNSEEN = 3;   // 255단계 가운데 이만큼까지는 눈에 보이지 않는다(티칭 #360: 같은 화면을 다시 찍어도 3까지 달랐다)
-/** 두 사진이 눈에 같은가. 읽을 수 없거나 빈 화면이면 다르다. */
+/** 두 사진이 눈에 같은가. 점 한둘은 보이지 않으므로 3×3칸에 다른 점이 셋은 모여야 다르다고 본다(1px 테두리도 셋이 이어진다). 읽을 수 없거나 빈 화면이면 다르다. */
 export function same(a, b) {
   const x = pixels(a), y = pixels(b);
-  return !!x && !!y && x.shape === y.shape && x.out.every((v, i) => Math.abs(v - y.out[i]) <= UNSEEN);
+  if (!x || !y || x.shape !== y.shape) return false;
+  const { ch, width } = x, seen = new Set();
+  for (let i = 0; i < x.out.length; i++) if (Math.abs(x.out[i] - y.out[i]) > UNSEEN) seen.add(Math.floor(i / ch));
+  for (const p of seen) {
+    let near = 0;
+    for (const row of [-width, 0, width]) for (const col of [-1, 0, 1]) if (seen.has(p + row + col) && (p % width) + col === (p + row + col) % width) near++;
+    if (near > 2) return false;
+  }
+  return true;
 }
