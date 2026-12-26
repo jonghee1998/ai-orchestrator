@@ -22,6 +22,8 @@ const STATUS_NOTE: Record<Idea["status"], string | null> = {
   stale: "수정됨 · 의견 다시 받는 중",
   done: null,
 };
+/** 본문 앞 이름: 내가 쓰지 않은 아이디어를 누가 올렸는지. */
+const BY_TEXT = { found: "자동 모드가 찾은 일", retro: "주간 회고 제안" } as const;
 
 const LONG_LINES = 3;
 const LONG_CHARS = 120;
@@ -70,6 +72,7 @@ function OpinionTable({ claude, codex }: { claude: Opinion | null; codex: Opinio
 function IdeaCard({ i }: { i: Idea }) {
   const note = STATUS_NOTE[i.status];
   const r = i.review;
+  const by = i.by ? BY_TEXT[i.by] : "내 의견";
   return (
     <article className={`${ROW} ${i.closed ? "opacity-60" : ""}`} data-testid={`orch-idea-${short(i.repo)}-${i.number}`}>
       <div className="flex items-start justify-between gap-3">
@@ -89,10 +92,10 @@ function IdeaCard({ i }: { i: Idea }) {
         {!i.mine.trim() ? <p className="text-xs text-text-muted">내 의견 없음</p>
           : isLong(i.mine) ? (
             <details>
-              <summary className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-text-muted"><span className="shrink-0">내 의견</span><span className="min-w-0 flex-1 truncate">{i.mine.split("\n")[0]}</span><ChevronIcon className="h-4 w-4" /></summary>
+              <summary className="flex min-h-11 cursor-pointer items-center gap-2 text-xs text-text-muted"><span className="shrink-0">{by}</span><span className="min-w-0 flex-1 truncate">{i.mine.split("\n")[0]}</span><ChevronIcon className="h-4 w-4" /></summary>
               <p className="whitespace-pre-wrap break-words pb-2">{i.mine}</p>
             </details>
-          ) : <p className="whitespace-pre-wrap break-words"><span className="text-xs text-text-muted">내 의견 · </span>{i.mine}</p>}
+          ) : <p className="whitespace-pre-wrap break-words"><span className="text-xs text-text-muted">{by} · </span>{i.mine}</p>}
       </div>
 
       {r && (

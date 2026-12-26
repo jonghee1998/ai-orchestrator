@@ -3,6 +3,7 @@
 import { parsePlan } from "../orch/core.mjs";
 import { planHash } from "../orch/plan-review.mjs";
 import { ideaHash } from "../orch/idea-review.mjs";
+import { foundBody, FOUND_LABEL } from "../orch/work-source.mjs";
 import { writeMarker } from "../orch/markers.mjs";   // 2.159.0 표식은 엔진과 같은 쓰기로
 
 export const REPO = "example/orch-screens";
@@ -106,7 +107,9 @@ export function githubFixtures(now) {
   const ideaMarker = { hash: ideaHash(ideaDone.title, ideaDone.body), recommend: "now", summary: "묻고 답하는 흐름을 먼저 붙이면 효과가 큽니다", agree: "폰에서 쓰는 가치가 큼", disagree: "규모 추정이 다름", claude: op("now", 3), codex: op("later", 4), codexPending: false };
   comments[21] = [{ id: 2101, user: ACTIONS_BOT, created_at: iso(80), body: `### 💡 종합 의견: 지금 하자\n\n${writeMarker("idea", ideaMarker)}` }];
   const ideaCollecting = issue(22, "[idea] 알림 모아보기", "중요한 알림만 한곳에서 보고 싶음", { created_at: iso(5) });
-  const allIssues = [ideaCollecting, ideaDone, ...runsOpen, ...runsDone, pending]; // state=all, 라벨 없음 (readIdeas)
+  // 자동 모드가 찾은 일: 라벨 orch:found, 본문은 엔진이 쓰는 그대로(끝에 orch-found 표식)
+  const ideaFound = issue(23, "[idea] 빈 값에서 멈춤 고치기", foundBody({ title: "빈 값에서 멈춤 고치기", why: "시험용 까닭: 값이 비면 멈춥니다", how: "빈 값이면 건너뜁니다" }), { created_at: iso(3), labels: [{ name: FOUND_LABEL }] });
+  const allIssues = [ideaFound, ideaCollecting, ideaDone, ...runsOpen, ...runsDone, pending]; // state=all, 라벨 없음 (readIdeas)
 
   const usage = {
     v: 1, updatedAt: iso(5), claudeCheckedAt: iso(5), claudeError: null,

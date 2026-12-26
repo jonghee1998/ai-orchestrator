@@ -755,8 +755,10 @@ export interface Idea {
   url: string;
   /** Title without the '[idea] ' prefix. */
   title: string;
-  /** Issue body (the owner's own opinion), at most 4000 chars. */
+  /** Issue body, at most 4000 chars: the owner's own opinion as written, or (when `by` is set) without the engine's intro line, markers and signature. */
   mine: string;
+  /** Who filed it when not the owner: found = auto mode (label orch:found), retro = weekly retro. */
+  by?: "found" | "retro";
   createdAt: string | null;
   closed: boolean;
   /** collecting = no review yet, stale = text changed after the review, codex_pending = Claude only so far. */
