@@ -1,14 +1,13 @@
-// PNG 사진의 보이는 픽셀만으로 지문을 만든다. 같은 화면도 다시 찍으면 파일 바이트는 달라진다(티칭 #333과 #329: 9장 모두).
+// PNG 사진 둘이 눈에 같은지 보이는 픽셀로 견준다. 같은 화면도 다시 찍으면 파일 바이트는 달라진다(티칭 #333과 #329: 9장 모두).
 // 8비트 회색·RGB·알파, 인터레이스 없는 것만. 그 밖이거나 한 색뿐인 빈 화면이면 null이고, 부르는 쪽은 다르다고 본다.
 import zlib from "node:zlib";
-import crypto from "node:crypto";
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const CHANNELS = { 0: 1, 2: 3, 4: 2, 6: 4 };
 const MAX_PIXELS = 60_000_000;   // 세로로 긴 화면도 넉넉히(390×20000 = 780만). 이상한 크기는 풀지 않는다.
 
-/** PNG 버퍼 → 픽셀 지문, 또는 null. */
-export function pixels(buf) {
+/** PNG 버퍼 → { 크기, 픽셀 }, 또는 null. */
+function pixels(buf) {
   try {
     if (!Buffer.isBuffer(buf) || buf.length < 33 || !buf.subarray(0, 8).equals(PNG_MAGIC)) return null;
     let i = 8, ihdr = null;
@@ -49,13 +48,17 @@ export function pixels(buf) {
       }
       prev = cur;
     }
-    const h = crypto.createHash("sha256");
-    h.update(`${width}x${height}:${color}\n`);
-    h.update(out);
     let flat = true;
     for (let i = bpp; flat && i < out.length; i++) if (out[i] !== out[i - bpp]) flat = false;
-    return flat ? null : h.digest("hex");
+    return flat ? null : { shape: `${width}x${height}:${color}`, out };
   } catch {
     return null;
   }
+}
+
+const UNSEEN = 3;   // 255단계 가운데 이만큼까지는 눈에 보이지 않는다(티칭 #360: 같은 화면을 다시 찍어도 3까지 달랐다)
+/** 두 사진이 눈에 같은가. 읽을 수 없거나 빈 화면이면 다르다. */
+export function same(a, b) {
+  const x = pixels(a), y = pixels(b);
+  return !!x && !!y && x.shape === y.shape && x.out.every((v, i) => Math.abs(v - y.out[i]) <= UNSEEN);
 }

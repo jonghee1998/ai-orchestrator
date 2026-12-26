@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pixels } from "./pixels.mjs";
+import { same } from "./pixels.mjs";
 
 export const BRANCH = "orch-photos";
 const KEEP = 10, SHOW = 6, MAX = 8 * 1024 * 1024;
@@ -30,7 +30,7 @@ const rank = (n) => (/-390\.png$|^mobile-/.test(n) ? 0 : /-3\d\d\.png$/.test(n) 
 
 export function diffShots(before, after) {
   const names = [...new Set([...(before?.keys() ?? []), ...after.keys()])];
-  return names.filter((n) => !before?.has(n) || !after.has(n) || (pixels(before.get(n)) ?? n) !== pixels(after.get(n))).sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : 1));
+  return names.filter((n) => !before?.has(n) || !after.has(n) || !same(before.get(n), after.get(n))).sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : 1));
 }
 
 /** 견줄 main 사진: 이 일이 시작한 바로 그 커밋의 것(찍는 중이면 기다림). 없으면 그 앞의 가장 새것. */

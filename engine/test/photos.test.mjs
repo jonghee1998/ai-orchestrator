@@ -9,10 +9,10 @@ function png(rows, level) {
   const head = Buffer.from([0, 0, 0, 2, 0, 0, 0, 2, 8, 2, 0, 0, 0]);
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", head), chunk("IDAT", zlib.deflateSync(Buffer.from(rows.flatMap((r) => [0, ...r])), { level })), chunk("IEND", Buffer.alloc(0))]);
 }
-const A = [[1, 2, 3, 4, 5, 6], [7, 8, 9, 1, 2, 3]], B = [[1, 2, 3, 4, 5, 6], [7, 8, 9, 1, 2, 4]], BLANK = [[9, 9, 9, 9, 9, 9], [9, 9, 9, 9, 9, 9]];
-test("파일이 달라도 그림이 같으면 같은 사진이다. 한 점이라도 다르거나 빈 화면이면 다르다", () => {
-  const before = new Map([["a-390.png", png(A, 0)], ["b-390.png", png(A, 0)], ["c-390.png", png(BLANK, 0)]]);
-  const after = new Map([["a-390.png", png(A, 9)], ["b-390.png", png(B, 0)], ["c-390.png", png(BLANK, 0)]]);
+const A = [[1, 2, 3, 4, 5, 6], [7, 8, 9, 1, 2, 3]], B = [[1, 2, 3, 4, 5, 6], [7, 8, 9, 1, 2, 7]], NEAR = [[1, 2, 3, 4, 5, 6], [7, 8, 9, 1, 2, 6]], BLANK = [[9, 9, 9, 9, 9, 9], [9, 9, 9, 9, 9, 9]];
+test("눈에 안 보일 만큼만 다르면 같은 사진이다. 한 점이라도 보이게 다르거나 빈 화면이면 다르다", () => {
+  const before = new Map([["a-390.png", png(A, 0)], ["b-390.png", png(A, 0)], ["c-390.png", png(BLANK, 0)], ["d-390.png", png(A, 0)]]);
+  const after = new Map([["a-390.png", png(A, 9)], ["b-390.png", png(B, 0)], ["c-390.png", png(BLANK, 0)], ["d-390.png", png(NEAR, 0)]]);
   assert.notDeepEqual(before.get("a-390.png"), after.get("a-390.png"));
   assert.deepEqual(diffShots(before, after), ["b-390.png", "c-390.png"]);
 });
