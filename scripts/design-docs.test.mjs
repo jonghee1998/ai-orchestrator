@@ -90,6 +90,11 @@ test('DESIGN.md 의 globals.css 고정값이 globals.css 에 있음', () => {
   }
 });
 
+test('ui.tsx에 안 쓰는 배지 컴포넌트가 없음', () => {
+  const gone = ['ConnectionBadge', 'TaskStatusBadge', 'ProjectStatusBadge', 'UnknownTag'];
+  for (const f of ['src/components/ui.tsx', 'DESIGN.md']) for (const n of gone) assert.ok(!read(f).includes(n), `${f}에 ${n}`);
+});
+
 test('검사기가 어긋남을 잡아냄', () => {
   const tw = parseTailwindColors('colors: {\n  bg: {\n    DEFAULT: "#000000",\n    raised: "#111111",\n  },\n  ok: "#222222",\n},\nmaxWidth: {}');
   assert.deepEqual(tw, { bg: '#000000', 'bg.raised': '#111111', ok: '#222222' });

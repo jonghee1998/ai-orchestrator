@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, webkit } from "playwright";
-import { githubFixtures, usageIssuesWithCodex, waitingCards, REPO, REPO2, REPO3, REPO4 } from "./fixtures.mjs";
+import { githubFixtures, usageIssuesWithCodex, waitingCards, contentsBody, FIGURE, FIGURE_PATH, REPO, REPO2, REPO3, REPO4 } from "./fixtures.mjs";
 import { maxVersion, takenVersions } from "../orch/changes.mjs";
 import { buildFailures, writeFailures } from "./failures.mjs";
 
@@ -233,7 +233,7 @@ try {
     { name: "projects", path: "/projects", nav: "프로젝트", expect: ["남은 할 일", "배포 대기 4", "완료 기록", "인프라", "확장", "추가 검토", "계획", "개발", "통합"], forbid: ["설정되지 않았습니다", "로드맵 없음", "로드맵 읽기 실패", "흐름 보기", "5 완료", "다음 배포까지", "끝난 시험 작업", "배포된 시험 작업", "Vercel에 배포", "바로 배포"] },
     { name: "agents", path: "/agents", nav: "AI 팀", expect: ["AI 사용량", "42% 사용", "AI ON/OFF"], forbid: ["확인 불가"] },
     { name: "briefing", path: "/briefing", nav: "PM 브리핑", expect: ["결정 필요", "사진 기다리는 시험 작업", "orch-screens #12", "승인 대기 계획", "승인 기다리는 시험 카드", "아이디어함", "상황판 채팅", "알림 모아보기", "묻고 답하는 흐름을 먼저 붙이면 효과가 큽니다", "의견 수집 중", "아이디어 적기"], forbid: ["승인 대기 계획 없음"] },
-    { name: "architecture", path: "/architecture", nav: "구조", expect: ["요청만 하면 AI 팀이 계획부터 반영까지 알아서 개발", "둘째 프로젝트의 시험용 구조 문서", "구조 문서 없음", "구조 읽기 실패"], forbid: [] }, // 기존 문구 5개(아키텍처…Playwright)는 자기 카드를 펼친 뒤 검사
+    { name: "architecture", path: "/architecture", nav: "구조", expect: ["단계를 누르면 규칙, 변경 유형을 누르면 분류 기준 표시", "변경 유형을 누르면 분류 기준과 해당 경로 표시", "모든 단계 공통", ...FIGURE.steps.map((s) => s.name), "둘째 프로젝트의 시험용 구조 문서", "구조 문서 없음", "구조 읽기 실패"], forbid: ["엔진 구조 읽기 실패", "지금은 못 읽음", "보조 도구", "20분마다"] },
     { name: "patch-notes", path: "/patch-notes", nav: "패치노트", expect: [`v${CURRENT_VERSION}`, "ai-orchestrator", "v2.x", "v1.x", "새 디자인과 전체 흐름"], forbid: [] },
   ];
   const navLabels = (await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link").allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim());
@@ -282,6 +282,81 @@ try {
     if (!diffText.includes("일부 프로젝트 값이 다름: Codex 검수(orch-second)")) problems.push(`[${who}] '일부 프로젝트 값이 다름: Codex 검수(orch-second)' 가 없음 (${diffText})`);
     if (!/text-warn/.test((await diff.locator("p").getAttribute("class").catch(() => "")) ?? "")) problems.push(`[${who}] '일부 프로젝트 값이 다름' 줄이 warn 색이 아님`);
     return { sec, align: diff.getByRole("button", { name: "모두 맞추기" }) };
+  };
+
+  /** 구조 탭 맨 위의 엔진 흐름 그림: 자료(FIGURE)대로 그려지는지, 누르면 판이 하단 탭 바로 위에 뜨는지, 못 읽으면 까닭을 보이는지. */
+  const checkFigure = async () => {
+    const bad = (what) => problems.push(`[figure] ${what}`);
+    const steps = page.getByTestId("figure-step"), types = page.getByTestId("figure-type"), sheet = page.getByTestId("figure-sheet"), state = page.getByTestId("figure-state");
+    const type = (key) => page.locator(`[data-testid="figure-type"][data-id="${key}"]`), step = (id) => page.locator(`[data-testid="figure-step"][data-id="${id}"]`);
+    const ids = (l) => l.evaluateAll((els) => els.map((e) => e.dataset.id).join(" "));
+    const photo = async (name) => {
+      await page.waitForTimeout(400);   // 판이 올라오고 누른 칸까지 따라 올라간 뒤
+      const file = path.join(OUT, `architecture-${name}-390.png`);
+      await shoot(page, { path: file });
+      shots.push(path.relative(ROOT, file));
+    };
+    /** 판이 하단 탭 바로 위에 붙고, 누른 칸은 판에 가리지 않는다. */
+    const checkSheet = async (button, title) => {
+      if (((await sheet.locator("h2").textContent().catch(() => "")) ?? "") !== title) bad(`'${title}' 판이 뜨지 않음`);
+      const [s, nav, b] = [await sheet.boundingBox(), await page.getByRole("navigation", { name: "주 메뉴" }).boundingBox(), await button.boundingBox()];
+      if (!s || !nav || !b || Math.abs(s.y + s.height - nav.y) > 1) bad(`'${title}' 판이 하단 탭 바로 위가 아님 (${JSON.stringify({ s, nav })})`);
+      else if (b.y < 0 || b.y + b.height > s.y) bad(`'${title}' 칸이 판에 가림 (${JSON.stringify({ s, b })})`);
+    };
+
+    const order = FIGURE.flow.flatMap((r) => (r === "types" ? [] : r.group ?? r)).join(" ");
+    if ((await ids(steps)) !== order) bad(`단계 차례가 자료와 다름 (${await ids(steps)})`);
+    if ((await ids(types)) !== FIGURE.types.map((x) => x.key).join(" ")) bad(`유형 차례가 자료와 다름 (${await ids(types)})`);
+    if ((await ids(page.getByTestId("figure-common"))) !== FIGURE.common.map((x) => x.id).join(" ")) bad("'모든 단계 공통' 줄이 자료와 다름");
+    if (await sheet.isVisible()) bad("누르기 전인데 판이 떠 있음");
+
+    // '저장'을 누른 모습: 한 줄 요약, 건너뛴 단계, 판
+    await type("store").click();
+    await photo("store");
+    const store = FIGURE.paths.store;
+    if ((await type("store").getAttribute("aria-pressed")) !== "true") bad("'저장'을 눌러도 골라지지 않음");
+    if ((await page.getByTestId("figure-summary").textContent()) !== store.summary) bad(`요약이 '${store.summary}' 가 아님 (${await page.getByTestId("figure-summary").textContent()})`);
+    if ((await steps.filter({ hasText: "건너뜀" }).count()) !== store.skip.length) bad("건너뛴 단계 수가 자료와 다름");
+    await checkSheet(type("store"), "저장");
+    // 칸은 44px 이상이고 글이 칸 안에 들어간다(번호가 붙어 가장 긴 때. 360px의 '배포 · 완료 보고'는 시안도 4px 넘쳐 5px까지 둔다).
+    for (const w of WIDTHS) {
+      await page.setViewportSize({ width: w, height: 844 });
+      await page.waitForTimeout(150);
+      if (await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) bad(`${w}px 에서 가로 넘침`);
+      for (const x of await page.locator('[data-testid^="figure-"][data-id]').evaluateAll((els) => els.flatMap((e) => {
+        const r = e.getBoundingClientRect(), over = [...e.children].some((c) => { const g = document.createRange(); g.selectNodeContents(c); return g.getBoundingClientRect().right > r.right + 5; });
+        return r.height < 44 ? [`${e.dataset.id} 높이 ${r.height}px`] : over ? [`${e.dataset.id} 글이 칸 밖`] : [];
+      }))) bad(`${w}px 에서 ${x}`);
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await type("store").click();
+    if (await sheet.isVisible()) bad("'저장'을 다시 눌러도 판이 닫히지 않음");
+
+    // '구현'을 누른 모습. 닫기를 누르면 누른 칸으로 돌아온다.
+    await step("make").click();
+    await photo("make");
+    await checkSheet(step("make"), "구현");
+    await sheet.getByRole("button", { name: "닫기" }).click();
+    if ((await sheet.isVisible()) || (await page.evaluate(() => document.activeElement?.dataset?.id)) !== "make") bad("판을 닫아도 '구현' 칸으로 돌아오지 않음");
+
+    // 자료만 바뀌면 다음에 읽을 때 화면도 바뀌고, 그다음 못 읽으면 마지막으로 읽은 내용이 남는다. 처음부터 못 읽으면 까닭만.
+    const changed = JSON.parse(JSON.stringify(FIGURE).replaceAll("최대 2시간 30분", "최대 1시간 30분"));
+    try {
+      ghOverrides.set(FIGURE_PATH, { status: 200, body: contentsBody(changed) });
+      await step("make").click();
+      try { await sheet.getByText("최대 1시간 30분").waitFor({ timeout: 25000 }); } catch { bad("자료의 글이 바뀌어도 화면이 그대로임"); }
+      ghOverrides.set(FIGURE_PATH, { status: 500, body: { message: "Server Error" } });
+      try { await state.filter({ hasText: "지금은 못 읽음 · 마지막으로 읽은 내용" }).waitFor({ timeout: 25000 }); } catch { bad("다시 읽기에 실패해도 '지금은 못 읽음' 이 없음"); }
+      if (!(await sheet.getByText("최대 1시간 30분").count())) bad("다시 읽기에 실패하자 마지막으로 읽은 내용이 사라짐");
+      for (const [answer, why] of [[{ status: 500, body: {} }, "GitHub 오류 500"], [{ status: 404, body: {} }, "자료 파일 없음"], [{ status: 200, body: contentsBody({ ...FIGURE, v: 2 }) }, "v가 1이 아님"]]) {
+        ghOverrides.set(FIGURE_PATH, answer);
+        await page.reload();
+        try { await state.filter({ hasText: `엔진 구조 읽기 실패 · ` }).filter({ hasText: why }).waitFor({ timeout: 15000 }); } catch { bad(`못 읽었는데 '엔진 구조 읽기 실패 · …${why}' 가 없음`); continue; }
+        if (!/text-danger/.test((await state.getAttribute("class")) ?? "") || (await steps.count())) bad(`${why}: danger 색이 아니거나 그림이 남아 있음`);
+      }
+    } finally { ghOverrides.delete(FIGURE_PATH); }
+    await page.reload();
+    try { await step("make").waitFor({ timeout: 15000 }); } catch { bad("자료가 돌아와도 그림이 보이지 않음"); }
   };
 
   for (const t of SWITCH ? [] : TABS) {
@@ -519,13 +594,13 @@ try {
     }
     await page.setViewportSize({ width: 390, height: 844 });
     if (t.name === "architecture") {
-      // 구조 탭: 카드 4개(자기 · orch-second · orch-third · orch-fourth), 처음엔 모두 접힘. 기존 구조 문구 검사는 자기 카드를 '펼친 뒤'에 한다.
+      await checkFigure();
+      // 그 아래 다른 프로젝트 카드 3개(orch-second · orch-third · orch-fourth), 처음엔 모두 접힘.
       const cardOf = (n) => page.getByTestId(`arch-project-${n}`);
       const tog = (n) => cardOf(n).getByTestId("arch-toggle");
       const noteOf = async (n) => (((await cardOf(n).getByTestId("arch-note").textContent()) ?? "").replace(/\s+/g, " ").trim());
-      const SELF = "self";
-      if ((await page.getByTestId("arch-project-self").count()) !== 1) problems.push("[architecture] 자기 저장소 카드가 없음");
-      for (const n of [SELF, "orch-second", "orch-third", "orch-fourth"]) {
+      if (await page.getByTestId("arch-project-self").count()) problems.push("[architecture] 옛 자기 저장소 카드가 남아 있음");
+      for (const n of ["orch-second", "orch-third", "orch-fourth"]) {
         if (!(await cardOf(n).count())) { problems.push(`[architecture] '${n}' 카드가 없음`); continue; }
         if ((await tog(n).getAttribute("aria-expanded")) !== "false") problems.push(`[architecture] '${n}' 카드가 처음부터 펼쳐져 있음`);
         const ctl = await tog(n).getAttribute("aria-controls");
@@ -533,21 +608,11 @@ try {
         const box = await tog(n).boundingBox();
         if (!box || box.height < 44) problems.push(`[architecture] '${n}' 머리 버튼 높이 ${box?.height}px < 44px`);
       }
-      if (await page.getByTestId("arch-diagram").count()) problems.push("[architecture] 접힌 상태인데 구조도(arch-diagram)가 있음");
-      for (const h of ["배포 · 비밀값", "보조 도구", "둘째구조 글과 표 시험"]) if (await page.getByText(h, { exact: false }).count()) problems.push(`[architecture] 접힌 상태인데 섹션 머리 '${h}' 이 보임`);
-      if ((await noteOf(SELF)) !== "요청만 하면 AI 팀이 계획부터 반영까지 알아서 개발") problems.push(`[architecture] 자기 카드 목적 문구가 다름 (${await noteOf(SELF)})`);
+      if (await page.getByText("둘째구조 글과 표 시험", { exact: false }).count()) problems.push("[architecture] 접힌 상태인데 섹션 머리 '둘째구조 글과 표 시험' 이 보임");
       if ((await noteOf("orch-second")) !== "둘째 프로젝트의 시험용 구조 문서") problems.push(`[architecture] orch-second purpose 가 다름 (${await noteOf("orch-second")})`);
       if (!(await noteOf("orch-third")).startsWith("구조 문서 없음")) problems.push(`[architecture] orch-third 문구가 '구조 문서 없음' 이 아님 (${await noteOf("orch-third")})`);
       if (!(await noteOf("orch-fourth")).startsWith("구조 읽기 실패")) problems.push(`[architecture] orch-fourth 문구가 '구조 읽기 실패' 가 아님 (${await noteOf("orch-fourth")})`);
       if (!/text-danger/.test((await cardOf("orch-fourth").getByTestId("arch-note").getAttribute("class")) ?? "")) problems.push("[architecture] 구조 읽기 실패 문구가 danger 색이 아님");
-      // 자기 카드를 펼친다: 기존 구조 탭 문구 5개 + 구조도
-      await tog(SELF).click();
-      for (const text of ["아키텍처", "배포 · 비밀값", "보조 도구", "Impeccable", "Playwright", "매시 7·27·47분", "멈추면 바로", "자동 모드일 때 Codex PM", "자동으로 풀 수 있으면", "사람 판단 요청", "최종 PR 문제·3회 소진", "재감사 없이 시작", "deploy 워크플로"]) {
-        try { await page.getByText(text, { exact: false }).first().waitFor({ timeout: 15000 }); }
-        catch { problems.push(`[architecture] 자기 카드를 펼쳐도 '${text}' 가 보이지 않음`); }
-      }
-      if ((await page.getByText("20분마다", { exact: false }).count()) || (await page.getByText("예약 작업", { exact: false }).count())) problems.push("[architecture] 옛 순찰·점검 문구가 남아 있음");
-      if (!(await page.getByTestId("arch-diagram").count())) problems.push("[architecture] 자기 카드를 펼쳐도 arch-diagram 이 없음");
       // orch-second 를 펼친다: 섹션 2개, 표, svg, 글자는 같은 g 의 rect 안
       await tog("orch-second").click();
       const sec2 = cardOf("orch-second");
@@ -587,11 +652,10 @@ try {
       }
       await page.setViewportSize({ width: 390, height: 844 });
       const saved = JSON.parse((await syncOpen()) ?? "[]");
-      if (![SELF, "example/orch-second"].every((x) => saved.includes(x))) problems.push(`[architecture] localStorage 'orch.arch.open' 값이 다름 (${JSON.stringify(saved)})`);
+      if (!saved.includes("example/orch-second")) problems.push(`[architecture] localStorage 'orch.arch.open' 값이 다름 (${JSON.stringify(saved)})`);
       await page.reload();
       try { await page.waitForFunction(() => document.querySelector('[data-testid="arch-project-orch-second"] [data-testid="arch-toggle"]')?.getAttribute("aria-expanded") === "true", null, { timeout: 15000 }); }
       catch { problems.push("[architecture] 새로고침 뒤 orch-second 펼침이 유지되지 않음"); }
-      if ((await tog(SELF).getAttribute("aria-expanded")) !== "true") problems.push("[architecture] 새로고침 뒤 자기 카드 펼침이 유지되지 않음");
       if ((await tog("orch-third").getAttribute("aria-expanded")) !== "false") problems.push("[architecture] 새로고침 뒤 펼치지 않은 카드가 펼쳐져 있음");
     }
     if (t.name === "projects") {

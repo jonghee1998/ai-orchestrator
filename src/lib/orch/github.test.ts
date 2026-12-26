@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import fs from "node:fs";
 import path from "node:path";
 import Module from "node:module";
 import { ArchitectureFormatError, createIdea, GitHubError, createLimiter, readArchitecture, readRepo, readRepoDetailed, readVariable, refreshUsageIfStale, writeVariable } from "./github";
@@ -22,7 +23,7 @@ type Call = { method: string; path: string; body: unknown };
 type FakeOpts = {
   /** 멈춤 표시(orch:human) 떼기 응답(기본 200). */
   unholdStatus?: number;
-  labelStatus?: number; issueStatus?: number; saveFail?: Record<string, number>; wakeFail?: string[]; architecture?: Record<string, { status: number; body?: unknown }>;
+  labelStatus?: number; issueStatus?: number; saveFail?: Record<string, number>; wakeFail?: string[]; architecture?: Record<string, { status: number; body?: unknown }>; figure?: { status: number; body?: unknown };
   /** usage.yml runs?per_page=1 answers 200 { workflow_runs: [] } for any repo (unset → 404). */
   usageRuns?: boolean;
   /** usage.yml dispatches POST status for any repo (unset → 404). */
@@ -51,6 +52,8 @@ function fakeGitHub(i: IssueLike, comments: CardComment[] = [], opts: FakeOpts =
     // docs/architecture.json per repo (architecture[repo] = { status, body }); missing → 404.
     const arch = /^\/repos\/([^/]+\/[^/]+)\/contents\/docs\/architecture\.json$/.exec(u.pathname);
     if (arch && method === "GET" && opts.architecture?.[arch[1]]) return json(opts.architecture[arch[1]].status, opts.architecture[arch[1]].body ?? { message: "x" });
+    // 허브의 engine/figure.json (figure = { status, body }); missing → 404.
+    if (method === "GET" && u.pathname === `/repos/${SELF_REPO}/contents/engine/figure.json` && opts.figure) return json(opts.figure.status, opts.figure.body ?? { message: "x" });
     // 지금 확인 (refresh-usage): usage.yml runs/dispatches, the dashboard's Codex login variable and wham/usage.
     if (u.hostname === "api.github.com" && method === "GET" && /^\/repos\/[^/]+\/[^/]+\/actions\/workflows\/usage\.yml\/runs$/.test(u.pathname) && opts.usageRuns) return json(200, { total_count: 0, workflow_runs: [] });
     if (u.hostname === "api.github.com" && method === "POST" && /^\/repos\/[^/]+\/[^/]+\/actions\/workflows\/usage\.yml\/dispatches$/.test(u.pathname) && opts.usageDispatchStatus) {
@@ -1126,6 +1129,46 @@ test("route GET /api/architecture: no read token → every repo gets an error an
   await withRoute({ ...ARCH_ENV, ORCH_GITHUB_TOKEN: undefined }, issue(), async (_post, g) => {
     const j = (await (await getArch()).json()) as ArchJson;
     assert.deepEqual(j.repos.map((x) => [x.repo, x.architecture, Boolean(x.error)]), [[REPO, null, true], [R2, null, true], [R3, null, true]]);
+    assert.equal(g.calls.length, 0);
+  });
+});
+
+// ---------------------------------------------------------------- engine/figure.json (readFigure + GET /api/engine-figure)
+
+const FIGURE_TEXT = fs.readFileSync(path.join(process.cwd(), "scripts/screens/figure.json"), "utf8");
+async function getFigure(h: Record<string, string> = { "x-admin-token": READ }) {
+  const { GET } = await import("../../app/api/engine-figure/route");
+  return GET(new Request("http://localhost/api/engine-figure", { headers: h }));
+}
+
+test("route GET /api/engine-figure: 로그인한 사람에게만, engine-live의 자료가 바뀌면 다음에 읽을 때 바뀐다", async () => {
+  const opts: FakeOpts = { figure: archFile(FIGURE_TEXT) };
+  await withRoute(ARCH_ENV, issue(), async (_post, g) => {
+    assert.equal((await getFigure({})).status, 401);
+    assert.equal(g.calls.length, 0, "no GitHub call without auth");
+    const first = await getFigure();
+    assert.equal(first.headers.get("cache-control"), "no-store");
+    assert.deepEqual(await first.json(), { figure: JSON.parse(FIGURE_TEXT), error: null });
+    assert.deepEqual(g.calls.map((c) => `${c.method} ${c.path}`), [`GET /repos/${SELF_REPO}/contents/engine/figure.json?ref=engine-live`]);
+    opts.figure = archFile(FIGURE_TEXT.replaceAll("최대 2시간 30분", "최대 1시간 30분"));
+    const next = await (await getFigure()).text();
+    assert.ok(next.includes("최대 1시간 30분") && !next.includes("최대 2시간 30분"));
+  }, opts);
+});
+
+test("route GET /api/engine-figure: 파일 없음·GitHub 오류·모양 틀림·64KB 초과·토큰 없음은 figure null과 까닭", async () => {
+  const big = archFile(FIGURE_TEXT, { size: ARCH_MAX_BYTES + 1 });
+  for (const [figure, why] of [
+    [undefined, /자료 파일 없음/], [{ status: 500 }, /^GitHub 오류 500$/], [archFile(JSON.stringify({ v: 2 })), /v가 1이 아님/], [big, /크기 초과/],
+  ] as [FakeOpts["figure"], RegExp][]) {
+    await withRoute(ARCH_ENV, issue(), async () => {
+      const j = (await (await getFigure()).json()) as { figure: unknown; error: string };
+      assert.equal(j.figure, null);
+      assert.match(j.error, why);
+    }, { figure });
+  }
+  await withRoute({ ...ARCH_ENV, ORCH_GITHUB_TOKEN: undefined }, issue(), async (_post, g) => {
+    assert.deepEqual(await (await getFigure()).json(), { figure: null, error: "읽기 토큰 없음" });
     assert.equal(g.calls.length, 0);
   });
 });
