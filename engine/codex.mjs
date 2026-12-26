@@ -48,10 +48,16 @@ export function readRun(events, code) {
   return out;
 }
 
+let held = [];   // 이 자리에서 풀어 본 로그인 값
+const values = (x) => (typeof x === "string" ? [x] : Object.values(x ?? {}).flatMap(values));
+/** 자리 밖으로 나가는 글에서 로그인 값을 가린다. 16자만 겹쳐도 가린다. */
+export const mask = (text, secrets = held) => (secrets.length ? text.replace(/[\w.+/=-]{16,}/g, (run) => (Array.from({ length: run.length - 15 }, (_, i) => run.slice(i, i + 16)).some((x) => secrets.some((s) => s.includes(x))) ? "(가림)" : run)) : text);
+
 /** claude()와 같은 모양으로 부르고 답한다. */
 export function codex(mode, prompt, { model, resume, minutes, cwd = process.cwd(), bin = "codex" } = {}) {
   if (mode !== "review") throw new Error("Codex는 검수만 한다");
   if (!fs.existsSync(AUTH)) return Promise.resolve({ ok: false, session: null, shut: "로그인 안 됨" });
+  held = values(JSON.parse(fs.readFileSync(AUTH, "utf8")));
   const env = Object.fromEntries(PASS.filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
   const args = ["exec", ...(resume ? ["resume", resume] : ["-s", "workspace-write"]), "--json", "--skip-git-repo-check", "-m", model, "-c", `model_reasoning_effort="${EFFORT}"`, ...(resume ? ["-c", 'sandbox_mode="workspace-write"'] : []), "-"];
   return new Promise((done) => {
@@ -66,8 +72,8 @@ export function codex(mode, prompt, { model, resume, minutes, cwd = process.cwd(
     p.on("close", async (code) => {
       clearTimeout(timer); const r = readRun(events, cut ? null : code ?? 1);
       keep({ total: () => ({ cost: 0, tokens: r.tokens, week: null }) });
-      console.log(`[codex] 끝 코드 ${code} 토큰 ${Math.round(r.tokens / 1000)}천 ${r.shut} ${r.ok ? "" : err.slice(-200)}`);
-      done({ ...r, cut, until: r.shut === "사용량 한도" ? resetOf(await ask("account/rateLimits/read", {}, { bin })) : null });
+      console.log(`[codex] 끝 코드 ${code} 토큰 ${Math.round(r.tokens / 1000)}천 ${r.shut} ${r.ok ? "" : mask(err).slice(-200)}`);
+      done({ ...r, cut, until: r.shut === "사용량 한도" ? resetOf(await ask("account/rateLimits/read", {}, { bin })) ?? Date.now() + 30 * 60_000 : null });   // 풀리는 때를 못 읽으면 30분 뒤에 다시
     });
     p.stdin.on("error", () => {});
     p.stdin.end(prompt);

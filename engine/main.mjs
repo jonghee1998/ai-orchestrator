@@ -7,6 +7,7 @@ import { github } from "./gh.mjs";
 import { parseCard } from "./card.mjs";
 import { MOST, REASONS, route, reviewersOf } from "./scope.mjs";
 import { FIX, PRECHECK, claude, left, startClock, talk } from "./claude.mjs";
+import { mask } from "./codex.mjs";
 import { OUT, pay, spentOf } from "./meter.mjs";
 import { CI_WAIT, cutFirst, few, goOn, passed, track } from "./next.mjs";
 import { againPrompt, cardCheckPrompt, makePrompt, reviewPrompt, wrapPrompt } from "./prompts.mjs";
@@ -20,7 +21,7 @@ import { LABEL, ask, branchOf, finalText, note, readState, saveState, spent } fr
 
 const env = process.env, n = Number(env.ISSUE || 0), owner = env.GITHUB_REPOSITORY_OWNER;
 const out = (o) => { for (const [k, v] of Object.entries(o)) { console.log(`${k}=${v}`); if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, `${k}=${v}\n`); } };
-const save = (name, v) => { fs.mkdirSync(OUT, { recursive: true }); fs.writeFileSync(path.join(OUT, name), typeof v === "string" || Buffer.isBuffer(v) ? v : JSON.stringify(v)); };
+const save = (name, v) => { fs.mkdirSync(OUT, { recursive: true }); fs.writeFileSync(path.join(OUT, name), Buffer.isBuffer(v) ? v : mask(typeof v === "string" ? v : JSON.stringify(v))); };   // 공개되는 자리라 로그인 값은 가린다
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** 지금 모습을 GitHub에서 읽는다. */
