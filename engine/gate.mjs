@@ -74,6 +74,16 @@ export function gate({ card, answers: before, done, base, cwd = process.cwd(), t
   return { ...out, answers, problems, outside: outs };
 }
 
+/** 만든 것(커밋 하나)을 지금 자리 위에 얹는다. 만들기와 올리기가 같이 쓴다. → 겹친 파일(충돌 표시가 남아 있다) */
+export function lay(commit, cwd) {
+  const list = (args) => (git(args, { cwd, ok: true }) ?? "").split("\0").filter(Boolean);
+  const clean = git(["cherry-pick", "-n", commit], { cwd, ok: true }) !== null, both = list(["diff", "--name-only", "--diff-filter=U", "-z"]);
+  if (!clean && !both.length) throw new Error("만든 것을 지금 main에 얹지 못함");
+  git(["add", "-A"], { cwd });
+  const mine = list(["diff", "--cached", "--name-only", "--diff-filter=d", "-z", "HEAD"]);
+  return [...new Set([...both, ...(mine.length ? list(["grep", "--cached", "-lzE", "^<{7} ", "--", ...mine.map((f) => `:(literal)${f}`)]) : [])])];
+}
+
 /** 카드 밖 파일을 base의 모습으로 되돌린다. */
 export function restore(base, files, cwd = process.cwd()) {
   for (const f of files) {

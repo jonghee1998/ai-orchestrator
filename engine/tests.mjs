@@ -46,7 +46,14 @@ export function tail(text, max = 2500) {
   return [...new Set(bad.length ? bad : lines.slice(-30))].join("\n").slice(0, max);
 }
 
-/** → { failed: [글], open: [끝까지 못 본 시험 파일] }. 동시에 돌려 실패한 것을 혼자 다시 돌려 통과시키지 않는다. */
+/** 출력에서 실패한 시험의 이름(pytest, node). 하나도 못 찾으면 빈 목록. */
+export function failures(text) {
+  const clean = String(text).replace(/\x1b\[[\d;]*m/g, ""), names = new Set();
+  for (const [, a, b, c] of clean.matchAll(/^\s*(?:(?:FAILED|ERROR) (\S+\.py\S*.*?)(?: - .*)?|not ok \d+ - (.+?)|✖ (.+?)(?: \([\d.]+m?s\))?)\s*$/gm)) if ((a ?? b ?? c) !== "failing tests:") names.add(a ?? b ?? c);
+  return [...names];
+}
+
+/** → { failed: [실패한 시험마다 글 하나. 첫 글에 기록이 붙는다], open: [끝까지 못 본 시험 파일] }. 동시에 돌려 실패한 것을 혼자 다시 돌려 통과시키지 않는다. */
 export function runTests(tests, cwd, minutes = MINUTES) {
   const file = path.join(cwd, "package.json"), pkg = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
   const failed = [], open = new Set(tests), end = Date.now() + minutes * 60_000;
@@ -58,7 +65,10 @@ export function runTests(tests, cwd, minutes = MINUTES) {
     const x = spawnSync(cmd, args, { cwd, encoding: "utf8", timeout: Math.max(1000, end - Date.now()), maxBuffer: 1 << 26, env });
     if (x.error?.code === "ETIMEDOUT") continue;
     for (const t of mine) open.delete(t);
-    if (x.status !== 0) failed.push(`이어진 테스트가 실패해요:\n${tail(`${x.stdout}\n${x.stderr}`)}`);
+    if (x.status !== 0) {
+      const text = `${x.stdout}\n${x.stderr}`, [first = "이어진 테스트가 실패해요", ...rest] = failures(text).map((f) => `테스트 실패: ${f}`);
+      failed.push(`${first}\n${tail(text)}`, ...rest);
+    }
   }
   return { failed, open: [...open] };
 }

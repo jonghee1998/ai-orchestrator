@@ -63,7 +63,7 @@ jobs:
 
   publish:
     needs: make
-    if: always() && inputs.phase == 'make' && !cancelled()
+    if: always() && (inputs.phase == 'make' || inputs.phase == 'check') && !cancelled()
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions: { actions: write, issues: read, pull-requests: read, contents: read }
@@ -81,12 +81,12 @@ jobs:
 
   review:
     needs: publish
-    if: always() && !cancelled() && (inputs.phase == 'check' || (needs.publish.outputs.go == 'true' && needs.publish.outputs.who != '[]'))
+    if: always() && !cancelled() && needs.publish.outputs.go == 'true' && needs.publish.outputs.who != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      matrix: { who: "${{ fromJSON(needs.publish.outputs.who || '[1,2]') }}" }
+      matrix: { who: "${{ fromJSON(needs.publish.outputs.who) }}" }
     permissions: { issues: read, contents: read }
     steps:
       - uses: actions/checkout@v4
@@ -113,7 +113,7 @@ jobs:
 
   settle:
     needs: [publish, review]
-    if: always() && !cancelled() && (inputs.phase == 'check' || inputs.phase == 'settle' || needs.publish.outputs.go == 'true')
+    if: always() && !cancelled() && (inputs.phase == 'settle' || needs.publish.outputs.go == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions: { actions: write, checks: read, issues: read, pull-requests: read, contents: read }
@@ -123,4 +123,4 @@ jobs:
         with: { pattern: verdict-*, merge-multiple: true, path: "${{ runner.temp }}/out" }
       - uses: jonghee1998/ai-orchestrator/engine@engine-next
         with: { run: settle }
-        env: { WHO_LIST: "${{ needs.publish.outputs.who || '[1,2]' }}", BOT_PAT: "${{ secrets.BOT_PAT }}", READ_TOKEN: "${{ github.token }}" }
+        env: { BOT_PAT: "${{ secrets.BOT_PAT }}", READ_TOKEN: "${{ github.token }}" }

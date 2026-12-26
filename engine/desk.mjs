@@ -24,11 +24,13 @@ export function decide({ labels, open, state, active, now }) {
   return "resume";
 }
 
-export async function wake(gh, n, s, phase, now = Date.now()) {
+/** 이어서 돌린다. run이 있으면 그 실행의 끊긴 자리만 다시 돌린다(앞 자리가 남긴 것을 그대로 쓴다). */
+export async function wake(gh, n, s, phase, now = Date.now(), run = null) {
   if (s.held) { s.waited += now - s.held; delete s.held; }   // 멈춰 있던 때는 일한 시간이 아니다
   s.phase = phase; s.sent = now; delete s.until;
   await saveState(gh, n, s);
-  await gh.dispatch(WORKFLOW, { issue: String(n), phase });
+  if (run) await gh.post(`/actions/runs/${run}/rerun-failed-jobs`, {}, { token: process.env.READ_TOKEN });
+  else await gh.dispatch(WORKFLOW, { issue: String(n), phase });
 }
 const owned = (list, owner, since) => list.filter((c) => c.user?.login === owner && Date.parse(c.created_at) > since && !/^<!--|^🤖/.test(c.body)).map((c) => c.body.trim()).join("\n\n").slice(0, 6000);
 
@@ -72,7 +74,7 @@ const ACTS = {
     const s = c.state, { kind, at } = s.ask, said = owned(c.comments, owner, at);
     s.waited += now - at; delete s.ask; const back = s.back; delete s.back;
     if (kind === "card") { s.phase = "make"; delete s.ok.before; }
-    if (said) { s.said = [s.said, said].filter(Boolean).join("\n\n").slice(-6000); s.findings = []; delete s.reuse; }
+    if (said) { s.said = [s.said, said].filter(Boolean).join("\n\n").slice(-6000); s.findings = []; delete s.reuse; delete s.checked; }
     if (["before", "rise"].includes(kind)) s.ok[kind] = true;
     if (kind === "final" && !said) s.ok.final = s.sha;   // 보신 그 코드에만
     s.track = {};
@@ -92,7 +94,9 @@ const ACTS = {
     const phase = s.phase === "ask" ? "make" : s.phase;
     await gh.label(c.n, [], [LABEL.go]);
     if (s.until) return wake(gh, c.n, note(s, "사용량 한도가 풀려 이어서 함"), phase, now);   // 한도를 기다린 것은 안 끝난 것으로 세지 않는다
-    await goOn(gh, c.n, s, { phase, where: "lost", why: "실행이 도중에 끊김" }, now);
+    const last = (await gh.get(`/actions/workflows/${WORKFLOW}/runs?per_page=100`)).workflow_runs.find((r) => Number(runName.exec(r.display_title)?.[1]) === c.n);
+    const run = last?.status === "completed" && last.conclusion !== "success" && Date.parse(last.run_started_at) > (s.sent ?? 0) - 5000 ? last.id : null;   // 깨운 뒤에 돈 그 실행
+    await goOn(gh, c.n, s, { phase, where: "lost", why: "실행이 도중에 끊김", run }, now);
   },
   async halt(gh, c) {
     await stopRuns(gh, c);

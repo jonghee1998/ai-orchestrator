@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { MODES, args, readRun } from "../claude.mjs";
+import { JOB, MODES, args, readRun } from "../claude.mjs";
 import { PRICE, keep, meter, pay } from "../meter.mjs";
 import { PRICE as OLD } from "../../scripts/speed.mjs";
 import { notOnlyLook } from "../look.mjs";
@@ -19,6 +19,10 @@ test("한도가 풀리는 때를 읽는다", () => {
   assert.equal(u(limit("rejected", sec + 60), { type: "result", is_error: false }), null);
   assert.equal(u(fail(`Claude AI usage limit reached|${sec + 120}`)), NOW + 120_000);
   assert.equal(u(limit("rejected", sec + 30 * 86400), fail("x")), null);
+});
+test("자리의 시계는 워크플로의 한도와 같다", () => {
+  const yml = fs.readFileSync(new URL("../../.github/workflows/next.yml", import.meta.url), "utf8");
+  for (const [job, minutes] of Object.entries(JOB)) assert.equal(Number(new RegExp(`\\n  ${job}:[^]*?timeout-minutes: (\\d+)`).exec(yml)[1]), minutes, job);
 });
 test("로그인 거절", () => {
   const r = readRun([{ type: "system", session_id: "s1" }, { type: "result", is_error: false }]);

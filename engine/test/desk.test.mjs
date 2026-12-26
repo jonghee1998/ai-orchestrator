@@ -50,6 +50,7 @@ function fake(issues) {
       let m;
       if ((m = /^\/issues\?state=(\w+)&labels=([^&]+)/.exec(p))) return issues.filter((i) => i.state === m[1] && i.labels.some((l) => l.name === decodeURIComponent(m[2])));
       if ((m = /^\/issues\/(\d+)\/comments/.exec(p))) return comments.get(Number(m[1]));
+      if (p.includes("/runs?per_page=")) return { workflow_runs: gh.past ?? [] };
       if (p.includes("/runs?status=")) return { workflow_runs: p.includes("in_progress") ? gh.runs ?? [] : [] };
       throw new Error(p);
     },
@@ -118,9 +119,19 @@ test("앞서 붙은 시작 라벨은 새 물음의 답이 되지 않는다", asy
 });
 test("AI가 새로 손댔으면 다시 검수한다", () => {
   const answers = { see: false, do: true, store: false, risk: false };
-  assert.deepEqual(reviewersOf({ answers, round: 1, untouched: false }), [1, 2]);
-  assert.deepEqual(reviewersOf({ answers, round: 2, untouched: false }), [1]);
-  assert.deepEqual(reviewersOf({ answers, round: 1, untouched: true }), []);
+  assert.deepEqual(reviewersOf({ answers }), [1, 2]);
+  assert.deepEqual(reviewersOf({ answers, untouched: true }), [1, 2]);   // 한 번도 안 봤으면 손대지 않았어도 본다
+  assert.deepEqual(reviewersOf({ answers, checked: true }), [1]);
+  assert.deepEqual(reviewersOf({ answers, checked: true, untouched: true }), []);
+  assert.deepEqual(reviewersOf({ answers: { ...answers, do: false } }), []);
+});
+test("도중에 끊긴 실행은 처음부터가 아니라 끊긴 자리만 다시 돌린다", async () => {
+  const past = (started) => [{ id: 8, display_title: "desk" }, { id: 7, display_title: "card #1 make", status: "completed", conclusion: "failure", run_started_at: new Date(started).toISOString() }];
+  for (const [started, want] of [[NOW - 5e5, "POST /actions/runs/7/rerun-failed-jobs"], [NOW - 9e5, "run 1 make"]]) {   // 깨우기 전의 실행이면 새로 깨운다
+    const a = issue(1, CARD, "orch:run"); a.comments = [{ id: 90, user: { login: "me" }, body: render(st({ sent: NOW - 6e5 }), NOW) }];
+    const gh = fake([a]); gh.past = past(started); await go(gh);
+    assert.deepEqual(gh.log, [want]);
+  }
 });
 test("남이 쓴 카드는 라벨이 붙어도 하지 않는다", async () => {
   const gh = fake([{ number: 1, state: "open", title: "t", body: CARD, user: { login: "other" }, labels: [{ name: "orch:go" }] }]);

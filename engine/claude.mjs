@@ -1,8 +1,10 @@
 // Claude Code를 명령줄로 부른다. AI에게는 로그인 열쇠만 주고 GitHub 토큰은 주지 않는다.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import path from "node:path";
 import { keep, meter } from "./meter.mjs";
 import { model } from "./switches.mjs";
+import { MINUTES } from "./tests.mjs";
 
 const READ = ["Read", "Glob", "Grep", "LS"];
 const b = (l) => l.map((x) => `Bash(${x}:*)`);
@@ -11,14 +13,23 @@ export const MODES = {
   make: {
     allow: ["Edit", "Write", ...READ, "Task", "Agent", ...b(["npm", "npx", "node", "python3", "python", "ls", "cat", "mkdir", "echo", "printf", "head", "tail", "grep", "wc", "cd", "git status", "git diff", "git log", "git add", "git rm", "git commit"])],
     deny: b(["rm", "rmdir", "mv", "cp"]),
-    permission: "acceptEdits", turns: 200, minutes: 95, wrap: 0,
+    permission: "acceptEdits", turns: 200, wrap: 0,
   },
   review: {
     allow: [...READ, "Write", ...b(["git diff", "git log", "git show", "npm test", "npm run", "npx tsc", "node", "pytest", "python -m pytest", "python3", "ls", "mkdir"])],
     deny: ["Edit", ...b(["rm", "rmdir", "mv", "cp", "git add", "git commit"])],
-    permission: "dontAsk", turns: 80, minutes: 40, wrap: 5,
+    permission: "dontAsk", turns: 80, wrap: 5,
   },
 };
+/**
+ * 한 자리의 시계는 하나다: 자리가 시작한 때(부품을 깔기 전)부터 next.yml의 timeout-minutes까지. 점검, 만들기, 시험, 고치기가 모두 여기서 남은 시간을 나눠 쓴다.
+ * SAVE = 만든 것을 남기고 끝내는 데 떼어 두는 시간.
+ */
+export const JOB = { make: 150, review: 60 }, SAVE = 8;
+const STARTED = path.join(process.env.RUNNER_TEMP ?? "/tmp", "started");
+export const startClock = (now = Date.now()) => fs.writeFileSync(STARTED, String(now));
+export const left = (job, now = Date.now()) => JOB[job] - SAVE - (now - (fs.existsSync(STARTED) ? Number(fs.readFileSync(STARTED, "utf8")) : now)) / 60_000;
+const COMMAND_MS = String((MINUTES + 1) * 60_000);   // 명령 하나의 한도: 이어진 시험이 끝까지 돌 만큼
 const PASS = ["PATH", "HOME", "USER", "LANG", "TMPDIR", "RUNNER_TEMP", "VIRTUAL_ENV", "CLAUDE_CODE_OAUTH_TOKEN", "PLAYWRIGHT_BROWSERS_PATH", "CI"];
 
 export function args(mode, resume) {
@@ -52,9 +63,9 @@ export function readRun(events, now = Date.now()) {
   return out;
 }
 
-export function claude(mode, prompt, { resume, minutes = MODES[mode].minutes, cwd = process.cwd(), bin = "claude" } = {}) {
+export function claude(mode, prompt, { resume, minutes, cwd = process.cwd(), bin = "claude" } = {}) {
   const env = Object.fromEntries(PASS.filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
-  Object.assign(env, { DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_PROMPT_CACHE_TTL: "5m", BASH_DEFAULT_TIMEOUT_MS: "120000", BASH_MAX_TIMEOUT_MS: "600000" });
+  Object.assign(env, { DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_PROMPT_CACHE_TTL: "5m", BASH_DEFAULT_TIMEOUT_MS: COMMAND_MS, BASH_MAX_TIMEOUT_MS: COMMAND_MS });
   return new Promise((done) => {
     const p = spawn(bin, args(mode, resume), { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
     const events = [], m = meter(); let rest = "", err = "";
@@ -74,7 +85,7 @@ export function claude(mode, prompt, { resume, minutes = MODES[mode].minutes, cw
  * 낼 파일이 나올 때까지 같은 대화를 잇는다. 시간이 다 되어 가면 본 데까지 적게 한다. → { until, auth, session, cut, missing }
  * 턴이 다 됐는지, 시간이 다 됐는지는 여기서만 다룬다.
  */
-export async function talk(mode, prompt, file, { resume, minutes = MODES[mode].minutes, wrap = "", run = claude } = {}) {
+export async function talk(mode, prompt, file, { resume, minutes, wrap = "", run = claude } = {}) {
   const end = Date.now() + minutes * 60_000, left = () => (end - Date.now()) / 60_000, last = MODES[mode].wrap;
   let r = null, say = prompt;
   while (left() > (r ? last : 0)) {

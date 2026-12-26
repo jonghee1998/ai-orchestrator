@@ -35,7 +35,7 @@ test("카드대로 만든 일은 지나간다", () => {
 test("이어진 테스트만 돌리고, 실패하면 돌려준다", () => {
   const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => a - b;\n");
   assert.deepEqual(linked(["src/add.mjs"], r.cwd), ["test/add.test.mjs"]);
-  assert.match(go(r, card(["src/add.mjs"], { do: true })).problems.join(), /이어진 테스트가 실패/);
+  assert.match(go(r, card(["src/add.mjs"], { do: true })).problems.join(), /테스트 실패: /);
 });
 test("카드 밖 파일·메모·보호된 곳은 걸러 되돌린다. 까닭을 적은 코드는 둔다", () => {
   const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => b + a;\n"); r.put("src/other.mjs", "export const x = 2;\n"); r.put("README.md", "새 글\n"); r.put(".github/workflows/x.yml", "a\n"); r.put("new.txt", "a");
@@ -92,7 +92,7 @@ test("npm test가 돌리는 테스트만 돌린다", () => {
   git(["add", "-A"], { cwd: r.cwd }); git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "2"], { cwd: r.cwd }); r.base = git(["rev-parse", "HEAD"], { cwd: r.cwd }).trim();
   r.put("src/add.mjs", "export const add = (a, b) => b + a;\n"); const c = card(["src/add.mjs"], { do: true });
   assert.deepEqual(go(r, c).problems, []);
-  r.put("src/add.mjs", "export const add = (a, b) => a - b;\n"); assert.match(go(r, c).problems.join(), /이어진 테스트가 실패/);
+  r.put("src/add.mjs", "export const add = (a, b) => a - b;\n"); assert.match(go(r, c).problems.join(), /테스트 실패: /);
 });
 test("결과 글에 비밀값처럼 보이는 것이 있으면 그 글만 가리고 나머지는 남긴다", () => {
   const done = { summary: "가짜 돈 1,250,000원으로 돌림", stop: null, examples: [{ kind: "바뀜", input: "5일", result: "-----BEGIN RSA PRIVATE KEY-----\nabc" }] };

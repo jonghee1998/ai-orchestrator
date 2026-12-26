@@ -20,11 +20,14 @@ export const cutFirst = (jobs) => jobs.filter((j) => !["success", "skipped"].inc
 /** 그 자리가 다 되면 센 것을 지운다. */
 export const passed = (s, ...wheres) => { for (const w of wheres) delete s.track?.[w]; };
 
+/** 긴 목록의 앞쪽만(세는 것은 언제나 온 목록으로 한다). */
+export const few = (list, max = 30) => (list.length > max ? [...list.slice(0, max), `그 밖에 ${list.length - max}개`] : list);
+
 /** 이어 갈 자리(phase)로 보내거나, 까닭과 남은 것을 알리고 멈춘다. where = 무엇을 세나(같은 것끼리만 견준다). */
-export async function goOn(gh, n, s, { phase, where = phase, why, left = null, size = 0 }, now = Date.now()) {
+export async function goOn(gh, n, s, { phase, where = phase, why, left = null, size = 0, run }, now = Date.now()) {
   s.track = { ...s.track, [where]: track(s.track?.[where], { left, size }) }; s.back = phase;
   note(s, `${why}${left ? `(남은 것 ${left.length}개)` : ""}`);
-  const rest = left?.length ? `\n\n남은 것:\n${left.slice(0, 20).map((x) => `- ${String(x).split("\n")[0]}`).join("\n")}${left.length > 20 ? `\n- 그 밖에 ${left.length - 20}개` : ""}` : "";
+  const rest = left?.length ? `\n\n남은 것:\n${few(left, 20).map((x) => `- ${String(x).split("\n")[0]}`).join("\n")}` : "";
   const how = `\n\n이어서 하려면 \`${LABEL.go}\`, 그만두려면 \`${LABEL.cancel}\`. 방향이 있으면 댓글로 적어 주세요.`;
   if (s.track[where].stuck >= STUCK) return ask(gh, n, s, "stuck", `이어서 해도 나아지지 않아 멈췄어요. ${why}.${rest}${how}`);
   const minutes = spent(s, now), times = (s.big ?? 0) + 1;
@@ -33,5 +36,5 @@ export async function goOn(gh, n, s, { phase, where = phase, why, left = null, s
     return ask(gh, n, s, "big", `지금까지 가장 컸던 일만큼 썼어요(${Math.round(minutes)}분, $${s.cost.toFixed(2)}). 나아지고는 있어요. 더 할까요?${rest}${how}`);
   }
   delete s.back;
-  return wake(gh, n, s, phase, now);
+  return wake(gh, n, s, phase, now, run);
 }

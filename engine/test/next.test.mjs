@@ -7,7 +7,7 @@ import { cutFirst, goOn, track } from "../next.mjs";
 import { talk } from "../claude.mjs";
 import { newState, readState } from "../state.mjs";
 import { closed, model, weekly } from "../switches.mjs";
-import { runners } from "../tests.mjs";
+import { failures, runners } from "../tests.mjs";
 
 const NOW = Date.parse("2026-12-26T07:00:00Z"), WEEK = "초기화 2026-12-31T15:00:00.000Z";
 function fake() {
@@ -48,6 +48,13 @@ test("자동 검사: 끊긴 것과 틀린 것을 맨 먼저 멈춘 것으로 가
   const job = (conclusion, s) => ({ conclusion, completed_at: `2026-12-26T08:03:${s}Z` });
   assert.equal(cutFirst([job("success", 32), job("cancelled", 37), job("failure", 53)]), true);    // 끊겨서, 모으는 검사가 실패로 적힘
   assert.equal(cutFirst([job("cancelled", 41), job("failure", 37), job("failure", 53)]), false);   // 하나가 틀려서 나머지를 멈춤
+});
+test("실패한 시험을 이름으로 하나씩 센다", () => {
+  const py = "=== short test summary info ===\nFAILED tests/test_a.py::test_x[1-2] - assert 1 == 2\nFAILED tests/test_a.py::test_y\nERROR tests/test_b.py - ImportError: no\n2 failed, 1 error in 0.1s";
+  assert.deepEqual(failures(py), ["tests/test_a.py::test_x[1-2]", "tests/test_a.py::test_y", "tests/test_b.py"]);
+  const node = "✖ 더하기 (1.2ms)\nℹ fail 2\n✖ failing tests:\n\n✖ 더하기 (1.2ms)\n✖ 빼기 (3ms)\n";
+  assert.deepEqual(failures(node), ["더하기", "빼기"]);
+  assert.deepEqual(failures("Error: Cannot find module"), []);
 });
 test("상황판 스위치와 주간 잠금", async () => {
   const cap = "60@2026-12-31T15:00:00.000Z", memo = (p, at) => `7일 ${p}% · ${WEEK} · 확인 ${at}`;
