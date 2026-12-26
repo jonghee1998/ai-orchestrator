@@ -536,7 +536,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
   | Issues 읽기·쓰기 | run·계획·아이디어 읽기, 계획 승인, 아이디어 등록 |
   | Variables 읽기·쓰기 | ON/OFF 스위치 (모든 등록 저장소) |
   | Actions 읽기·쓰기 | 엔진 깨우기, 사용량 갱신 |
-  | Contents 읽기 | 등록 저장소 `docs/roadmap.json`·`docs/patchnotes.json`·**`docs/architecture.json`**(구조 탭, 상황판 자기 저장소는 읽지 않음, 64KB 초과는 형식 오류) |
+  | Contents 읽기 | 등록 저장소 `docs/roadmap.json`·`docs/patchnotes.json`·**`docs/architecture.json`**(구조 탭, 상황판 자기 저장소는 읽지 않음, 64KB 초과는 형식 오류), 허브 `engine-live` 갈래의 `engine/figure.json`(구조 탭 맨 위 엔진 흐름 그림, 64KB 초과는 읽기 실패) |
 
 ### 사용량은 어떻게 재나요
 - `usage` 워크플로가 3시간마다 돌아요. 순찰 지킴이가 깨우고(엔진 2.219.0 — GitHub 예약만으로는 12-20~23에 29번 중 11번만 돌았어요), 17분 예약이 받쳐요(엔진 2.15.0 전에는 매시 — 사이의 값은 상황판이 열릴 때 실시간으로 조회해요). Claude Code를 Haiku로 한 번("OK" 한 단어) 실행하면 Claude가 돌려주는 한도 정보(5시간·7일 사용률, 리셋 시각)가 나오고, 그걸 `orch:usage` 라벨 Issue에 저장해요. 값은 **구독 계정 전체** 기준이라 직접 대화로 쓴 양도 포함돼요. 전체 일시정지 중에는 확인을 건너뛰고 마지막 값을 유지해요.
@@ -694,7 +694,7 @@ Vercel 자동 배포는 꺼져 있습니다(`vercel.json`). 무료 플랜의 하
 | 함께 갱신할 것 | 파일 (저장소마다) |
 | --- | --- |
 | 실제 코드·환경변수 연결 | 코드, 워크플로, '이 저장소 설정' 표(허브는 8장 표) |
-| 상황판 아키텍처·로드맵 | `docs/architecture.json`, `docs/roadmap.json` (허브 구조 탭은 화면 코드 `ArchitectureScreen.tsx`. 그 안의 AI 역할·모델 배분, Opus 승격 횟수, 필수 검사, 정해진 일 시각, 화면 폭, 스위치 이름(`SWITCH_LABEL` = `readSwitches` 키에서 lock을 뺀 7개 = `SWITCH_VARS`, '시간대' 금지), 'wait가' 문구 금지(대기 워크플로는 2.21.0부터 아무도 안 부름), 건강검진 주기(`keeper.mjs`의 `TICK_MIN`×`RETRO_EVERY`와 `tickActions`의 health.yml), 통제 장치 제목의 개수 단어와 `CONTROLS` 줄 수, ECC 카드 개수(`ecc.lock.json` files)와 없어진 보조 에이전트 이름 금지, 운영 배포 '화면 변경은 바로'(`deploy.yml`), 멈춤 진단 'Codex를 못 쓰면 Opus가 대신', 자동 계획 상한의 미리 쓰기·사람 판단 대기 예외, 화면 확인(`orch:screen-ok`·사진이 전과 똑같으면 생략) 문장은 `scripts/arch-claims.test.mjs`가 엔진 코드·`docs/projects.json`·워크플로와 대조해 다르면 실패 — 2.89.2. 새 역할을 `models.mjs`에 더하면 그 테스트의 `ROLE_LABEL`과 구조 탭 표에도 한 줄) |
+| 상황판 아키텍처·로드맵 | `docs/architecture.json`, `docs/roadmap.json` (허브 구조 탭의 내용은 화면 코드에 적지 않고 `engine-live` 갈래의 `engine/figure.json`을 읽습니다. 이 자료는 엔진을 내보낼 때(`engine/release.sh`) `engine/figure.mjs`가 엔진 값에서 뽑으므로 엔진이 바뀌면 배포 없이 화면도 바뀌고, 엔진에 생긴 것의 설명이 그림에서 빠지면 엔진 시험(`engine/test/figure.test.mjs`)과 내보내기가 막습니다) |
 | 개발 룰북·운영 매뉴얼 | `CLAUDE.md`, `AGENTS.md`, `docs/ORCH_MANUAL.md`, (허브) `docs/NEW_PROJECT.md` |
 | 디자인 규격·설명서 | `PRODUCT.md`, `DESIGN.md`, 프로젝트 디자인 문서 |
 | PM 인수인계 | `docs/PM_HANDOFF.md` (결정한 것·장애·원인) |

@@ -9,6 +9,11 @@ export const REPO = "example/orch-screens";
 export const REPO2 = "example/orch-second"; // 두 번째 가짜 저장소: 여러 저장소에 걸친 '지금 일하는 AI' 예시용
 export const REPO3 = "example/orch-third"; // 구조 탭 전용 가짜 저장소: docs/architecture.json 404 → '구조 문서 없음'
 export const REPO4 = "example/orch-fourth"; // 구조 탭 전용 가짜 저장소: docs/architecture.json 조회 500 → '구조 읽기 실패'
+/** 구조 탭 그림의 자료: 엔진이 내보내는 engine/figure.json 과 같은 모양(figure.json). 상황판은 허브의 engine-live 갈래에서 읽는다. */
+export const FIGURE = JSON.parse(fs.readFileSync(new URL("./figure.json", import.meta.url), "utf8"));
+export const FIGURE_PATH = "/repos/jonghee1998/ai-orchestrator/contents/engine/figure.json";
+/** contents API 의 파일 응답. */
+export const contentsBody = (json) => ({ type: "file", encoding: "base64", content: Buffer.from(JSON.stringify(json, null, 1)).toString("base64") });
 const OWNER = { login: "example" }; // REPO owner — the engine and the dashboard only accept owner-authored cards
 const ACTIONS_BOT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
 
@@ -105,6 +110,7 @@ export function githubFixtures(now) {
     if (under(REPO3) || under(REPO4)) return archOnly(method, url);
     if (method !== "GET") return null; // the screens test is read-only; writes are reported as problems
     const p = url.pathname, q = url.searchParams;
+    if (p === FIGURE_PATH && q.get("ref") === "engine-live") return { status: 200, body: contentsBody(FIGURE) };
     if (p === `/repos/${REPO}/issues`) {
       const label = q.get("labels");
       if (label === "orch:done") return { status: 200, body: runsDone };

@@ -1,19 +1,31 @@
 "use client";
-// '구조' 탭: 프로젝트 카드 목록. 첫 카드는 자기 저장소(항상 보임, 정적 내용), 그 아래는 /api/architecture 로 읽은
-// 다른 저장소의 docs/architecture.json. 카드는 기본 접힘, 펼침 상태는 localStorage 'orch.arch.open'.
+// '구조' 탭: 맨 위는 엔진 흐름 그림(EngineFigure, 늘 펼쳐짐), 그 아래는 /api/architecture 로 읽은
+// 다른 저장소의 docs/architecture.json 카드. 카드는 기본 접힘, 펼침 상태는 localStorage 'orch.arch.open'.
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { Card, PageTitle } from "@/components/ui";
 import { ChevronIcon } from "@/components/icons";
 import { useAuthedJson } from "@/components/live/useAuthedJson";
-import { Section, SelfArchitectureSections } from "./ArchitectureScreen";
+import { EngineFigure } from "./EngineFigure";
 import { boxLineCount, boxMaxChars, fitLine, readArchOpen, toggleArchOpen, writeArchOpen, ARCH_FONT, ARCH_LINE_H } from "@/lib/orch/archOpen";
 import type { ArchBlock, ArchBox, Architecture } from "@/lib/orch/model";
 
-export const SELF_NAME = "ai-orchestrator";
-export const SELF_PURPOSE = "요청만 하면 AI 팀이 계획부터 반영까지 알아서 개발";
-
 type ArchRepo = { repo: string; architecture: Architecture | null; error: string | null };
 const short = (repo: string) => repo.split("/")[1] ?? repo;
+
+const KICKER = "text-[11px] font-semibold uppercase tracking-[0.08em] text-accent";
+const H2 = "text-lg font-[750] leading-snug tracking-[-0.02em]";
+
+function Section({ no, kicker, title, children }: { no: string; kicker: string; title: string; children: ReactNode }) {
+  return (
+    <section aria-label={kicker} className="space-y-2.5">
+      <div className="px-1">
+        <p className={KICKER}><span className="tabular-nums">{no}</span> · {kicker}</p>
+        <h2 className={H2}>{title}</h2>
+      </div>
+      {children}
+    </section>
+  );
+}
 
 // 색은 tailwind.config 의 토큰 값과 같다 (SVG 속성에는 클래스 대신 값을 쓴다).
 const TONES: Record<ArchBox["tone"], { fill: string; stroke: string; text: string }> = {
@@ -133,6 +145,7 @@ export function LiveArchitectureScreen() {
     const j = body as { repos?: unknown } | null;
     return status === 200 && j && Array.isArray(j.repos) ? (j as { repos: ArchRepo[] }) : null;
   });
+  const [sheet, setSheet] = useState<string | null>(null);
   const [open, setOpen] = useState<string[]>([]);
   useEffect(() => { setOpen(readArchOpen(() => window.localStorage)); }, []);
   function toggle(id: string) {
@@ -144,10 +157,8 @@ export function LiveArchitectureScreen() {
   }
   return (
     <div className="space-y-3">
-      <PageTitle title="구조" subtitle="프로젝트마다 어떻게 돌아가는지" />
-      <ProjectCard id="self" name={SELF_NAME} note={SELF_PURPOSE} noteTone="muted" open={open.includes("self")} onToggle={() => toggle("self")} testId="arch-project-self">
-        <SelfArchitectureSections />
-      </ProjectCard>
+      <PageTitle title="구조" subtitle="단계를 누르면 규칙, 변경 유형을 누르면 분류 기준 표시" />
+      <EngineFigure open={sheet} setOpen={setSheet} />
       {state.kind === "ok" ? state.data.repos.map((r) => {
         const a = r.architecture;
         const note = r.error ? `구조 읽기 실패 · ${r.error}` : a ? (a.purpose ?? "목적 문구 없음") : "구조 문서 없음(docs/architecture.json)";
@@ -162,6 +173,7 @@ export function LiveArchitectureScreen() {
           {state.kind === "loading" ? "다른 프로젝트 구조를 불러오는 중입니다." : state.kind === "unconfigured" ? "엔진 연결이 설정되지 않아 다른 프로젝트는 표시하지 않습니다." : "다른 프로젝트 구조를 불러오지 못했습니다."}
         </p>
       )}
+      {sheet && <div aria-hidden="true" className="h-[296px]" />}{/* 판에 가린 맨 아래까지 올려 볼 수 있게 */}
     </div>
   );
 }

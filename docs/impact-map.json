@@ -120,8 +120,7 @@
       "id": "로드맵·구조 형식",
       "when": [
         "src/lib/orch/lifecycle.ts",
-        "src/app/api/architecture/**",
-        "src/components/workspace/ArchitectureScreen.tsx"
+        "src/app/api/architecture/**"
       ],
       "except": [
         "**/*.test.ts"

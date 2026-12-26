@@ -1,6 +1,6 @@
 // Other projects' structure documents for the 구조 tab.
 //   GET (read) → { repos: [{ repo, architecture | null, error | null }] } for every repo in ORCH_REPOS except the
-//                dashboard's own (ORCH_SELF_REPO or SELF_REPO; its content is built into the screen, so no file is read).
+//                dashboard's own (ORCH_SELF_REPO or SELF_REPO; the tab draws it from GET /api/engine-figure instead).
 // architecture null + error null = the repo has no docs/architecture.json. One repo failing never hides the others.
 import { NextResponse } from "next/server";
 import { requireRead, NOSTORE } from "../_auth";
