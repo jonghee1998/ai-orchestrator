@@ -44,7 +44,7 @@ jobs:
           R="$GITHUB_REPOSITORY"
           keep="$RUNNER_TEMP/keep.txt"; br="$RUNNER_TEMP/branches.tsv"; prs="$RUNNER_TEMP/prs.tsv"; del="$RUNNER_TEMP/delete.txt"
           # main과 엔진 승격 브랜치(engine-stable·engine-canary, docs/projects.json engine.stableRef·canaryRef)는 항상 남긴다 — 지우면 모든 프로젝트의 @engine-stable 호출이 깨진다.
-          printf '%s\n' main engine-stable engine-canary > "$keep"
+          printf '%s\n' main engine-stable engine-canary engine-live > "$keep"
           gh api --paginate "repos/$R/branches?per_page=100" --jq '.[]|[.name,.commit.sha,.protected]|@tsv' > "$br"
           gh api --paginate "repos/$R/pulls?state=all&per_page=100" --jq '.[]|[.number,.state,.head.ref,.head.sha,.base.ref,(.merged_at//"")]|@tsv' > "$prs"
           # 진행 중인 run(Issue에 orch:run)의 브랜치(orch/run-N*)도 남긴다.

@@ -9,8 +9,9 @@
 //   (화면은 저장소 소유자가 쓴 '[idea]' Issue만 보여 준다).
 // Reads fall back to GITHUB_READ_TOKEN / GITHUB_TOKEN; writes never do.
 import type { PatchNote } from "@/lib/patchnotes";
-import { ARCH_MAX_BYTES, USAGE_RETRY_MS, appFromEnv, parseAppLink, type RoadmapApp, type DeployMode, parseArchitecture, type Architecture, deployEveryFromVars, isSelfRepo, parseRoadmap, parseRun, parseUsage, parseRetro, type RetroView, sortRuns, switchesFromVars, usageStale, type Idea, type OrchRun, type BrokenPlan, type PendingPlan, type RepoView, type Roadmap, type UsageRefresh, type UsageView, parsePatchNotes, parseAiJobs, plannerRuns, plannerAgentOf, PLANNER_JOBS, type AiJob, HOLD_LABEL, personHeld } from "./model";
+import { ARCH_MAX_BYTES, USAGE_RETRY_MS, appFromEnv, parseAppLink, type RoadmapApp, type DeployMode, parseArchitecture, type Architecture, deployEveryFromVars, isSelfRepo, parseRoadmap, parseRun, parseUsage, parseRetro, type RetroView, sortRuns, switchesFromVars, usageStale, type Idea, type OrchRun, type BrokenPlan, type PendingPlan, type RepoView, type Roadmap, type UsageRefresh, type UsageView, parsePatchNotes, parseAiJobs, plannerRuns, plannerAgentOf, PLANNER_JOBS, type AiJob, type IssueLike, HOLD_LABEL, personHeld } from "./model";
 import { isPlanCandidate, parseBrokenPlan, parsePendingPlan, type PlanComment, type PlanIssue } from "./plans";
+import { isCard, parseCardRun, type CardComment } from "./card";
 import { HUB_REPO, SANDBOX_REPO, WEEKLY_CAP_LABEL, WEEKLY_MEMO_LABEL, parseWeekMemo, weekMemo, type WeekReading } from "./weeklyLock";
 import { IDEA_PREFIX, MAX_MINE, isIdeaCandidate, parseIdea, type IdeaComment, type IdeaIssue } from "./ideas";
 
@@ -52,7 +53,7 @@ const errorText = (e: unknown) => (e instanceof RecordFormatError ? e.message : 
 /** orch:run·orch:wait·orch:blocked 목록 한 쪽 크기. 이만큼 꽉 차면 다음 쪽이 있을 수 있어 오류로 본다. */
 const WAIT_PER_PAGE = 100;
 
-async function readRuns(f: Fetch, token: string, repo: string): Promise<OrchRun[]> {
+async function readRuns(f: Fetch, token: string, repo: string, limit: ReturnType<typeof createLimiter>, openIssues: Promise<PlanIssue[]>): Promise<OrchRun[]> {
   const [open, done, wait, blocked] = await Promise.all([
     call(f, token, "GET", `/repos/${repo}/issues?labels=orch:run&state=open&per_page=${WAIT_PER_PAGE}`),
     call(f, token, "GET", `/repos/${repo}/issues?labels=orch:done&state=closed&per_page=20&sort=updated`),
@@ -77,8 +78,12 @@ async function readRuns(f: Fetch, token: string, repo: string): Promise<OrchRun[
     seen.add(i?.number);
     return true;
   });
-  const issues = merged.filter((i) => !i.pull_request) as never[];
-  return sortRuns(issues.map((i) => parseRun(repo, i)).filter((r): r is OrchRun => r !== null));
+  const issues = merged.filter((i) => !i.pull_request) as IssueLike[];
+  // 새 엔진 카드: 여쭙거나 사진을 기다릴 땐 orch:run이 없어 열린 목록에서 찾는다. 끝난 카드는 라벨로 알 수 있어 댓글을 읽지 않는다. 열린 목록을 못 읽으면 승인 대기 쪽에 오류가 보이므로 나머지 작업은 그대로 보여 준다.
+  const listed = ((await openIssues.catch(() => [])) as IssueLike[]).filter((i) => !i.pull_request);
+  const cards = [...issues, ...listed.filter((i) => !seen.has(i.number))].filter(isCard);
+  const cardRuns = await Promise.all(cards.map(async (i) => parseCardRun(repo, i, i.state === "closed" ? [] : await readComments<CardComment>(f, token, repo, i.number, limit))));
+  return sortRuns([...issues.map((i) => parseRun(repo, i)), ...cardRuns].filter((r): r is OrchRun => r !== null));
 }
 
 const VARS_PER_PAGE = 100;
@@ -491,7 +496,7 @@ export async function readRepoDetailed(repo: string, env: Env, f: Fetch = fetch)
   const openIssues = readOpenIssues(f, token, repo);
   openIssues.catch(() => undefined);
   const [runs, sw, usage, plans, ideas, roadmap, pending, notes, jobs, retro, homepage, listed] = await Promise.allSettled([
-    readRuns(f, token, repo), readVars(f, token, repo), readUsageIssue(f, token, repo), readPendingPlans(f, token, repo, limit, openIssues), readIdeas(f, token, repo, limit, openIssues),
+    readRuns(f, token, repo, limit, openIssues), readVars(f, token, repo), readUsageIssue(f, token, repo), readPendingPlans(f, token, repo, limit, openIssues), readIdeas(f, token, repo, limit, openIssues),
     readRoadmap(f, token, repo), readDeployPending(f, token, repo), readPatchNotes(f, token, repo), readAiJobs(f, token, repo, limit),
     self ? readRetro(f, token, repo) : Promise.resolve(null),
     self ? Promise.resolve(null) : readHomepage(f, token, repo),

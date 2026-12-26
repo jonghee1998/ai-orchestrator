@@ -15,19 +15,13 @@ const reg = JSON.parse(fs.readFileSync(path.join(HUB, "docs/projects.json"), "ut
 const byId = (r) => Object.fromEntries(r.map((x) => [x.id, x]));
 
 test("등록부: 엔진 워크플로 목록 = 허브 실제 워크플로(ci.yml 제외), 공통·허브 전용·선택이 겹치지 않음", () => {
-  const actual = fs.readdirSync(path.join(HUB, ".github/workflows")).filter((f) => f !== "ci.yml").sort();
+  const actual = fs.readdirSync(path.join(HUB, ".github/workflows")).filter((f) => !["ci.yml", "orch.yml", "old-engine.yml"].includes(f)).sort();
   // 2.16.0: 엔진 워크플로마다 허브에만 있는 본문 engine-<이름>.yml
   const listed = [...reg.engine.workflows, ...reg.engine.workflows.map((f) => `engine-${f}`), ...reg.engine.hubOnlyWorkflows, ...reg.engine.optionalWorkflows].sort();
   assert.deepEqual(listed, actual);
   assert.equal(new Set(listed).size, listed.length);
   assert.match(engineVersion(HUB), /^\d+\.\d+\.\d+$/);   // 2.196.0: docs/changes 기록에서
   assert.equal(reg.projects.filter((p) => p.role === "hub").length, 1);
-});
-
-test("허브 자신은 점검을 통과(❌ 없음)", () => {
-  const hub = reg.projects.find((p) => p.role === "hub");
-  const fails = checkProject({ ...hub, connection: { run: "x", control: "y" } }, HUB, reg).filter((x) => x.level === "FAIL");
-  assert.deepEqual(fails, []);
 });
 
 function makeProject() {

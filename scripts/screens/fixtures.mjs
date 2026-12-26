@@ -251,7 +251,9 @@ function secondRepoFixtures(iso, usage) {
   };
 }
 
-// 구조 탭 전용 가짜 저장소 둘(example/orch-third · example/orch-fourth): 작업·계획·변수는 모두 빈 응답이라 다른 탭에는 보이는 게 없다.
+const CARD = { number: 41, title: "[카드] 셋째저장소 카드 작업", body: "### 무엇을\n카드\n\n### 지금 → 바뀐 뒤\n- 회색 → 파랑\n", html_url: `https://github.com/${REPO3}/issues/41`, state: "open", user: OWNER, labels: [{ name: "orch:run" }] };
+
+// 구조 탭 전용 가짜 저장소 둘(example/orch-third · example/orch-fourth): 작업은 third 의 새 엔진 카드 하나뿐이고 계획·변수는 빈 응답이다.
 // docs/architecture.json 만 다르다: third 는 404(파일 없음), fourth 는 500(조회 오류). third 는 compare 도 404(배포 완료).
 function archOnlyFixtures(iso) {
   // 다른 탭의 기존 검사에 영향이 없도록 스위치 값은 기준 저장소(orch-screens)와 같게(Codex off), 로드맵은 빈 항목으로 둔다.
@@ -263,7 +265,10 @@ function archOnlyFixtures(iso) {
     if (p === `/repos/${REPO3}` || p === `/repos/${REPO4}`) return NO_HOMEPAGE;
     const repo = /^\/repos\/([^/]+\/[^/]+)\//.exec(p)?.[1];
     if (p === `/repos/${repo}/contents/docs/architecture.json`) return repo === REPO4 ? { status: 500, body: { message: "Server Error" } } : null;
-    if (p === `/repos/${repo}/issues`) return { status: 200, body: [] };
+    // third 는 새 엔진 프로젝트: 카드 하나(#41, 검수 중). 상태는 소유자 댓글에 있다.
+    const label = url.searchParams.get("labels");
+    if (p === `/repos/${repo}/issues`) return { status: 200, body: repo === REPO3 && url.searchParams.get("state") === "open" && (label === null || label === "orch:run") ? [CARD] : [] };
+    if (p === `/repos/${REPO3}/issues/${CARD.number}/comments`) return { status: 200, body: [{ id: 411, body: '<!-- orch-card {"phase":"check","round":1,"pr":42} -->', user: OWNER }] };
     if (/^\/repos\/[^/]+\/[^/]+\/issues\/\d+\/comments$/.test(p)) return { status: 200, body: [] };
     if (p === `/repos/${repo}/actions/variables`) return { status: 200, body: { total_count: variables.length, variables } };
     if (p === `/repos/${repo}/contents/docs/roadmap.json`) return { status: 200, body: roadmapContent };

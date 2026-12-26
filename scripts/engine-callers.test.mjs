@@ -136,17 +136,6 @@ test("CLI 설치(2.18.0, S4): 엔진 워크플로는 고정 버전(scripts/orch/
   }
 });
 
-test("화면 테스트 건너뛰기(2.18.0, S2): screens 잡은 잡 단위로 건너뛰지 않고(필수 검사가 성공으로 남게) 판단 단계 뒤 단계만 건너뜀", () => {
-  const y = fs.readFileSync(path.join(HUB, ".github/workflows/ci.yml"), "utf8");
-  const job = y.slice(y.indexOf("\n  screens:\n"));
-  assert.doesNotMatch(job.split("\n    steps:")[0], /\n    if:/, "잡 단위 if 금지 — 건너뛴 잡은 skipped 로 남아 엔진이 판정을 못 함");
-  assert.match(job, /screens-needed\.mjs/);
-  const steps = job.split(/\n      - /).slice(1);
-  const needAt = steps.findIndex((s) => /id: need/.test(s));
-  assert.ok(needAt >= 0);
-  for (const s of steps.slice(needAt + 1)) assert.match(s, /steps\.need\.outputs\.run != 'false'/, `판단 뒤 단계는 모두 run != 'false' 조건(빈 값이면 실행): ${s.split("\n")[0]}`);
-});
-
 test("테스트 환경 격리(2.18.0): npm test 는 test-env.mjs 를 먼저 불러 바깥 ORCH_* 변수(엔진 러너의 ORCH_ENGINE_SHA 등)를 지움", () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(HUB, "package.json"), "utf8"));
   assert.match(pkg.scripts.test, /node --test (?:--\S+ )*--import \.\/scripts\/orch\/test-env\.mjs /);

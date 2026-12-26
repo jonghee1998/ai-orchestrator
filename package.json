@@ -9,7 +9,8 @@
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
-    "test": "rm -rf .test-build && tsc -p tsconfig.test.json && node --test --test-timeout=240000 --import ./scripts/orch/test-env.mjs $(find .test-build -name \"*.test.js\") $(find scripts -name \"*.test.mjs\" ! -name login-smoke.test.mjs | sort); result=$?; rm -rf .test-build; exit $result",
+    "test": "rm -rf .test-build && tsc -p tsconfig.test.json && node --test --test-timeout=240000 --import ./scripts/orch/test-env.mjs $(find .test-build -name \"*.test.js\") $(find scripts -name \"*.test.mjs\" ! -name login-smoke.test.mjs ! -path \"scripts/orch/*\" | sort); result=$?; rm -rf .test-build; exit $result",
+    "test:old-engine": "node --test --test-timeout=240000 --import ./scripts/orch/test-env.mjs scripts/orch/*.test.mjs",
     "screens": "node scripts/screens/run.mjs",
     "screens:ok": "SCREENS_SWITCH=ok node scripts/screens/run.mjs",
     "screens:partial": "SCREENS_SWITCH=partial node scripts/screens/run.mjs"
