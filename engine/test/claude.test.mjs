@@ -34,13 +34,13 @@ test("로그인 거절", () => {
 test("비용: 토큰으로 셈해, 도중에 끊겨도 그때까지 쓴 것이 남는다", () => {
   const start = (id, model, u, who) => ({ type: "stream_event", parent_tool_use_id: who ?? null, event: { type: "message_start", message: { id, model, usage: u } } });
   const end = (u, who) => ({ type: "stream_event", parent_tool_use_id: who ?? null, event: { type: "message_delta", usage: u } });
-  const m = meter(), dir = fs.mkdtempSync(path.join(os.tmpdir(), "spent-"));
+  const m = meter("review"), dir = fs.mkdtempSync(path.join(os.tmpdir(), "spent-"));
   const talk = [start("a", "claude-opus-5-6", { input_tokens: 1000, cache_read_input_tokens: 1e6, output_tokens: 1 }), start("b", "claude-sonnet-5-6", { input_tokens: 1e6, output_tokens: 1 }, "t1"),
     end({ output_tokens: 10_000, input_tokens: null }), end({ output_tokens: 1000 }, "t1"), { type: "assistant", message: { id: "a", usage: { input_tokens: 1000, output_tokens: 1 } } }];
   for (const e of talk) if (m.add(e)) keep(m, dir, "make");
   m.add(week(0.531)); keep(m, dir, "make");
-  const s = { cost: 1, tokens: 5 }; assert.deepEqual(pay(s, dir), { pct: 53.1, resetsAt: NOW + 9e8 });   // 4×0.001 + 0.2 + 20×0.01 + 2 + 10×0.001
-  assert.equal(s.cost.toFixed(3), "3.414"); assert.equal(s.tokens, 2_012_005);
+  const s = { cost: 1, used: { make: [1, 1, 1, 1], review: [5, 0, 0, 0] } }; assert.deepEqual(pay(s, dir), { pct: 53.1, resetsAt: NOW + 9e8 });   // 4×0.001 + 0.2 + 20×0.01 + 2 + 10×0.001
+  assert.equal(s.cost.toFixed(3), "3.414"); assert.deepEqual(s.used, { make: [1, 1, 1, 1], review: [1_001_005, 0, 1e6, 11_000] });   // 카드에 자리마다 종류별로 남는다
 });
 test("값 표가 상황판의 것과 같다(옛 엔진을 지울 때 하나로)", () => {
   for (const [k, [i, w, r, o]] of Object.entries(PRICE)) { const p = OLD[k]; assert.deepEqual([i, w, r, o], [p.in, p.cw, p.cr, p.out]); }

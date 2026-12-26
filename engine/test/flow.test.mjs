@@ -76,7 +76,7 @@ test("그사이 main과 겹치면 겹친 채로 남기고, 이어서 풀게 한�
 });
 test("AI가 돈 뒤에는 그때 본 이번 주 사용량을 적는다", () => {
   const w = world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, done: DONE, lines: {} }) }), out = path.join(w.dir, "tmp", "out");
-  fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, "spent-1.json"), JSON.stringify({ cost: 1.5, tokens: 10, week: { pct: 54, resetsAt: Date.now() + 9e7 } }));
+  fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, "spent-1.json"), JSON.stringify({ cost: 1.5, used: { review: [1, 2, 3, 4] }, week: { pct: 54, resetsAt: Date.now() + 9e7 } }));
   assert.ok(w.step("settle", { env: { PHASE: "check" } }).ok);
   assert.ok(w.hub.log.includes("PATCH /labels/orch%3Aclaude-week")); assert.equal(w.state.cost, 1.5); assert.equal(w.state.week, undefined);
 });

@@ -16,8 +16,8 @@ function weekOf(e) {
   return w && w.utilization >= 0 && w.resetsAt > 0 ? { pct: Math.round(w.utilization * 1000) / 10, resetsAt: w.resetsAt * 1000 } : null;
 }
 
-/** 실행 하나를 센다. → total() = { cost, tokens, week } */
-export function meter() {
+/** 자리(seat)에서 돈 실행 하나를 센다. → total() = { cost, used: { 자리: 종류마다의 토큰(KINDS의 차례) }, week } */
+export function meter(seat = "make") {
   const seen = new Map(), now = {}; let week = null;
   const put = (id, m) => seen.set(id, { model: m.model ?? seen.get(id)?.model ?? "", usage: { ...seen.get(id)?.usage, ...m.usage } });
   const sum = (f) => [...seen.values()].reduce((n, m) => n + f(m), 0);
@@ -32,11 +32,15 @@ export function meter() {
       put(now[who], { usage: Object.fromEntries(Object.entries(x.usage).filter(([, v]) => v != null)) });   // 쓴 토큰은 답이 끝날 때 나온다
       return true;
     },
-    total: () => ({ cost: sum((m) => price(m.model, m.usage)), tokens: sum((m) => size(m.usage)), week }),
+    total: () => ({ cost: sum((m) => price(m.model, m.usage)), used: { [seat]: KINDS.map((k) => sum((m) => m.usage[k] ?? 0)) }, week }),
   };
 }
 
-const plus = (l) => l.reduce((a, b) => ({ cost: a.cost + (b.cost ?? 0), tokens: a.tokens + (b.tokens ?? 0), week: b.week ?? a.week }), { cost: 0, tokens: 0, week: null });
+const plus = (l) => l.reduce((a, b) => {
+  const used = { ...a.used };
+  for (const [seat, u] of Object.entries(b.used ?? {})) used[seat] = u.map((n, i) => n + (used[seat]?.[i] ?? 0));
+  return { cost: a.cost + (b.cost ?? 0), used, week: b.week ?? a.week };
+}, { cost: 0, used: {}, week: null });
 const runs = [];
 /** 이 자리에서 쓴 것 모두를 적어 둔다. */
 export function keep(m, dir = OUT, name = process.env.WHO ?? "make") {

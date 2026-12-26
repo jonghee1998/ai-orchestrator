@@ -68,7 +68,7 @@ export function claude(mode, prompt, { resume, minutes, cwd = process.cwd(), bin
   Object.assign(env, { DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_PROMPT_CACHE_TTL: "5m", BASH_DEFAULT_TIMEOUT_MS: COMMAND_MS, BASH_MAX_TIMEOUT_MS: COMMAND_MS });
   return new Promise((done) => {
     const p = spawn(bin, args(mode, resume), { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
-    const events = [], m = meter(); let rest = "", err = "";
+    const events = [], m = meter(mode); let rest = "", err = "";
     const timer = setTimeout(() => p.kill("SIGTERM"), minutes * 60_000);
     p.stdout.on("data", (d) => {
       const lines = (rest + d).split("\n"); rest = lines.pop();
@@ -104,5 +104,5 @@ function show(e, m) {
     const [at, what] = began.get(c.type === "tool_result" ? c.tool_use_id : null) ?? [Infinity];
     if (Date.now() - at > 60_000) console.log(`[claude] ${Math.round((Date.now() - at) / 1000)}초 걸림: ${what.replace(/\s+/g, " ").slice(0, 160)}`);
   }
-  if (e.type === "result") console.log(`[claude] ${e.subtype} ${e.num_turns}번 $${m.total().cost.toFixed(2)}`);
+  if (e.type === "result") console.log(`[claude] ${e.subtype} ${e.num_turns}번 $${m.total().cost.toFixed(2)} 토큰(새로, 저장하며, 다시, 씀) ${Object.values(m.total().used)[0].join(" ")}`);
 }
