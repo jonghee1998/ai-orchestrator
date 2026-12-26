@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 
-const NEED = [["사파리", 390, true], ["사파리", 360, true], ["크롬", 390, false]];   // 이름: 사파리 `이름-webkit-390.png`, 크롬 `이름-390.png`
+export const NEED = [["사파리", 390, true], ["사파리", 360, true], ["크롬", 390, false]];   // 이름: 사파리 `이름-webkit-390.png`, 크롬 `이름-390.png`
 export const missing = (names) => NEED.filter(([, w, safari]) => !names.some((n) => n.toLowerCase().endsWith(`-${w}.png`) && /webkit/i.test(n) === safari)).map(([who, w]) => `${who} 폭 ${w}`);
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

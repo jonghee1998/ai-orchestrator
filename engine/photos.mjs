@@ -6,7 +6,7 @@ import path from "node:path";
 import { same } from "./pixels.mjs";
 
 export const BRANCH = "orch-photos";
-const KEEP = 10, SHOW = 6, MAX = 8 * 1024 * 1024;
+export const KEEP = 10, SHOW = 6, MAX = 8 * 1024 * 1024;
 
 function walk(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? walk(path.join(dir, d.name)) : d.isFile() && d.name.endsWith(".png") ? [path.join(dir, d.name)] : []));

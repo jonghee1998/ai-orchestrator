@@ -6,7 +6,7 @@ import path from "node:path";
 import { github } from "./gh.mjs";
 import { parseCard } from "./card.mjs";
 import { MOST, REASONS, route, reviewersOf } from "./scope.mjs";
-import { claude, left, startClock, talk } from "./claude.mjs";
+import { FIX, PRECHECK, claude, left, startClock, talk } from "./claude.mjs";
 import { OUT, pay, spentOf } from "./meter.mjs";
 import { CI_WAIT, cutFirst, few, goOn, passed, track } from "./next.mjs";
 import { againPrompt, cardCheckPrompt, makePrompt, reviewPrompt, wrapPrompt } from "./prompts.mjs";
@@ -41,7 +41,6 @@ function closeLook(card, s) {
   if (need.length && need.every((w) => s.verdicts?.[w]?.unseen.length === 0)) s.checked = true;
   delete s.verdicts;
 }
-const FIX = 10;   // 시간이 다 됐을 때, 올리면 안 되는 값을 고치는 데 떼어 두는 분
 
 const steps = {
   desk: () => desk(github(), { owner }),
@@ -89,7 +88,7 @@ const steps = {
       return hits;
     };
     if (route(answers).cardCheck && !s.more) {
-      const file = ".orch/card-check.json", c = await talk("review", cardCheckPrompt(card), file, { minutes: Math.min(40, left("make") / 2), wrap: wrapPrompt(file) }), found = readJson(file);
+      const file = ".orch/card-check.json", c = await talk("review", cardCheckPrompt(card), file, { minutes: Math.min(PRECHECK, left("make") / 2), wrap: wrapPrompt(file) }), found = readJson(file);
       if (!found) return save("result.json", { until: c.until, auth: c.auth, why: "카드 점검이 안 끝남" });
       more = (found.missing ?? []).slice(0, MOST.more).map(String);
       if (found.unclear) return save("result.json", { stop: String(found.unclear), more });

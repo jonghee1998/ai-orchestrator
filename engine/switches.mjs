@@ -5,6 +5,8 @@ export const MODELS = { fable: "claude-fable-5-2", opus: "claude-opus-5-6", sonn
 export const SEATS = { make: "sonnet", review: "opus" };
 /** 바라는 모델이 꺼져 있으면 차례로 다음 것. */
 const NEXT = { fable: ["fable", "opus", "sonnet"], opus: ["opus", "sonnet"], sonnet: ["sonnet", "opus"] };
+/** 이번 주 잠금을 정하지 않았을 때의 %. */
+export const CAP = 50;
 const HUB = "/repos/jonghee1998/ai-orchestrator", WEEK = 8 * 864e5;
 const on = (v, d = true) => (v == null || String(v).trim() === "" ? d : ["on", "true", "1"].includes(String(v).trim().toLowerCase()));
 
@@ -13,10 +15,10 @@ export const usable = (want, env) => NEXT[want].filter((m) => on(env[`ORCH_${m.t
 /** 카드의 자리가 지금 쓸 모델. 하던 일은 끝까지 가므로, 도는 동안 모두 껐어도 바라던 것을 쓴다. */
 export const model = (seat, env = process.env) => usable(SEATS[seat], env)[0] ?? MODELS[SEATS[seat]];
 
-/** 잠금 %(허브 라벨 "60@초기화 시각", 지난 주 것이면 50)와 저장소마다 적힌 사용량 가운데 가장 새것. */
+/** 잠금 %(허브 라벨 "60@초기화 시각", 지난 주 것이면 CAP)와 저장소마다 적힌 사용량 가운데 가장 새것. */
 export function weekly(cap, memos, now = Date.now()) {
   const soon = (t) => Number.isFinite(t) && t > now && t - now <= WEEK;
-  const [, pct, until] = /^(\d{1,3})@(\S+)$/.exec(cap ?? "") ?? [], limit = soon(Date.parse(until)) ? Number(pct) : 50;
+  const [, pct, until] = /^(\d{1,3})@(\S+)$/.exec(cap ?? "") ?? [], limit = soon(Date.parse(until)) ? Number(pct) : CAP;
   const used = memos.map((d) => /^7일 (\d{1,3}(?:\.\d)?)% · 초기화 (\S+) · 확인 (\S+)$/.exec(d ?? ""))
     .filter((m) => m && soon(Date.parse(m[2]))).sort((a, b) => Date.parse(b[3]) - Date.parse(a[3]))[0];
   return { limit, used: used ? Number(used[1]) : null, resetsAt: used?.[2] ?? null, shut: !!used && Number(used[1]) >= limit };

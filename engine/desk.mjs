@@ -7,7 +7,7 @@ import { LABEL, ask, branchOf, newState, note, readState, saveState } from "./st
 
 export const WORKFLOW = "orch.yml";
 const runName = /^card #(\d+) /;
-const LOST_MS = 4 * 60_000;   // 깨운 실행이 목록에 보이기까지 기다려 주는 시간
+export const LOST_MS = 4 * 60_000;   // 깨운 실행이 목록에 보이기까지 기다려 주는 시간
 
 /** 카드 하나에 할 일. 순수 함수라 표로 시험한다. 카드끼리는 기다리지 않는다: 같은 곳을 고쳤으면 나중 것이 합칠 때 새 main에 맞춘다. */
 export function decide({ labels, open, state, active, now }) {

@@ -9,7 +9,7 @@ function card16(d) {   // 끝자리 검산(룬). 0·1로 시작하는 것은 채
   if (!/^[2-9]\d{15}$/.test(d)) return false;
   return [...d].reduce((s, c, i) => { let n = Number(c); if (i % 2 === 0) { n *= 2; if (n > 9) n -= 9; } return s + n; }, 0) % 10 === 0;
 }
-const RULES = [
+export const RULES = [
   ["카드번호", /(?<![0-9A-Fa-f-])\d{4}-\d{4}-\d{4}-\d{4}(?![0-9A-Fa-f-])/],
   ["카드번호", /(?<![0-9A-Za-z])\d{16}(?![0-9A-Za-z])/, card16],
   ["휴대폰 번호", /(?<!\d)01[016789]-?\d{3,4}-?\d{4}(?!\d)/],
