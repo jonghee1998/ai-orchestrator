@@ -93,25 +93,25 @@ test("2.150.0 계획 감사(plan-review)·회고(retro)도 codexUsable 판단 �
   assert.equal(planDecide({ issue, comments: [], env: {}, hasCodexKey: true, codexLimitedUntil: iso(T), nowMs: T }).reviewer, "codex", "[경계] 메모가 딱 지금 풀림");
   assert.equal(planDecide({ issue, comments: [], env: {}, hasCodexKey: false, nowMs: T }).reviewer, "claude");
   assert.equal(planDecide({ issue, comments: [], env: {}, nowMs: T }).reviewer, "claude", "열쇠를 안 넘기면(예전처럼) 없다고 봄");
-  const env = { ORCH_HAS_CODEX_KEY: "yes" };
+  const env = { ALLOW_RUN: "true", ORCH_HAS_CODEX_KEY: "yes" };
   const week = "2026-12-21T15:00:00Z";
   assert.equal(retroPlan({ state: null, env, usage: null, nowMs: T, weekUntil: week }).codex, true);
   const usage = { codex: { quota: { weekly: { pct: 100, resetsAt: iso(T + 3600_000) } } } };
   assert.equal(retroPlan({ state: null, env, usage, nowMs: T, weekUntil: week }).codex, false);
-  assert.equal(retroPlan({ state: null, env: { ORCH_HAS_CODEX_KEY: "no" }, usage: null, nowMs: T, weekUntil: week }).codex, false);
+  assert.equal(retroPlan({ state: null, env: { ALLOW_RUN: "true", ORCH_HAS_CODEX_KEY: "no" }, usage: null, nowMs: T, weekUntil: week }).codex, false);
 });
 
 // ---- 버그 1: 아이디어함이 한도 메모를 안 봄
 const ideaIssue = (o = {}) => ({ number: 3, title: "[idea] 상황판 채팅", body: "폰에서 바로 물어보고 싶음", state: "open", ...o });
 
 test("2.150.0 아이디어함은 Codex 한도 메모가 유효하면 Codex를 부르지 않음(전에는 스위치·열쇠만 봄)", () => {
-  assert.equal(ideaDecide({ issue: ideaIssue(), comments: [], env: {}, hasCodexKey: true, nowMs: T }).codex, true);
-  assert.equal(ideaDecide({ issue: ideaIssue(), comments: [], env: {}, hasCodexKey: true, codexLimitedUntil: iso(T + 60_000), nowMs: T }).codex, false);
-  assert.equal(ideaDecide({ issue: ideaIssue(), comments: [], env: {}, hasCodexKey: true, codexLimitedUntil: iso(T - 60_000), nowMs: T }).codex, true, "지난 메모는 무시");
-  assert.equal(ideaDecide({ issue: ideaIssue(), comments: [], env: {}, hasCodexKey: true, codexLimitedUntil: iso(T), nowMs: T }).codex, true, "[경계] 메모가 딱 지금 풀림");
-  assert.equal(ideaDecide({ issue: ideaIssue(), comments: [], env: {}, hasCodexKey: true, codexLimitedUntil: "이상한 값", nowMs: T }).codex, true);
-  assert.equal(ideaDecide({ issue: ideaIssue(), comments: [], env: {}, hasCodexKey: false, nowMs: T }).codex, false);
-  assert.equal(ideaDecide({ issue: ideaIssue(), comments: [], env: { ORCH_CODEX: "off" }, hasCodexKey: true, nowMs: T }).codex, false);
+  assert.equal(ideaDecide({ issue: ideaIssue(), comments: [], env: { ALLOW_RUN: "true" }, hasCodexKey: true, nowMs: T }).codex, true);
+  assert.equal(ideaDecide({ issue: ideaIssue(), comments: [], env: { ALLOW_RUN: "true" }, hasCodexKey: true, codexLimitedUntil: iso(T + 60_000), nowMs: T }).codex, false);
+  assert.equal(ideaDecide({ issue: ideaIssue(), comments: [], env: { ALLOW_RUN: "true" }, hasCodexKey: true, codexLimitedUntil: iso(T - 60_000), nowMs: T }).codex, true, "지난 메모는 무시");
+  assert.equal(ideaDecide({ issue: ideaIssue(), comments: [], env: { ALLOW_RUN: "true" }, hasCodexKey: true, codexLimitedUntil: iso(T), nowMs: T }).codex, true, "[경계] 메모가 딱 지금 풀림");
+  assert.equal(ideaDecide({ issue: ideaIssue(), comments: [], env: { ALLOW_RUN: "true" }, hasCodexKey: true, codexLimitedUntil: "이상한 값", nowMs: T }).codex, true);
+  assert.equal(ideaDecide({ issue: ideaIssue(), comments: [], env: { ALLOW_RUN: "true" }, hasCodexKey: false, nowMs: T }).codex, false);
+  assert.equal(ideaDecide({ issue: ideaIssue(), comments: [], env: { ALLOW_RUN: "true", ORCH_CODEX: "off" }, hasCodexKey: true, nowMs: T }).codex, false);
 });
 
 test("2.150.0 아이디어함 prepare가 계획 감사처럼 라벨 orch:codex-limit을 읽어 decide에 넘김(소스 대조)", () => {

@@ -18,7 +18,7 @@ import { readUsage, usageBody } from "./usage.mjs";
 import { readCanary, canaryMarker } from "../canary.mjs";
 import * as health from "../health.mjs";
 import { readState as retroState, parseClaudeFromBody, parseCodexFromBody } from "../retro.mjs";
-import { readPlanState, prevTokenTotals, shouldPublish, SPEED_MARK } from "../speed.mjs";
+import { prevTokenTotals, shouldPublish, SPEED_MARK } from "../speed.mjs";
 import { kstDate as ledgerDate } from "../pm-ledger.mjs";
 import { isMorningTick } from "../keeper.mjs";
 
@@ -111,7 +111,6 @@ test("2.159.0 readMarker·planState: 마지막이 깨지면 앞의 정상값(spe
   const body = `${good}\n${broken}`;
   assert.deepEqual(readMarker(body, "state", { last: true }), { v: 1, status: "implementing", issue: 7 });
   assert.equal(planState(body).status, "implementing");
-  assert.equal(readPlanState(body).status, "implementing", "speed 읽기도 같은 답");
   assert.equal(C.readState(body).status, "implementing");
   assert.equal(C.readState(body, 7).status, "implementing");
   assert.equal(C.readState(body, 8), null, "다른 Issue 번호면 null");
@@ -156,7 +155,6 @@ test("2.159.0 stripMarkers·replaceMarker: 유효한 표식만, $ 글도 그대�
 test("2.159.0 옛 기록: 쓰는 곳마다 2.158.0 형식 그대로 읽힘(어려운 글 포함)", () => {
   const state = { v: 1, issue: 5, status: "blocked", reason: "검수 <실패> & \"따옴표\" 한글 😀", step: 2 };
   assert.deepEqual(C.readState(`계획\n${old.ltgt("orch-state:v1", state)}`, 5), state);
-  assert.equal(readPlanState(old.ltgt("orch-state:v1", state)).reason, state.reason);
 
   const cr = { commit_sha: SHA, verdict: "FAIL", summary: "<b>x</b> -->", findings: [{ body: "<!--" }] };
   assert.equal(C.parseClaudeReview(`### 검수\n${old.ltgt("orch-claude-review:v1", cr)}`).summary, cr.summary);

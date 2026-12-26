@@ -53,7 +53,7 @@ test("토큰 기록을 남기는 워크플로는 모두 아티팩트로 올림(2
     for (const id of ids) assert.ok(y.includes(`name: \${{ steps.${id}.outputs.artifact }}`), `${f}: ${id} 올리기 단계`);
     assert.match(y, /path: \$\{\{ runner\.temp \}\}\/orch-tokens\.json/);
   }
-  assert.ok(n >= 9, `토큰 기록 워크플로 ${n}개`);
+  assert.ok(n >= 7, `토큰 기록 워크플로 ${n}개`);
 });
 
 test("2.197.0 1시간 보관으로 쓴 몫을 따로 적음(기록에 구분이 있을 때만, 전체보다 크지 않게)", () => {

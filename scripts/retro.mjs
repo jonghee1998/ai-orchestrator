@@ -10,8 +10,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as C from "./orch/core.mjs";
 import { client } from "./orch/github.mjs";
-import { decideGate } from "./orch/gate.mjs";
-import { applyWeeklyLock } from "./orch/weekly-lock.mjs";
 import { readUsage } from "./orch/usage.mjs";
 import { loadToolUsage, unusedSection } from "./orch/tool-usage.mjs";
 import { patrolRepos } from "./keeper.mjs";
@@ -299,21 +297,20 @@ export function limitFromUsage(u, which, nowMs) {
  */
 export function plan({ state, env, usage, nowMs, weekUntil }) {
   const st = state ?? { claude: "pending", codex: "pending" };
-  const cg = decideGate("codex", env, nowMs);
-  const og = decideGate("retro", env, nowMs);   // 모델은 scripts/orch/models.mjs POLICY (2.19.0)
+  const run = env.ALLOW_RUN === "true", codexOn = run && C.readSwitches(env).codex;   // 멈춤·모델·주간 잠금은 엔진의 run: allow 한 곳
   const codexLimit = limitFromUsage(usage, "codex", nowMs);
   const claudeLimit = limitFromUsage(usage, "claude", nowMs);
-  const codexOk = C.codexUsable({ sw: { codex: cg.run }, hasKey: C.hasCodexKey(env), memoUntil: codexLimit, nowMs }).ok;   // 2.150.0: 한 곳 판단
+  const codexOk = C.codexUsable({ sw: { codex: codexOn }, hasKey: C.hasCodexKey(env), memoUntil: codexLimit, nowMs }).ok;   // 2.150.0: 한 곳 판단
   const graceOver = nowMs - Date.parse(weekUntil) > CODEX_GRACE_MS;
   const codex = st.codex !== "done" && codexOk;
   // Claude: 아직 종합 전이거나, 지난 종합 뒤에 Codex 의견이 생길 이번 실행. Codex를 기다리는 중이면(유예 안) Codex가 먼저.
   // final = Codex 의견까지 종합했거나(또는 유예가 끝나 Claude만으로) 확정됨. 확정 전이면 Codex가 생기거나 유예가 끝날 때 다시 종합한다.
   const needClaude = st.claude !== "done" || (!st.final && (st.codex === "done" || codex || graceOver));
-  const claude = needClaude && og.run && !claudeLimit;
+  const claude = needClaude && run && !claudeLimit;
   const done = st.claude === "done" && Boolean(st.final) && !(st.ideasPending?.length) && !st.notifyPending;
   // 이미 종합했고 유예 안이면, 이번 Claude 실행은 Codex 의견이 실제로 나왔을 때만(워크플로가 codex 결과로 거른다).
   const resynth = claude && st.claude === "done" && st.codex !== "done" && !graceOver;
-  return { codex, claude, resynth, claudeArgs: og.args, done, why: [!cg.run ? `Codex: ${cg.reason}` : "", codexLimit ? `Codex 한도(~${codexLimit})` : "", !og.run ? `Claude: ${og.reason}` : "", claudeLimit ? `Claude 한도(~${claudeLimit})` : ""].filter(Boolean).join(" · ") };
+  return { codex, claude, resynth, done, why: [run && !codexOn ? "Codex OFF(ORCH_CODEX)" : "", codexLimit ? `Codex 한도(~${codexLimit})` : "", !run ? env.ALLOW_REASON || "AI를 불러도 되는지 확인하지 못함" : "", claudeLimit ? `Claude 한도(~${claudeLimit})` : ""].filter(Boolean).join(" · ") };
 }
 
 // ---------------------------------------------------------------- prompts
@@ -743,7 +740,7 @@ async function prepare() {
   fs.writeFileSync(path.join(tmp(), "retro-data.json"), JSON.stringify(data));
   fs.writeFileSync(path.join(tmp(), "retro-codex-prompt.md"), codexPrompt(data));
   fs.writeFileSync(path.join(tmp(), "retro-schema.json"), JSON.stringify(CODEX_SCHEMA));
-  for (const [k, v] of Object.entries({ skip: "false", issue: issue?.number ?? "", codex: p.codex, claude: p.claude, resynth: p.resynth, claude_args: p.claudeArgs })) setOutput(k, v);
+  for (const [k, v] of Object.entries({ skip: "false", issue: issue?.number ?? "", codex: p.codex, claude: p.claude, resynth: p.resynth })) setOutput(k, v);
 }
 
 /**
@@ -868,13 +865,12 @@ async function publish() {
   const codex = parseCodex(codexText) ?? (prev.codex === "done" ? parseCodexFromBody(issue?.body) : null);
   const claudeNew = parseClaude(read(".orch/RETRO.json"));
   const claude = claudeNew ?? prevClaude;
-  const until = env.CLAUDE_LIMIT_UNTIL || null;
 
   const state = { ...prev, week: data.week };
   if (codex) { state.codex = "done"; delete state.codexNote; }
   else if (env.CODEX_RAN === "true") state.codexNote = env.CODEX_NOTE || "Codex 실행 실패(한도 또는 오류) — 3시간마다 다시 확인";
   if (claudeNew) { state.claude = "done"; delete state.claudeNote; }
-  else if (env.CLAUDE_RAN === "true") state.claudeNote = until ? `Claude 한도(~${C.kst(until)}) — 3시간마다 다시 확인` : "Claude 실행 실패 — 3시간마다 다시 확인";
+  else if (env.CLAUDE_RAN === "true") state.claudeNote = "Claude 실행 실패 — 3시간마다 다시 확인";
   if (claudeNew && codex) state.final = true;
   if (claudeNew && !codex && Date.now() - Date.parse(data.until) > CODEX_GRACE_MS) state.final = true;
   delete state.wake;   // 2.204.0 이전 기록에 남은 예약 시각
@@ -898,5 +894,5 @@ const saveMark = (claude, codex) => writeMarker("retro-save", { claude: claude ?
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const cmd = { prepare, "claude-prompt": claudePromptCmd, publish }[process.argv[2]];
   if (!cmd) { console.error("usage: retro.mjs prepare|claude-prompt|publish"); process.exit(2); }
-  applyWeeklyLock(process.env).then(cmd).catch((e) => { console.error(e); process.exit(1); });   // 2.103.0: 주간 사용량 잠금
+  cmd().catch((e) => { console.error(e); process.exit(1); });
 }

@@ -33,7 +33,7 @@ jobs:
       codex: ${{ steps.prep.outputs.codex }}
       claude: ${{ steps.prep.outputs.claude }}
       resynth: ${{ steps.prep.outputs.resynth }}
-      claude_args: ${{ steps.prep.outputs.claude_args }}
+      claude_args: ${{ steps.allow.outputs.args }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,6 +42,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: May AI run now (전체 멈춤·모델 스위치·주간 잠금)
+        id: allow
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: allow, model: opus }
+        env:
+          READ_TOKEN: ${{ github.token }}
+          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
+          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
       - name: Check registered projects (docs, engine version, card link)
         continue-on-error: true
         env:
@@ -62,11 +72,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           BOT_PAT: ${{ secrets.BOT_PAT }}   # 등록 실패했던 [idea]를 다시 올릴 때만 씀
           ORCH_HAS_CODEX_KEY: ${{ secrets.CODEX_AUTH_KEY != '' && 'yes' || 'no' }}   # 2.48.0: 값 대신 있다/없다만
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
           ORCH_CODEX: ${{ vars.ORCH_CODEX }}
-          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
+          ALLOW_RUN: ${{ steps.allow.outputs.run }}
+          ALLOW_REASON: ${{ steps.allow.outputs.reason }}
       - uses: actions/upload-artifact@v4
         if: steps.prep.outputs.skip == 'false'
         with:
@@ -233,31 +241,13 @@ jobs:
             ${{ vars.ORCH_CMD_LOCK != 'off' && '--permission-mode dontAsk' || '' }}
             --tools "Read,Write,Glob,Grep,Bash"
             --allowedTools "Read,Glob,Grep,Write,Bash(ls:*),Bash(git log:*),Bash(mkdir:*)"
-      - name: Token use (retro, 실행 요약)
-        id: tokens
-        if: always() && needs.prepare.outputs.claude == 'true'
-        continue-on-error: true
-        run: node scripts/orch/tokens.mjs retro "$RUNNER_TEMP/claude-execution-output.json"
-      - name: Claude weekly usage memo (주간 잠금용, 2.103.0)
+      - name: What this run spent (하루 기록, 주간 사용량 메모)
         if: always() && needs.prepare.outputs.claude == 'true'
         continue-on-error: true
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
-        run: node scripts/orch/weekly-record.mjs "$RUNNER_TEMP/claude-execution-output.json"
-      - name: Upload token record (속도 기록용, 2.90.0)
-        if: always() && steps.tokens.outputs.artifact != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.tokens.outputs.artifact }}
-          path: ${{ runner.temp }}/orch-tokens.json
-          retention-days: 30
-          if-no-files-found: ignore
-      - name: Detect Claude usage limit (reset time)
-        id: limit
-        if: always() && needs.prepare.outputs.claude == 'true'
-        continue-on-error: true
-        run: node scripts/orch/limit.mjs "$RUNNER_TEMP/claude-execution-output.json"
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: spent, role: retro }
       - name: Publish retro
         id: pub
         if: always()
@@ -268,5 +258,4 @@ jobs:
           CLAUDE_RAN: ${{ needs.prepare.outputs.claude }}
           CODEX_RAN: ${{ needs.codex.result != 'skipped' }}
           CODEX_NOTE: ${{ needs.codex.outputs.note }}
-          CLAUDE_LIMIT_UNTIL: ${{ steps.limit.outputs.until }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

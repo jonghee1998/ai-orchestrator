@@ -42,6 +42,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: May AI run now (전체 멈춤·모델 스위치·주간 잠금)
+        id: allow
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: allow, model: sonnet }
+        env:
+          READ_TOKEN: ${{ github.token }}
+          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
+          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
+          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
       - name: Decide
         id: prep
         run: node scripts/orch/idea-review.mjs prepare
@@ -50,11 +60,9 @@ jobs:
           ISSUE: ${{ inputs.issue || github.event.issue.number }}
           FORCE: ${{ inputs.force }}
           ORCH_HAS_CODEX_KEY: ${{ secrets.CODEX_AUTH_KEY != '' && 'yes' || 'no' }}   # 2.48.0: 값 대신 있다/없다만
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
           ORCH_CODEX: ${{ vars.ORCH_CODEX }}
-          ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
+          ALLOW_RUN: ${{ steps.allow.outputs.run }}
+          ALLOW_REASON: ${{ steps.allow.outputs.reason }}
 
       # ---- Codex opinion (read-only sandbox)
       - name: codex CLI 0.177.1 (cache)
@@ -135,16 +143,6 @@ jobs:
         id: cp
         if: steps.prep.outputs.skip == 'false'
         run: node scripts/orch/idea-review.mjs claude-prompt
-        env:
-          READ_TOKEN: ${{ github.token }}   # 2.240.0: 주간 잠금 읽기는 저장소 몫으로
-      - name: Model (idea-review, 모델 정책 models.mjs)
-        id: model
-        if: steps.prep.outputs.skip == 'false'
-        run: node scripts/orch/models.mjs idea-review
-        env:
-          ORCH_SONNET: ${{ vars.ORCH_SONNET }}
-          ORCH_OPUS: ${{ vars.ORCH_OPUS }}
-          ORCH_FABLE: ${{ vars.ORCH_FABLE }}
       - name: Claude opinion and synthesis
         id: claude
         if: steps.prep.outputs.skip == 'false'
@@ -160,30 +158,17 @@ jobs:
           prompt: ${{ steps.cp.outputs.prompt }}
           claude_args: >-
             --max-turns 30
-            ${{ steps.model.outputs.args }}
+            ${{ steps.allow.outputs.args }}
             ${{ vars.ORCH_CMD_LOCK != 'off' && '--permission-mode dontAsk' || '' }}
             --tools "Read,Write,Glob,Grep,Bash"
             --allowedTools "Read,Glob,Grep,Write,Bash(ls:*),Bash(git log:*),Bash(mkdir:*)"
-      - name: Token use (idea-review, 실행 요약)
-        id: tokens
-        if: always() && steps.prep.outputs.skip == 'false'
-        continue-on-error: true
-        run: node scripts/orch/tokens.mjs idea-review "$RUNNER_TEMP/claude-execution-output.json"
-      - name: Claude weekly usage memo (주간 잠금용, 2.103.0)
+      - name: What this run spent (하루 기록, 주간 사용량 메모)
         if: always() && steps.prep.outputs.skip == 'false'
         continue-on-error: true
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
-        run: node scripts/orch/weekly-record.mjs "$RUNNER_TEMP/claude-execution-output.json"
-      - name: Upload token record (속도 기록용, 2.90.0)
-        if: always() && steps.tokens.outputs.artifact != ''
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.tokens.outputs.artifact }}
-          path: ${{ runner.temp }}/orch-tokens.json
-          retention-days: 30
-          if-no-files-found: ignore
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: spent, role: idea-review }
 
       - name: Post opinion
         if: always() && steps.prep.outputs.skip == 'false'

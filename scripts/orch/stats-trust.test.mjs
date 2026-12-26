@@ -11,7 +11,6 @@ import * as C from "./core.mjs";
 import { previousReviews } from "./plan-review.mjs";
 import { latestReview } from "./idea-review.mjs";
 import { summarizeRepo, ideaReviewed } from "../retro.mjs";
-import { planTimeline, logEvents, collectRepo } from "../speed.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPTS = path.join(HERE, "..");
@@ -71,33 +70,6 @@ test("2.157.0 회고 아이디어: 검수됨은 Actions 봇의 검수 기록만(
     assert.equal(ideaReviewed(cs), want, JSON.stringify(cs));
     assert.equal(latestReview(cs) !== null, want, "판정과 같은 답");
   }
-});
-
-test("2.157.0 속도: 진행 기록·감사 수는 믿는 작성자 것만(planTimeline·logEvents·collectRepo)", async () => {
-  const at = (m) => new Date(Date.parse("2026-12-12T00:00:00Z") + m * 60_000).toISOString();
-  const c = (user, m, text) => ({ user, created_at: at(m), body: `${C.LOG_MARK}\n${text}` });
-  const issue = { repo: "o/r", number: 9, title: "[plan] x", created_at: at(0), closed_at: at(60), state: "closed", body: "" };
-  const comments = [c(OWNER, 1, "🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다"), c(STRANGER, 5, "🔁 Step 1 검증 실패: CI 실패: test"),
-    c(FAKE_BOT, 6, "⛔ **중단** (Step 1): 가짜"), c(STRANGER, 7, "🔀 최종 PR #3 충돌"), c(BOT, 40, "🎉 전체 1개 스텝 통과. 자동 반영"), c(OWNER, 55, "🏁 반영")];
-  const p = planTimeline({ issue, comments });
-  assert.deepEqual(p.situations, ["clean"]);
-  assert.equal(p.total, 55);
-  assert.deepEqual(logEvents(comments, "o").map((e) => e.text), ["🚀 시작 — Step 1 구현을 Claude에게 맡겼습니다", "🎉 전체 1개 스텝 통과. 자동 반영", "🏁 반영"]);
-  assert.equal(logEvents(comments, "").length, 1, "[빈 값] 소유자를 모르면 봇 글만");
-  assert.deepEqual(logEvents(null, "o"), []);
-  // collectRepo: 감사 2개 중 하나는 남이 표식을 흉내 → 1라운드(auditRounds 상황 아님)
-  const gh = {
-    all: async (url) => (url.includes("/issues?") ? [{ ...issue, labels: [] }] : url.includes("/comments") ? [...comments, audit(1, BOT, at(2)), audit(2, STRANGER, at(3))] : []),
-    get: async () => null,
-  };
-  const rows = await collectRepo(gh, "o/r", Date.parse(at(0)) - 1, Date.parse(at(120)));
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].auditRounds, 1);
-  assert.ok(!rows[0].situations.includes("auditRounds"));
-  assert.ok(!rows[0].situations.includes("fixRounds") && !rows[0].situations.includes("blocked"));
-  // 둘 다 봇이면 2라운드
-  gh.all = async (url) => (url.includes("/issues?") ? [{ ...issue, labels: [] }] : url.includes("/comments") ? [...comments, audit(1, BOT, at(2)), audit(2, BOT, at(3))] : []);
-  assert.ok((await collectRepo(gh, "o/r", Date.parse(at(0)) - 1, Date.parse(at(120))))[0].situations.includes("auditRounds"));
 });
 
 test("2.157.0 판정 세 곳(계획 감사·아이디어·최종 동기화)과 통계가 같은 봇 기준(core.isActionsBot)", () => {

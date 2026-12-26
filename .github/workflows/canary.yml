@@ -3,23 +3,8 @@
 # engine-stable(모든 프로젝트가 쓰는 엔진)을 옮긴다. 실패하면 허브에 "[canary] 중단" Issue. 본문: scripts/canary.mjs.
 name: canary
 
+# 2026-12-26: 네 프로젝트와 시험장이 모두 새 엔진으로 옮겨 저절로 돌 일이 없다. 옛 엔진(scripts/orch)을 지울 때 같이 지운다.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "scripts/orch/**"
-      - ".github/workflows/engine-*.yml"
-      - ".github/actions/**"
-  # 2.144.1 미리 시험: 엔진을 바꾸는 PM PR(orch:pm, 이 저장소 갈래)은 검수·CI를 기다리는 동안 시험장에서 먼저 돌려 본다.
-  # 통과한 엔진과 합친 main 엔진이 같으면 합친 직후 engine-stable을 바로 옮긴다(예전: 합친 뒤 시험 약 5분).
-  pull_request:
-    types: [labeled, synchronize]
-    paths:
-      - "scripts/orch/**"
-      - ".github/workflows/engine-*.yml"
-      - ".github/actions/**"
-  schedule:
-    - cron: "11,31,51 * * * *"        # 시험 결과 확인(시험장 계획은 보통 30분~1시간)
   workflow_dispatch:
 
 permissions: {}
