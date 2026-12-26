@@ -622,7 +622,7 @@ test("docs W: BOT_PAT.md 사용처 표 = secrets.BOT_PAT 쓰는 워크플로, �
     return { does: cells[2] ?? "", perms: cells[3] ?? "" };
   };
   // codex-lock.mjs: BOT_PAT 으로 /actions/runs/{id} 를 읽어 묵은 잠금 회수 여부를 정한다 → Codex 잠금을 쓰는 워크플로 행은 Actions 읽기
-  const lockSrc = read("scripts/lib/codex-lock.mjs");
+  const lockSrc = read("scripts/orch/codex-lock.mjs");
   assert.ok(lockSrc.includes("/actions/runs/${owner}") && lockSrc.includes("process.env.BOT_PAT"), "codex-lock.mjs 가 BOT_PAT 으로 Actions run 을 읽지 않음 — 이 단언의 전제가 바뀜");
   const lockUsers = actual.filter((f) => fs.readFileSync(path.join(wfDir, f), "utf8").includes("codex-lock.mjs"));
   assert.ok(lockUsers.length > 0, "codex-lock.mjs 를 부르는 워크플로가 없음(검사 대상이 비어 있음)");
