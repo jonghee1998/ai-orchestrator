@@ -33,6 +33,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - uses: jonghee1998/ai-orchestrator/engine@engine-live   # 주간 잠금을 읽는 곳(switches.mjs)은 엔진 하나
+        with: { run: tools }
       - name: Keep patrols awake
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}           # 프로젝트 저장소에 repository_dispatch(Contents 쓰기)

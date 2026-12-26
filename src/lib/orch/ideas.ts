@@ -1,5 +1,5 @@
 // Idea Issues ('[idea] 항목') for the dashboard. Server-only (node:crypto) — never import from a client component.
-// Mirrors the engine: hash = scripts/orch/idea-review.mjs ideaHash, review marker = idea-review.mjs latestReview.
+// Mirrors the engine: hash = scripts/idea-review.mjs ideaHash, review marker = idea-review.mjs latestReview.
 // ideas.test.ts checks the hash against the .mjs original; change them together.
 import { createHash } from "node:crypto";
 import type { Idea, Opinion } from "./model";
@@ -7,7 +7,7 @@ import type { Idea, Opinion } from "./model";
 export const IDEA_PREFIX = "[idea]";
 export const MAX_MINE = 4000;
 const ACTIONS_BOT_ID = 41898282;
-/** scripts/orch/work-source.mjs FOUND_LABEL. */
+/** 옛 엔진의 자동 모드가 찾은 일에 붙인 라벨. */
 const FOUND_LABEL = "orch:found";
 /** First words of scripts/retro.mjs ideaBody. */
 const RETRO_START = "주간 회고에서 올린 개선안입니다";

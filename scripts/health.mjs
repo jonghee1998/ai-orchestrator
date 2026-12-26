@@ -1,9 +1,8 @@
 // 매일 건강검진 (허브 전용, 상황판 2.47.0). health.yml이 부른다(지킴이가 3시간마다·아침 08시 첫 깨우기(2.80.0), 매일 08:29 KST cron이 받침, 2.193.0 PM '사람 판단 필요' 결론 직후 repository_dispatch orch-health).
 // 2026-12-11 진단: 순찰이 하루 1~3번만 돌고 계획 10개가 같은 이유로 멈췄는데, 주 1회 회고 말고는 아무도 몰랐다.
 // 그래서 등록된 모든 저장소를 짧게 본다(읽기만, AI 안 씀):
-//   - 열린 알림 Issue(orch:alert 같은 이유 반복 멈춤 · orch:setup 빠진 설정 · orch:token 토큰 문제) → 빨강
 //   - 지난 24시간 순찰 횟수(orchestrator.yml, 새 엔진은 orch.yml의 정기 실행·지킴이 호출) — 기대 72회, 절반 미만이면 빨강
-//     2.204.0: 지난 24시간에 일시정지가 있었으면(지킴이 기록, pause-log.mjs) 그 시간은 빼고 센다 — 막 풀었을 때 거짓 빨강으로 부르지 않음
+//     2.204.0: 지난 24시간에 일시정지가 있었으면(지킴이 기록, lib/pause.mjs) 그 시간은 빼고 센다 — 막 풀었을 때 거짓 빨강으로 부르지 않음
 //   - 사용자의 답을 기다리는 카드(cards.mjs) → 빨강(물음마다 한 번 주인을 부름)
 //   - 2.204.0: main의 마지막 자동 검사(ci.yml)가 실패한 채 3시간 넘음 → 빨강(그 전엔 노랑)
 //   - 2.219.0: Codex 로그인이 풀림(사용량 기록이 본 것) → 빨강, 그 기록을 못 읽으면 노랑. ORCH_CODEX를 끈 동안은 안 봄
@@ -17,17 +16,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { client, RUN_ACTIVE } from "./orch/github.mjs";
-import { envViolations } from "./orch/doc-sync.mjs";
-import { labelNames, readSwitches } from "./orch/core.mjs";
-import { isoTime, kstDay, kstHour, kst, KST_DAY_START_HOUR } from "./orch/iso-time.mjs";
-import { pauseSpans, patrolLow, inPause } from "./orch/pause-log.mjs";
-import { writeMarker, readMarker } from "./orch/markers.mjs";   // 2.159.0 표식 한 곳
+import { client, RUN_ACTIVE } from "./lib/github.mjs";
+import { envViolations } from "./lib/env-vars.mjs";
+import { isoTime, kstDay, kstHour, kst, KST_DAY_START_HOUR } from "./lib/time.mjs";
+import { pauseSpans, patrolLow, inPause } from "./lib/pause.mjs";
+import { writeMarker, readMarker } from "./lib/markers.mjs";   // 2.159.0 표식 한 곳
 import { askingCards, engineState } from "./cards.mjs";
-import { SETUP_LABEL } from "./orch/setup-check.mjs";
 
 export const HEALTH_LABEL = "orch:health";
-export const ALERT_LABELS = ["orch:alert", SETUP_LABEL, "orch:token"];
 export const PATROL_PER_DAY = 72;
 export const PATROL_LOW_RATIO = 0.5;
 export const MAIN_CI_RUNS = 100;   // 한 번에 읽는 main CI 실행 수(요청 하나). 취소된 실행이 많아도 마지막 판정이 보이게
@@ -47,17 +43,16 @@ const RANK = { info: 0, green: 0, yellow: 1, red: 2 };
 const ICON = { info: "ℹ️", green: "🟢", yellow: "🟡", red: "🔴" };
 /** main 자동 검사가 실패한 채 이 시간이 지나면 🔴. */
 export const RED_AFTER_H = 3;
-// 2.152.0: 시각 읽기는 scripts/orch/iso-time.mjs 한 곳(deploy-verify.mjs도 같은 함수). canary·health.test가 여기서 가져가므로 그대로 내보낸다.
+// 2.152.0: 시각 읽기는 scripts/lib/time.mjs 한 곳(deploy-verify.mjs도 같은 함수). canary·health.test가 여기서 가져가므로 그대로 내보낸다.
 export { isoTime };
 
-export { kstDay };   // 2.159.0: 한국 날짜는 iso-time.mjs 한 곳(health.test가 여기서 가져감)
+export { kstDay };   // 2.159.0: 한국 날짜는 lib/time.mjs 한 곳(health.test가 여기서 가져감)
 
 /** 한 저장소의 읽은 값 → { level, items[] }. 숫자만 보고 정한다. */
-export function judgeRepo({ repo, alerts = [], patrol = null, patrolRecent = null, patrolPause = null, paused = false, asking = [], fails = [], fixed = 0, ended = [], keeper = null, unusedEnv = [], mainCi = null, error = null }) {
+export function judgeRepo({ repo, patrol = null, patrolRecent = null, patrolPause = null, paused = false, asking = [], fails = [], fixed = 0, ended = [], keeper = null, unusedEnv = [], mainCi = null, error = null }) {
   const items = [];
   const add = (level, text, key) => items.push({ level, text, ...(key ? { key } : {}) });
   if (error) add("yellow", `읽기 실패(${error}) — 다음 점검 때 다시 봄`);
-  for (const a of alerts) add("red", `열린 알림: [${a.title}](${a.url})`, `alert:${repo}:${a.url}`);
   if (patrol != null && patrol < PATROL_PER_DAY * PATROL_LOW_RATIO) {
     // 일시정지 중엔 지킴이가 쉬어 순찰이 적은 게 정상 → 🟡(멘션 없음). 최근 6시간이 절반 이상 돌면 회복 중(일시정지 해제 직후·지나간 장애) → 🟡.
     // 2.204.0: 지금은 풀렸어도 지난 24시간에 일시정지가 있었으면 켜져 있던 시간만큼만 기대하고 센다 — 넉넉하면 아무 말도 안 함.
@@ -236,7 +231,7 @@ export function decideNotify(prev, level, nowMs, keys = [], unkeyedRed = 0) {
   const sameDayBack = prev?.level !== "red" && prev?.notifiedDay === kstDay(nowMs) && unkeyedRed === 0 && keys.length > 0 && newKeys(prev, keys).length === 0;
   if (level === "red" && sameDayBack) return null;
   if (level === "red" && (prev?.level !== "red" || prev?.notifiedDay !== kstDay(nowMs))) return "red";
-  // 2.193.0: 오늘 이미 알린 빨강이어도, 이름 붙은 빨강 줄(답을 기다리는 카드·열린 알림)이 새로 생기면 다시 알린다 — 같은 날 두 번째 물음이 내일까지 묻히지 않게.
+  // 2.193.0: 오늘 이미 알린 빨강이어도, 이름 붙은 빨강 줄(답을 기다리는 카드)이 새로 생기면 다시 알린다 — 같은 날 두 번째 물음이 내일까지 묻히지 않게.
   if (level === "red" && newKeys(prev, keys).length) return "red";
   // 답을 기다리는 카드만으로 빨강이었으면 답한 뒤 '다시 이상 없음' 멘션을 또 하지 않는다(부탁마다 알림 한 번). Issue는 다음 빨강이 다시 씀.
   if (level === "green" && prev?.level === "red" && prev?.told !== false && !prev?.askOnly) return "recovered";
@@ -248,7 +243,7 @@ export function nextState(prev, level, kind, nowMs, keys = [], unknown = [], unk
   const told = kind === "red" ? true : level === "red" ? (prev?.level === "red" ? prev.told ?? true : (prev?.toldKeys ?? []).length > 0) : false;
   // toldKeys: 알린 이름 붙은 빨강 줄. 알리면 지금 것 전부, 아니면 앞에 알린 것 중 아직 남은 것(사라졌다 다시 생기면 새로 알림).
   // 읽기 실패한 저장소(unknown)의 앞 열쇠는 '모름'이라 사라진 것으로 치지 않고 남긴다 — 다음 점검이 같은 줄을 🆕로 다시 알리지 않게(#900 검수).
-  const keep = (k) => keys.includes(k) || unknown.some((r) => k.startsWith(`alert:${r}:`) || k.startsWith(`card:${r}#`) || k.startsWith(`mainci:${r}:`) || k === `codex-login:${r}`);
+  const keep = (k) => keys.includes(k) || unknown.some((r) => k.startsWith(`card:${r}#`) || k.startsWith(`mainci:${r}:`) || k === `codex-login:${r}`);
   const carried = (prev?.toldKeys ?? []).filter(keep);
   // 노랑·초록이어도 읽기 실패한 저장소의 앞 열쇠는 남긴다(#903 검수: 유일한 빨강이 읽기 실패로 노랑이 되면 비워져 다음 점검이 같은 멈춤을 다시 알림).
   const toldKeys = kind === "red" ? [...new Set([...keys, ...carried])] : carried;
@@ -259,7 +254,7 @@ export function nextState(prev, level, kind, nowMs, keys = [], unknown = [], unk
   return { level, notifiedDay: kind === "red" ? kstDay(nowMs) : prev?.notifiedDay ?? null, told, toldKeys, ...(askOnly ? { askOnly } : {}) };
 }
 
-/** 2.193.0: 결과에서 이름 붙은 빨강 줄의 열쇠들(답을 기다리는 카드·열린 알림). 숫자가 바뀌는 다른 빨강 줄은 열쇠가 없어 '새 줄' 판단에 안 씀. */
+/** 2.193.0: 결과에서 이름 붙은 빨강 줄의 열쇠들(답을 기다리는 카드). 숫자가 바뀌는 다른 빨강 줄은 열쇠가 없어 '새 줄' 판단에 안 씀. */
 export const redKeys = (results) => results.flatMap((r) => (r.items ?? []).filter((i) => i.level === "red" && i.key).map((i) => i.key));
 /** 2.193.0: 열쇠 없는 빨강 줄 수(순찰 적음 등 숫자가 바뀌는 줄) — 이런 줄이 있으면 같은 날 되돌아온 빨강도 예전처럼 알린다. */
 export const unkeyedRed = (results) => results.reduce((n, r) => n + (r.items ?? []).filter((i) => i.level === "red" && !i.key).length, 0);
@@ -275,7 +270,7 @@ export function reportBody(results, nowMs, state) {
     "", `**전체: ${ICON[lv]} ${lv === "green" ? "이상 없음" : lv === "yellow" ? "볼 것 있음" : "고칠 것 있음"}**`, "",
     "| 프로젝트 | 상태 | 내용 |", "|---|---|---|",
     ...results.map((r) => `| ${r.repo.split("/")[1]} | ${ICON[r.level]} | ${r.items.length ? r.items.map((i) => `${ICON[i.level]} ${i.text.replace(/\|/g, "／")}`).join("<br>") : "이상 없음"} |`),
-    "", `기준: 열린 알림 Issue·Codex 로그인이 풀림·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐·답을 기다리는 카드는 🔴(같은 날 이미 알렸어도 카드·열린 알림 줄이 새로 생기면 🆕로 다시 멘션), 그 뒤 다시 성공 못 한 실행 실패 3건 이상은 🟡, ℹ️는 참고만. 실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 ${FIX_CHECK_MAX}묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요. 회복으로 치는 것은 실패보다 늦게(같은 시각 제외) 만들어진 같은 워크플로(·같은 브랜치)의 성공 실행이 조회 응답에 실제로 있을 때뿐이고, 개수만 있거나 응답이 깨졌으면 실패로 세어요.`,
+    "", `기준: Codex 로그인이 풀림·순찰이 24시간에 ${PATROL_PER_DAY * PATROL_LOW_RATIO}회 미만(단 일시정지 중이거나 최근 ${RECENT_H}시간 순찰이 ${RECENT_PER * PATROL_LOW_RATIO}회 이상이면 🟡)·지킴이 꺼짐·답을 기다리는 카드는 🔴(같은 날 이미 알렸어도 카드·열린 알림 줄이 새로 생기면 🆕로 다시 멘션), 그 뒤 다시 성공 못 한 실행 실패 3건 이상은 🟡, ℹ️는 참고만. 실행 실패는 그 뒤 같은 워크플로가 다시 성공하면(시작 실패는 어느 브랜치든, 그 밖은 같은 브랜치) 빼는데, 이 확인은 최근 실패 묶음부터 최대 ${FIX_CHECK_MAX}묶음까지만 하고 조회가 실패하거나 브랜치를 모르는 실패는 그대로 세어서, 이미 고친 실패가 남아 보일 수 있어요. 밤(23~08시 KST)엔 멘션하지 않고 아침 첫 점검이 알려요. 회복으로 치는 것은 실패보다 늦게(같은 시각 제외) 만들어진 같은 워크플로(·같은 브랜치)의 성공 실행이 조회 응답에 실제로 있을 때뿐이고, 개수만 있거나 응답이 깨졌으면 실패로 세어요.`,
     "지난 24시간에 일시정지가 있었으면 그 시간은 빼고 순찰을 세어요. main의 마지막 자동 검사가 실패한 채면 🟡, 3시간이 넘으면 🔴.",
     "실행 실패 중 PR이 그 실패 뒤에 모두 닫힌(합쳐진 것 포함) 갈래의 것은 '아직 실패'로 세지 않고, 3건 이상이면 ℹ️ 줄로만 보여요. 열린 PR이 남았거나 PR 기록을 확인하지 못한 것은 그대로 실패로 세어요.",
     "", mark(state),
@@ -316,7 +311,6 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
   // 전에는 열린 Issue 조회 하나가 실패하면 순찰·지킴이 점검까지 함께 건너뛰어, 순찰이 멈춘 날에도 '읽기 실패' 🟡만 보였다.
   try {
     const open = (await gh.all(`/repos/${repo}/issues?state=open&per_page=100`)).filter((i) => !i.pull_request);
-    out.alerts = open.filter((i) => labelNames(i).some((n) => ALERT_LABELS.includes(n))).map((i) => ({ title: String(i.title ?? "").slice(0, 80), url: i.html_url }));
     if (E) out.asking = (await askingCards(gh, repo, open, E)).map((c) => ({ ...c, hours: c.at ? Math.floor((nowMs - c.at) / 3600_000) : null }));
   } catch (e) { fail(e); }
   // 상황판 2.146.7: 순찰·실행 실패 조회를 서로 독립시킨다. 한 조회가 실패해도 이미 읽은 것은 버리지 않고,
@@ -507,7 +501,7 @@ async function main() {
   const spans = await readPauses(gh, hubRepo, new Date(now - 2 * DAY).toISOString());
   const results = [];
   for (const r of repos) results.push(await checkRepo(gh, r, now, { hub: r === hubRepo, paused, spans, E, envDir: clones[r] ?? null }));
-  if (readSwitches(env).codex) addCodexLogin(results, await readCodexLogin(gh, hubRepo), hubRepo);   // 일부러 끈 동안에는 Codex를 부르지 않으니 알리지 않는다
+  if (env.ORCH_CODEX !== "off") addCodexLogin(results, await readCodexLogin(gh, hubRepo), hubRepo);   // 일부러 끈 동안에는 Codex를 부르지 않으니 알리지 않는다
   for (const r of results) for (const i of r.items) console.log(`${i.level === "red" ? "::error::" : i.level === "yellow" ? "::warning::" : ""}${r.repo}: ${i.text}`);
   await publish(gh, hubRepo, results, now);
 }

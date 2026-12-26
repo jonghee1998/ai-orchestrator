@@ -1,4 +1,4 @@
-import "./orch/test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값을 지우고 시작
+import "./lib/test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값을 지우고 시작
 // 2.81.0: every *.test.mjs under scripts/ must actually run — in `npm test` or in its own CI step.
 // (A new test file that nobody lists passes CI without ever running; caught while adding final-sync.test.)
 import test from "node:test";
@@ -39,7 +39,7 @@ test("npm test --test-timeout is at least 240000 ms (a whole slow test file must
 test("2.186.0 [구조] ORCH_ 값을 쓰는 시험 파일은 맨 앞에서 test-env.mjs를 불러, node --test로 따로 돌려도 바깥 ORCH_* 값에 흔들리지 않음", () => {
   const need = walk("scripts").filter((f) => /process\.env\.ORCH_|ORCH_[A-Z_]*:/.test(fs.readFileSync(f, "utf8")));
   assert.ok(need.length >= 20, `대상 파일 수 ${need.length}`);
-  const missing = need.filter((f) => !/^(?:#![^\n]*\n)?import "(?:\.\/|\.\.\/)(?:orch\/)?test-env\.mjs";/.test(fs.readFileSync(f, "utf8"))).map((f) => f.split(path.sep).join("/"));
+  const missing = need.filter((f) => !/^(?:#![^\n]*\n)?import "(?:\.\/|\.\.\/)(?:(?:orch|lib)\/)?test-env\.mjs";/.test(fs.readFileSync(f, "utf8"))).map((f) => f.split(path.sep).join("/"));
   assert.deepEqual(missing, [], "맨 앞 줄에 import \"./test-env.mjs\"(위치에 맞는 상대 경로)");
 });
 

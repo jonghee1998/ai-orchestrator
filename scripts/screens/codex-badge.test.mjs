@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { githubFixtures, usageIssuesWithCodex, REPO, REPO2 } from "./fixtures.mjs";
-import { readMarker } from "../orch/markers.mjs";
+import { readMarker } from "../lib/markers.mjs";
 
 const NOW = new Date("2026-12-20T00:00:00Z");
 const codexOf = (issues) => readMarker(issues[0].body, "usage").codex;

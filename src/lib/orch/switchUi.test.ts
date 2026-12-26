@@ -131,28 +131,6 @@ test("2.104.0 SWITCH_HINT: 모든 스위치에 한 줄, 켜짐/꺼짐(일시정�
   assert.equal(Object.keys(SWITCH_HINT).length, FLAG_KEYS.length);
 });
 
-test("2.104.0 SWITCH_HINT 의 '꺼짐' 대체 = 엔진이 실제로 하는 일(core.mjs 직접 호출)", async () => {
-  const { pathToFileURL } = await import("node:url");
-  const path = await import("node:path");
-  type Sw = Record<string, boolean>;
-  type Pick = { model: string; why: string };
-  const C = await (new Function("p", "return import(p)") as (p: string) => Promise<{
-    resolveModel: (p: Pick, sw: Sw) => { model?: string; hold?: string };
-    reviewRoute: (sw: Sw, unavailable: boolean) => string | null;
-    pickImpl: (st: unknown, sw: Sw, now: number) => string;
-    MODEL_HEAVY: string; MODEL_LIGHT: string;
-  }>)(pathToFileURL(path.resolve("scripts/orch/core.mjs")).href);
-  const ON: Sw = { sonnet: true, opus: true, fable: true, codex: true, codexDev: true };
-  assert.equal(C.resolveModel({ model: C.MODEL_LIGHT, why: "" }, { ...ON, sonnet: false }).model, C.MODEL_HEAVY, "Sonnet 꺼짐 → Opus");
-  assert.equal(C.resolveModel({ model: C.MODEL_HEAVY, why: "" }, { ...ON, opus: false }).model, C.MODEL_LIGHT, "Opus 꺼짐 → Sonnet");
-  assert.equal(C.resolveModel({ model: "claude-fable-5-2", why: "" }, { ...ON, fable: false }).model, C.MODEL_HEAVY, "Fable 꺼짐 → Opus");
-  assert.equal(C.reviewRoute({ ...ON, codex: false }, false), "claude", "Codex 검수 꺼짐 → Opus(claude)가 검수");
-  const now = Date.now();
-  const limited = { claudeLimitedUntil: new Date(now + 3600_000).toISOString() };
-  assert.equal(C.pickImpl(limited, ON, now), "codex", "대체 개발 켜짐: Claude 한도면 Codex가 구현");
-  assert.equal(C.pickImpl(limited, { ...ON, codexDev: false }, now), "claude", "대체 개발 꺼짐: Claude가 풀릴 때까지(멈춤)");
-});
-
 // 2.104.4 재발 방지: 화면은 켜짐 한 줄·꺼짐 한 줄(사용자 12-18). 원본 문구가 ' / ' 하나로 정확히 두 조각이어야 한다.
 test("2.104.4 switchHintLines: 모든 스위치가 정확히 두 줄(켜짐/꺼짐, 일시정지는 운영 중/멈춤)", () => {
   for (const k of FLAG_KEYS) {

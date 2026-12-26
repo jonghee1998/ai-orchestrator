@@ -1,6 +1,6 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { screenNotes } from "./scripts/orch/changes.mjs";
+import { screenNotes } from "./scripts/lib/changes.mjs";
 
 /**
  * 보안 헤더(상황판 2.41.0): 모든 화면·API 응답에 붙임. 다른 사이트가 이 화면을 몰래 틀(iframe)에 넣거나,

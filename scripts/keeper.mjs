@@ -12,10 +12,10 @@
 import fs from "node:fs";
 import crypto from "node:crypto";
 import { pathToFileURL } from "node:url";
-import { client, RUN_ACTIVE } from "./orch/github.mjs";
-import { readWeeklyLock } from "./orch/weekly-lock.mjs";
+import { client, RUN_ACTIVE } from "./lib/github.mjs";
+import { engineFile } from "./cards.mjs";
 import { QUIET_UNTIL } from "./health.mjs";
-import { kstWall } from "./orch/iso-time.mjs";   // 2.159.0 한국 시각 한 곳
+import { kstWall } from "./lib/time.mjs";   // 2.159.0 한국 시각 한 곳
 
 export const TICK_MIN = 20;          // 순찰 깨우기 간격
 export const RUN_FOR_MIN = 340;      // 잡 시간 한도(6시간) 안에서 다음 지킴이에게 넘기는 시각
@@ -56,9 +56,10 @@ export function lockLift(prev, cur, nowMs) {
   return { lifted: !!prev?.lock && !!(cur?.read || nowMs >= reset), nextAt: null };
 }
 
-export async function readLock(token, hub, read = readWeeklyLock) {
-  const r = await read({ READ_TOKEN: token, GITHUB_REPOSITORY: hub }).catch(() => ({ lock: "", reading: null }));
-  return { lock: r.lock || "", resetsAt: r.reading?.resetsAt ?? null, read: !!r.reading };
+/** 지금의 주간 잠금. 뜻도 읽는 법도 엔진의 switches.mjs 것(week)이다. */
+export async function readLock(gh, E) {
+  const w = await E.week(gh).catch(() => null);
+  return { lock: !!w?.shut, resetsAt: w?.resetsAt ?? null, read: w?.used != null };
 }
 
 // 2.235.0: 몫이 다 찬 것으로 볼 남은 몫. 0만 보면 2분마다 읽는 사이에 다 찼다 풀린 것을 놓친다(12-24에 엔진 토큰은 1분에 70~130번 씀).
@@ -185,7 +186,7 @@ async function main() {
   const hubRepo = env.GITHUB_REPOSITORY;
   const bot = client(env.BOT_PAT, hubRepo);
   const hub = client(env.GITHUB_TOKEN, hubRepo);
-  const started = Date.now();
+  const E = await engineFile("switches.mjs"), started = Date.now();
   const once = env.KEEPER_ONCE === "1";
   const selfId = Number(env.GITHUB_RUN_ID);
   const myBlob = blobSha(fs.readFileSync(new URL(import.meta.url), "utf8"));
@@ -203,7 +204,7 @@ async function main() {
     if (once) return;
     if ((Date.now() - started) / 60000 + TICK_MIN > RUN_FOR_MIN) break;
     if (n > 0 && await keeperChanged(hub, myText)) { console.log("keeper: 허브 main의 지킴이 코드가 바뀌어 새 지킴이에게 넘김"); break; }
-    await waitForTick({ registry, bot, tickAt: nowMs + TICK_MIN * 60000, lockNow: () => readLock(env.BOT_PAT, registry.hub), locks });
+    await waitForTick({ registry, bot, tickAt: nowMs + TICK_MIN * 60000, lockNow: () => readLock(bot, E), locks });
   }
   // 다음 지킴이. 나는 곧 끝나므로 다음 지킴이가 나를 보고 물러나지 않게 내 번호를 넘긴다.
   await hub.post("/actions/workflows/keeper.yml/dispatches", { ref: "main", inputs: { after: String(selfId) } });

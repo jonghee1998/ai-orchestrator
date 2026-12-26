@@ -33,7 +33,7 @@ jobs:
           ref: main
           persist-credentials: false
           sparse-checkout: |
-            scripts/orch
+            scripts/lib
             docs
       - uses: actions/setup-node@v4
         with:
@@ -92,7 +92,7 @@ jobs:
       - name: Codex login lock
         id: codexlock
         if: steps.codex.outputs.run == 'true'
-        run: node scripts/orch/codex-lock.mjs acquire
+        run: node scripts/lib/codex-lock.mjs acquire
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
           WAIT_MIN: '3'
@@ -118,7 +118,7 @@ jobs:
             rm -f ~/.codex/auth.json; echo "note=로그인 필요" >> "$GITHUB_OUTPUT"; exit 0
           fi
           before=$(sha256sum ~/.codex/auth.json | cut -c1-64)
-          node scripts/orch/codex-limits.mjs "$RUNNER_TEMP/codex-limits.json"
+          node scripts/lib/codex.mjs "$RUNNER_TEMP/codex-limits.json"
           after=$(sha256sum ~/.codex/auth.json 2>/dev/null | cut -c1-64)
           if [ -n "$after" ] && [ "$before" != "$after" ]; then
             openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:CODEX_AUTH_KEY -in ~/.codex/auth.json -out ~/.orch/codex-auth.enc
@@ -143,19 +143,11 @@ jobs:
             | while read -r id; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" --silent || true; done
       - name: Release Codex login lock
         if: always() && steps.codexlock.outputs.held == 'true'
-        run: node scripts/orch/codex-lock.mjs release
+        run: node scripts/lib/codex-lock.mjs release
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
-      # 2.206.0: 방금 잰 실제 한도로 모든 저장소의 한도 메모를 같게 맞춘다. 전에는 퀀트만 옛 시각을 믿어 이틀 동안 검수 59번을 Claude가 대신 했다.
-      - name: Codex limit memo (모든 저장소, 2.206.0)
-        if: steps.codexread.outcome == 'success'
-        continue-on-error: true
-        timeout-minutes: 2   # GitHub 속도 제한으로 오래 기다려도 작업 시간을 다 쓰지 않게. 아래 사용량 표시가 이 메모를 읽으므로 먼저 맞춘다. 못 맞춘 저장소는 3시간 뒤 다시
-        env:
-          BOT_PAT: ${{ secrets.BOT_PAT }}
-        run: node scripts/orch/codex-memo.mjs "$RUNNER_TEMP/codex-limits.json"
       - name: Publish snapshot
-        run: node scripts/orch/usage.mjs publish "$RUNNER_TEMP/usage.jsonl"
+        run: node scripts/lib/usage.mjs publish "$RUNNER_TEMP/usage.jsonl"
         env:
           GH_WRITE_TOKEN: ${{ github.token }}
           PROBE_NOTE: ${{ steps.probe.outputs.note || (steps.probe.outcome == 'failure' && 'Claude 실행 실패' || '') }}

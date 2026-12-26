@@ -15,7 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, webkit } from "playwright";
 import { githubFixtures, usageIssuesWithCodex, waitingCards, contentsBody, FIGURE, FIGURE_PATH, REPO, REPO2, REPO3, REPO4 } from "./fixtures.mjs";
-import { maxVersion, takenVersions } from "../orch/changes.mjs";
+import { maxVersion, takenVersions } from "../lib/changes.mjs";
 import { buildFailures, writeFailures } from "./failures.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");

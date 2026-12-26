@@ -13,13 +13,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: tools }
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      - run: ENGINE_DIR="$ORCH" npm test
       - run: npm run build
       - run: node --test scripts/login-smoke.test.mjs
 
@@ -32,6 +34,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: tools }
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -42,10 +46,7 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-wk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
-      # 2.170.0: 설치는 엔진 공통 scripts/orch/pw-install.sh 한 곳(6분에 끊고, 남은 apt-get·dpkg 정리 뒤 한 번 더 — #847 두 번째가 잠금에 걸려 exit 100).
-      # 두 번째도 실패하면 예전 설치 실패와 똑같이 잡이 실패한다(사파리 사진 검사는 그대로 — 건너뛰지 않음). 재발 방지: pw-install.test·case-fill.test.
-      # 2.178.0: 브라우저용 시스템 패키지(.deb)도 보관한다 — 우분투 미러가 느리면(12-23 퀀트 #671 약 100KB/s) webkit용 140MB를 못 받아 실패.
-      #          열쇠는 러너 이미지(ImageOS·ImageVersion)별, 같은 이미지의 다른 보관본도 꺼내 씀. 못 꺼내도 설치는 그대로 받음.
+      # 브라우저용 시스템 패키지도 보관한다(우분투 미러가 느리면 webkit용을 못 받아 실패한다).
       - name: 시스템 패키지 캐시 키
         id: aptkey
         run: echo "key=orch-apt-${ImageOS:-x}-${ImageVersion:-x}-$(uname -m)" >> "$GITHUB_OUTPUT"
@@ -60,18 +61,17 @@ jobs:
         timeout-minutes: 17
         env:
           PW_APT_CACHE: ~/.orch-apt
-        run: bash scripts/orch/pw-install.sh chromium webkit
+        run: bash "$ORCH/browser.sh" chromium webkit
       - run: npm run build
       - run: npm run screens
         env:
           SCREENS_DIR: .screens
-      # 2.141.0: 사파리(WebKit) 390·360과 크롬 390 사진이 없으면 실패(모든 프로젝트 공통 엔진 검사)
-      - run: node scripts/orch/screens-proof.mjs .screens
-      # 2.106.0: PM 작업 환경은 artifact 내려받기가 막혀 있어 사진을 로그에 글자로 찍는다(폭 390·WebKit, 최대 12장).
-      # 되돌리기: gh api repos/<저장소>/actions/jobs/<잡 id>/logs > log.txt && node scripts/orch/screens-log.mjs in log.txt <폴더>
+      # 사파리(WebKit) 390·360과 크롬 390 사진이 없으면 실패한다
+      - run: node "$ORCH/shots.mjs" .screens
+      # 카드 없이 올린 PR의 사진은 이 로그로 본다: gh api repos/<저장소>/actions/jobs/<잡 id>/logs > log.txt && node scripts/screens/log.mjs in log.txt <폴더>
       - name: 사진을 로그에 찍기
         if: always() && github.event_name == 'pull_request'
-        run: node scripts/orch/screens-log.mjs out .screens
+        run: node scripts/screens/log.mjs out .screens
       - name: Keep screenshots
         if: always()
         uses: actions/upload-artifact@v4

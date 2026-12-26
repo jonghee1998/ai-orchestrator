@@ -1,4 +1,4 @@
-import "./orch/test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
+import "./lib/test-env.mjs";   // 2.186.0: node --test로 이 파일만 돌려도 바깥 ORCH_* 값(엔진 러너가 넣음)을 지우고 시작 — npm test의 --import와 같음
 // deploy.yml '업데이트 세기' 단계를 실제 bash로 돌려 실행 요약이 맞는지 본다 (상황판 2.73.0).
 // 계기: 태그 prod-deployed가 없을 때도 요약이 '마지막 배포 이후 업데이트 10개'라고 거짓으로 적었다.
 import { test } from "node:test";
@@ -70,11 +70,8 @@ function runCount({ tag, commitsAfterTag = 0, every = "10", force = "false", fil
   }
   mkdirSync(join(dir, "scripts"), { recursive: true });
   copyFileSync(new URL("./deploy-verify.mjs", import.meta.url), join(dir, "scripts", "deploy-verify.mjs"));
-  // 2.152.0: deploy-verify.mjs는 시각 읽기를 scripts/orch/iso-time.mjs에서 가져온다(deploy.yml은 저장소 전체를 받음).
-  mkdirSync(join(dir, "scripts", "orch"), { recursive: true });
-  copyFileSync(new URL("./orch/iso-time.mjs", import.meta.url), join(dir, "scripts", "orch", "iso-time.mjs"));
-  copyFileSync(new URL("./orch/github.mjs", import.meta.url), join(dir, "scripts", "orch", "github.mjs"));   // 2.218.0 호출 수 세기
-  copyFileSync(new URL("./orch/changed-paths.mjs", import.meta.url), join(dir, "scripts", "orch", "changed-paths.mjs"));   // 2.223.0 옛 경로까지 뽑기(엔진과 한 벌)
+  mkdirSync(join(dir, "scripts", "lib"));
+  for (const f of ["time", "github", "changed-paths"]) copyFileSync(new URL(`./lib/${f}.mjs`, import.meta.url), join(dir, "scripts", "lib", `${f}.mjs`));
   const out = join(dir, "out"), sum = join(dir, "sum");
   writeFileSync(out, ""); writeFileSync(sum, "");
   execFileSync("bash", ["-e", "-c", countScript()], {
@@ -266,7 +263,7 @@ test("src/ 밖에서 화면 빌드에 들어가는 파일은 모두 화면 파�
   walk(join(root, "src"));
   // 2.196.0: next.config.mjs도 빌드 때 파일을 읽어 화면에 넣는다(패치노트 docs/changes) — src/만 따라가면 못 본다.
   for (const m of readFileSync(join(root, "next.config.mjs"), "utf8").matchAll(/from\s*["']\.\/([^"']+)["']/g)) outside.add(m[1]);
-  assert.ok(outside.has("scripts/orch/changes.mjs"), "next.config가 읽는 모듈");
+  assert.ok(outside.has("scripts/lib/changes.mjs"), "next.config가 읽는 모듈");
   for (const n of readdirSync(join(root, "docs/changes")).filter((f) => f.endsWith(".json"))) outside.add(`docs/changes/${n}`);
   assert.ok(!SCREEN_PATH_RE.test("docs/changes/README.md"));
   assert.ok(outside.has("docs/projects.json"), "지금 알려진 바깥 빌드 입력");

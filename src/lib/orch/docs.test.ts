@@ -622,15 +622,8 @@ test("docs W: BOT_PAT.md 사용처 표 = secrets.BOT_PAT 쓰는 워크플로, �
     const cells = r.split("|").map((c) => c.trim());
     return { does: cells[2] ?? "", perms: cells[3] ?? "" };
   };
-  // pm-unblock.mjs prepare: BOT_PAT 으로 /pulls/{pr}/comments(인라인 리뷰 댓글)를 읽고, 오류는 빈 목록으로 삼킨다
-  const unblockSrc = read("scripts/orch/pm-unblock.mjs");
-  assert.ok(/client\(env\.BOT_PAT/.test(unblockSrc) && unblockSrc.includes("/pulls/${prNum}/comments"), "pm-unblock.mjs 가 BOT_PAT 으로 PR 인라인 댓글을 읽지 않음 — 이 단언의 전제가 바뀜");
-  const unblock = rowOf("engine-pm-unblock.yml");
-  assert.ok(unblock.does.includes("PR 인라인 리뷰 댓글 조회"), "engine-pm-unblock.yml 행 '하는 일'에 'PR 인라인 리뷰 댓글 조회' 없음");
-  assert.ok(unblock.perms.includes("Pull requests 읽기"), "engine-pm-unblock.yml 행 권한에 'Pull requests 읽기' 없음");
-  assert.ok(!unblock.perms.includes("Pull requests 읽기·쓰기"), "engine-pm-unblock.yml 행은 PR을 읽기만 함 — 'Pull requests 읽기·쓰기'로 넓히지 않음");
   // codex-lock.mjs: BOT_PAT 으로 /actions/runs/{id} 를 읽어 묵은 잠금 회수 여부를 정한다 → Codex 잠금을 쓰는 워크플로 행은 Actions 읽기
-  const lockSrc = read("scripts/orch/codex-lock.mjs");
+  const lockSrc = read("scripts/lib/codex-lock.mjs");
   assert.ok(lockSrc.includes("/actions/runs/${owner}") && lockSrc.includes("process.env.BOT_PAT"), "codex-lock.mjs 가 BOT_PAT 으로 Actions run 을 읽지 않음 — 이 단언의 전제가 바뀜");
   const lockUsers = actual.filter((f) => fs.readFileSync(path.join(wfDir, f), "utf8").includes("codex-lock.mjs"));
   assert.ok(lockUsers.length > 0, "codex-lock.mjs 를 부르는 워크플로가 없음(검사 대상이 비어 있음)");
@@ -715,10 +708,6 @@ test("docs T4: PM_HANDOFF 체크리스트 12번 paths·needs 누락 설명 = 엔
   assert.ok(!l12.includes("`ORCH_PARALLEL`을 켜도 한 스텝씩"), "일부 누락만으로 계획 전체가 순차라고 단정함");
   for (const s of ["바로 앞 스텝", "같이 열리지 않", "상한이 2 이상", "하나도 없으면", "2.23.3"]) {
     assert.ok(l12.includes(s), `12번 줄에 '${s}' 가 없음: ${l12}`);
-  }
-  const core = read("scripts/orch/core.mjs");
-  for (const s of ["step.needs ?? (step.id > 1 ? [step.id - 1] : [])", "if (cap < 2) return false;"]) {
-    assert.ok(core.includes(s), `엔진 core.mjs 에 '${s}' 가 없음 — 엔진이 바뀌었으니 PM_HANDOFF 12번을 다시 볼 것`);
   }
 });
 

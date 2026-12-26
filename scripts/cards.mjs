@@ -4,9 +4,11 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 /** 엔진의 { LABEL, readState, spent }. */
-export function engineState(dir = process.env.ORCH) {
+export const engineState = (dir) => engineFile("state.mjs", dir);
+/** 엔진 폴더의 모듈 하나. */
+export function engineFile(name, dir = process.env.ORCH) {
   if (!dir) throw new Error("ORCH(엔진 폴더)가 없음: 워크플로에 engine의 run: tools가 먼저 있어야 함");
-  return import(pathToFileURL(path.join(dir, "state.mjs")).href);
+  return import(pathToFileURL(path.join(dir, name)).href);
 }
 
 const names = (i) => (i.labels ?? []).map((l) => l.name);

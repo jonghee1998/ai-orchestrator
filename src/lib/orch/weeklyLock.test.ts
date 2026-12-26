@@ -1,70 +1,41 @@
 // 2.103.0 Claude 주간 사용량 잠금 — 상황판 쪽 재발 방지.
-// ① weeklyLock.ts(화면) 규칙 = scripts/orch/core.mjs(엔진) 규칙 (같은 값이면 같은 잠금 %·같은 잠김 판정)
+// ① weeklyLock.ts(화면)의 판정 = 엔진 switches.mjs의 판정
 // ② POST claude-cap: 10단위만 저장, 저장한 값 = 다음 GET 화면 값, 엔진을 깨움
 import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
 import Module from "node:module";
-import { WEEKLY_CAP_LABEL, WEEKLY_MEMO_LABEL, HUB_REPO, SANDBOX_REPO, capFor, capValue, parseWeekMemo, pickWeekReading, validCap, weekMemo, weeklyCapSaveText, weeklyLockLines, weeklyLockView, kstShort, type WeekReading } from "./weeklyLock";
+import { WEEKLY_CAP_LABEL, WEEKLY_MEMO_LABEL, HUB_REPO, SANDBOX_REPO, capValue, parseWeekMemo, weekMemo, weeklyCapSaveText, weeklyLockLines, weeklyLockView, kstShort, type WeekReading } from "./weeklyLock";
 import { resetRepoCacheForTest } from "./repoCache";
 import { resetCodexCacheForTest } from "./codexLive";
 import { claudeLive, resetLiveCacheForTest } from "./liveUsage";
 import { resetWeekMemoSyncForTest, syncWeekMemo } from "./weekMemoSync";
 import { writeWeekMemo } from "./github";
 
-type Core = {
-  validCap: (v: unknown) => number | null;
-  capFor: (raw: unknown, nowMs: number) => number;
-  capValue: (pct: unknown, resetsAt: unknown, nowMs: number) => string | null;
-  weekMemo: (r: WeekReading) => string;
-  parseWeekMemo: (d: unknown) => WeekReading | null;
-  pickWeekReading: (rs: unknown[], nowMs: number) => WeekReading | null;
-  weeklyLockReason: (r: WeekReading | null, cap: number, nowMs: number) => string | null;
-  WEEKLY_CAP_STEPS: number[];
-  WEEKLY_CAP_DEFAULT: number;
-  WEEKLY_CAP_LABEL: string;
-  WEEKLY_MEMO_LABEL: string;
-};
-async function core(): Promise<Core> {
-  const { pathToFileURL } = await import("node:url");
-  return (new Function("p", "return import(p)") as (p: string) => Promise<Core>)(pathToFileURL(path.resolve("scripts/orch/core.mjs")).href);
-}
-
 const NOW = Date.parse("2026-12-18T06:00:00Z");
 const RESET = "2026-12-24T15:00:00.000Z";
 const iso = (min: number) => new Date(NOW + min * 60_000).toISOString();
 
-test("2.103.0 화면 규칙 = 엔진 규칙(10단위·초기화 후 50·메모 형식·최신 기록 고르기·잠김 판정)", async () => {
-  const C = await core();
-  assert.equal(C.WEEKLY_CAP_LABEL, WEEKLY_CAP_LABEL);
-  assert.equal(C.WEEKLY_MEMO_LABEL, WEEKLY_MEMO_LABEL);
-  assert.equal(C.WEEKLY_CAP_DEFAULT, 50);
-  const caps: unknown[] = [0, 5, 10, "10", 20, 49, 50, 55, 60, 70, 80, 90, 100, 110, "abc", "", null, undefined, " 30 ", "50%", 50.5, -10];
-  for (const v of caps) assert.equal(validCap(v), C.validCap(v), `validCap(${JSON.stringify(v)})`);
-  const nows = [NOW, Date.parse(RESET) - 1, Date.parse(RESET), Date.parse(RESET) + 1, NOW - 9 * 24 * 3600_000];
-  const raws = ["", `70@${RESET}`, `55@${RESET}`, `30@${iso(-1)}`, `100@${RESET}`, "70", `70@${new Date(NOW + 9 * 24 * 3600_000).toISOString()}`, "abc@x"];
-  for (const n of nows) for (const r of raws) assert.equal(capFor(r, n), C.capFor(r, n), `capFor(${r}, ${n})`);
-  for (const p of [10, 55, 70, "abc"]) for (const r of [RESET, null, iso(-1), "x"]) assert.equal(capValue(p, r, NOW), C.capValue(p, r, NOW), `capValue(${p}, ${r})`);
-  const readings: WeekReading[] = [
-    { pct: 63.4, resetsAt: RESET, checkedAt: iso(-5) },
-    { pct: 40, resetsAt: RESET, checkedAt: iso(-60) },
-    { pct: 100, resetsAt: iso(-60), checkedAt: iso(-3 * 24 * 60) },
-    { pct: 90, resetsAt: RESET, checkedAt: iso(30) },
+// 자동 검사에서만 돈다(엔진 폴더 ORCH가 있을 때). 엔진 switches.mjs가 GitHub 라벨에서 읽는 답과 상황판이 보여 주는 답이 같아야 한다.
+test("주간 잠금: 상황판의 판정 = 엔진의 판정", { skip: !process.env.ENGINE_DIR && "엔진 폴더 없음" }, async () => {
+  const { pathToFileURL } = await import("node:url");
+  type Week = (gh: { get: (p: string) => Promise<unknown> }, now: number) => Promise<{ limit: number; used: number | null; resetsAt: string | null; shut: boolean }>;
+  const { week } = await (new Function("p", "return import(p)") as (p: string) => Promise<{ week: Week }>)(pathToFileURL(path.join(process.env.ENGINE_DIR!, "switches.mjs")).href);
+  const far = new Date(NOW + 9 * 24 * 3600_000).toISOString(), registry = { content: Buffer.from(JSON.stringify({ projects: [{ repo: "o/a" }, { repo: "o/b" }] })).toString("base64") };
+  const caps = ["", `50@${RESET}`, `60@${RESET}`, `70@${RESET}`, `100@${RESET}`, `30@${iso(-1)}`, "70", "abc@x"];
+  const sets: WeekReading[][] = [
+    [], [{ pct: 63.4, resetsAt: RESET, checkedAt: iso(-5) }], [{ pct: 40, resetsAt: RESET, checkedAt: iso(-60) }, { pct: 63.4, resetsAt: RESET, checkedAt: iso(-5) }],
+    [{ pct: 100, resetsAt: iso(-60), checkedAt: iso(-3 * 24 * 60) }, { pct: 60, resetsAt: RESET, checkedAt: iso(-9) }], [{ pct: 99, resetsAt: far, checkedAt: iso(-9) }],
   ];
-  for (const r of readings) {
-    assert.equal(weekMemo(r), C.weekMemo(r));
-    assert.deepEqual(parseWeekMemo(weekMemo(r)), C.parseWeekMemo(C.weekMemo(r)));
-  }
-  for (const set of [readings, readings.slice(1), readings.slice(2), [readings[1], readings[0]], []]) {
-    assert.deepEqual(pickWeekReading(set, NOW), C.pickWeekReading(set, NOW));
-  }
-  // 잠김 판정: 화면의 locked = 엔진이 잠금 이유를 만드는지
-  for (const cap of [`50@${RESET}`, `60@${RESET}`, `70@${RESET}`, "", `30@${iso(-1)}`]) {
-    for (const set of [readings, readings.slice(1), readings.slice(2)]) {
-      const v = weeklyLockView(cap, set, NOW);
-      assert.equal(v.cap, C.capFor(cap, NOW));
-      assert.equal(v.locked, C.weeklyLockReason(C.pickWeekReading(set, NOW), C.capFor(cap, NOW), NOW) !== null, `${cap} ${JSON.stringify(set)}`);
-    }
+  for (const cap of caps) for (const set of sets) {
+    const memos = [set[0], set[1]], gh = { get: async (p: string): Promise<unknown> => {
+      if (p.includes("/contents/")) return registry;
+      const d = p.includes(encodeURIComponent(WEEKLY_CAP_LABEL)) ? cap : p.startsWith("/repos/o/a/") && memos[0] ? weekMemo(memos[0]) : p.startsWith("/repos/o/b/") && memos[1] ? weekMemo(memos[1]) : "";
+      if (!d) throw Object.assign(new Error("404"), { status: 404 });
+      return { description: d };
+    } };
+    const e = await week(gh, NOW), v = weeklyLockView(cap, memos, NOW);
+    assert.deepEqual([v.cap, v.reading?.pct ?? null, v.reading?.resetsAt ?? null, v.locked], [e.limit, e.used, e.resetsAt, e.shut], `${cap} ${JSON.stringify(set)}`);
   }
 });
 
