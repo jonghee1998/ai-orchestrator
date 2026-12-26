@@ -8,12 +8,12 @@ const b = (l) => l.map((x) => `Bash(${x}:*)`);
 export const MODES = {
   make: {
     allow: ["Edit", "Write", ...READ, "Task", "Agent", ...b(["npm", "npx", "node", "python3", "python", "ls", "cat", "mkdir", "echo", "printf", "head", "tail", "grep", "wc", "cd", "git status", "git diff", "git log", "git add", "git rm", "git commit"])],
-    deny: ["ScheduleWakeup", "CronCreate", ...b(["rm", "rmdir", "mv", "cp"])],
+    deny: b(["rm", "rmdir", "mv", "cp"]),
     permission: "acceptEdits", turns: 200, minutes: 50,
   },
   review: {
     allow: [...READ, "Write", ...b(["git diff", "git log", "git show", "npm test", "npm run", "npx tsc", "node", "pytest", "python -m pytest", "python3", "ls", "mkdir"])],
-    deny: ["Edit", "ScheduleWakeup", "CronCreate", ...b(["rm", "rmdir", "mv", "cp", "git add", "git commit"])],
+    deny: ["Edit", ...b(["rm", "rmdir", "mv", "cp", "git add", "git commit"])],
     permission: "dontAsk", turns: 80, minutes: 15,
   },
 };
@@ -22,6 +22,7 @@ const PASS = ["PATH", "HOME", "USER", "LANG", "TMPDIR", "RUNNER_TEMP", "VIRTUAL_
 export function args(mode, resume) {
   const m = MODES[mode];
   return ["-p", "--output-format", "stream-json", "--verbose", "--model", MODEL, "--max-turns", String(m.turns), "--permission-mode", m.permission,
+    "--tools", [...new Set(m.allow.map((x) => x.split("(")[0]))].join(","),   // 못 쓰는 도구는 보여 주지도 않는다
     "--allowedTools", m.allow.join(","), "--disallowedTools", m.deny.join(","), ...(resume ? ["--resume", resume] : [])];
 }
 

@@ -8,24 +8,21 @@ const runName = /^card #(\d+) /;
 const LOST_MS = 4 * 60_000;   // 깨운 실행이 목록에 보이기까지 기다려 주는 시간
 const MAX_TRIES = 3;
 
-/** 카드 하나에 할 일. 순수 함수라 표로 시험한다. busy: 이 저장소에서 다른 카드가 일하는 중. */
-export function decide({ labels, open, state, active, busy, now }) {
+/** 카드 하나에 할 일. 순수 함수라 표로 시험한다. 카드끼리는 기다리지 않는다: 같은 곳을 고쳤으면 나중 것이 합칠 때 새 main에 맞춘다. */
+export function decide({ labels, open, state, active, now }) {
   const has = (l) => labels.includes(LABEL[l]);
   if (has("cancel") || (!open && has("run"))) return "cancel";
   if (!open) return "none";
   const mine = state?.phase === "ask";              // 엔진이 여쭤보고 기다리는 중
   if (has("human") && !mine) return active || has("run") ? "halt" : "none";   // 사용자가 직접 멈춤: 그 라벨을 떼기 전에는 다시 시작하지 않는다
-  if (mine) return has("go") || (has("photoOk") && state.ask?.kind === "photo") ? (busy ? "none" : "answer") : "none";
+  if (mine) return has("go") || (has("photoOk") && state.ask?.kind === "photo") ? "answer" : "none";
   if (active) return "none";
   if (state?.until && state.until > now) return "none";
-  if (!has("run")) return has("go") && !busy ? "start" : "none";
+  if (!has("run")) return has("go") ? "start" : "none";
   if (now - (state?.sent ?? 0) < LOST_MS) return "none";
   if ((state?.tries ?? 0) >= MAX_TRIES) return "lost";
-  return busy ? "none" : "resume";
+  return "resume";
 }
-
-/** 자리를 쥔 카드인가: 일하는 중이거나 곧 이어 갈 것. 여쭙고 기다리거나 한도를 기다리는 카드는 자리를 비운다. */
-const holds = (c, now) => c.open && (c.active || (c.labels.includes(LABEL.run) && !c.labels.includes(LABEL.human) && c.state?.phase !== "ask" && !(c.state?.until > now)));
 
 export async function wake(gh, n, s, phase, now = Date.now()) {
   if (s.held) { s.waited += now - s.held; delete s.held; }   // 멈춰 있던 때는 일한 시간이 아니다
@@ -48,7 +45,7 @@ export async function desk(gh, { owner, now = Date.now(), log = console.log }) {
   }
   for (const c of cards) c.active = c.active.length ? c.active : null;
   for (const c of cards) {
-    const act = decide({ ...c, now, busy: cards.some((o) => o !== c && holds(o, now) && (o.active || o.n < c.n || !c.labels.includes(LABEL.run))) });
+    const act = decide({ ...c, now });
     if (act !== "none") log(`#${c.n}: ${act}`);
     try { await ACTS[act]?.(gh, c, { owner, now }); } catch (e) { log(`::warning::#${c.n} ${act}: ${e.message}`); }
   }
@@ -61,7 +58,6 @@ const ACTS = {
     const { card, problems } = parseCard(c.issue.title, c.issue.body);
     const s = !c.state || ["done", "cancelled"].includes(c.state.phase) ? { ...newState(now), comment: c.state?.comment } : c.state;   // 다시 연 카드는 처음부터
     if (problems.length) return ask(gh, c.n, s, "card", `카드에 고칠 곳이 있어 시작하지 않았어요.\n${problems.map((p) => `- ${p}`).join("\n")}\n\n고친 뒤 \`${LABEL.go}\`를 붙여 주세요.`);
-    c.labels.push(LABEL.run); c.state = s;
     if (route(card.answers).askBefore && !s.ok.before) return ask(gh, c.n, s, "before", `저장된 것의 모양이 바뀌는 일이라 만들기 전에 여쭤요.\n- 되돌리는 법: ${card.why.store}\n\n이대로 좋으면 \`${LABEL.go}\`를 붙여 주세요.`);
     note(s, "만들기 시작");
     await gh.label(c.n, [LABEL.run], [LABEL.go]);
@@ -69,7 +65,6 @@ const ACTS = {
   },
   async answer(gh, c, { owner, now }) {
     const s = c.state, { kind, at } = s.ask, said = owned(c.comments, owner, at);
-    c.labels = [...c.labels.filter((l) => ![LABEL.human, LABEL.go].includes(l)), LABEL.run];
     s.waited += now - at; delete s.ask; s.tries = 0;
     if (kind === "card") { s.phase = "make"; delete s.ok.before; }
     if (said) { s.said = [s.said, said].filter(Boolean).join("\n\n").slice(-6000); s.findings = []; delete s.reuse; s.round = Math.min(s.round, MAX_ROUNDS); }
@@ -98,7 +93,6 @@ const ACTS = {
     await stopRuns(gh, c);
     if (c.state) { Object.assign(c.state, { sent: 0, tries: 0, held: c.state.held ?? Date.now() }); await saveState(gh, c.n, note(c.state, "사용자가 멈춤")); }
     await gh.label(c.n, [], [LABEL.run, LABEL.go]);   // 그래서 멈춤을 떼기만 해서는 다시 시작하지 않는다
-    c.labels = c.labels.filter((l) => ![LABEL.run, LABEL.go].includes(l));
   },
   async cancel(gh, c, { now }) {
     await stopRuns(gh, c);
@@ -107,6 +101,5 @@ const ACTS = {
     if (c.state) { Object.assign(c.state, { phase: "cancelled", end: now }); await saveState(gh, c.n, note(c.state, "취소함. 합친 것은 없어요")); }
     await gh.label(c.n, [], [LABEL.run, LABEL.go, LABEL.human, LABEL.photo, LABEL.cancel]);
     if (c.open) await gh.patch(`/issues/${c.n}`, { state: "closed", state_reason: "not_planned" });
-    c.labels = []; c.open = false;
   },
 };

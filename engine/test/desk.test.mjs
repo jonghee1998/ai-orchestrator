@@ -6,12 +6,11 @@ import { reviewersOf } from "../scope.mjs";
 import { CARD } from "./fixture.mjs";
 
 const NOW = 1e12, st = (o) => ({ ...newState(NOW - 1e6), ...o });
-const d = (o) => decide({ labels: [], open: true, state: null, active: null, busy: false, now: NOW, ...o });
+const d = (o) => decide({ labels: [], open: true, state: null, active: null, now: NOW, ...o });
 test("다음에 할 일 표", () => {
   const run = ["orch:run"], go = ["orch:go"], active = [{}];
   for (const [want, o] of [
     ["start", { labels: go }],
-    ["none", { labels: go, busy: true }],
     ["none", { labels: run, active, state: st() }],
     ["resume", { labels: run, state: st({ sent: NOW - 6e5 }) }],
     ["none", { labels: run, state: st({ sent: NOW - 1e4 }) }],
@@ -68,11 +67,10 @@ const issue = (number, body, ...labels) => ({ number, title: "카드", body, sta
 const names = (i) => i.labels.map((l) => l.name).sort();
 const go = (gh, now = NOW) => desk(gh, { owner: "me", now, log: () => {} });
 
-test("한 번에 하나만 시작하고, 나머지는 차례를 기다린다", async () => {
+test("맡긴 카드는 서로 기다리지 않고 함께 돈다", async () => {
   const a = issue(1, CARD, "orch:go"), b = issue(2, CARD, "orch:go"), gh = fake([a, b]);
   await go(gh); await go(gh);
-  assert.deepEqual(gh.log, ["run 1 make"]);
-  assert.deepEqual([names(a), names(b)], [["orch:run"], ["orch:go"]]);
+  assert.deepEqual(gh.log, ["run 1 make", "run 2 make"]);
 });
 test("카드가 틀리면 시작하지 않고 무엇이 빠졌는지 알린다", async () => {
   const a = issue(1, "아무 글", "orch:go"), gh = fake([a]);
@@ -124,12 +122,6 @@ test("남이 쓴 카드는 라벨이 붙어도 하지 않는다", async () => {
   const gh = fake([{ number: 1, state: "open", title: "t", body: CARD, user: { login: "other" }, labels: [{ name: "orch:go" }] }]);
   await desk(gh, { owner: "me", now: NOW, log() {} });
   assert.deepEqual(gh.log, []);
-});
-test("한도에 둘이 걸려도 풀리면 하나씩 이어 간다", async () => {
-  const card = (number) => ({ number, state: "open", title: "t", body: CARD, labels: [{ name: "orch:run" }], comments: [{ id: 90 + number, user: { login: "me" }, body: render(st({ until: NOW - 1 }), NOW), created_at: new Date(NOW - 1e5).toISOString() }] });
-  const gh = fake([card(1), card(2)]);
-  await desk(gh, { owner: "me", now: NOW, log() {} });
-  assert.deepEqual(gh.log.filter((l) => l.startsWith("run")), ["run 1 make"]);
 });
 test("직접 멈춘 일은 멈춤을 떼고 orch:go까지 붙여야 다시 한다", async () => {
   const issues = [{ number: 1, state: "open", title: "t", body: CARD, labels: [{ name: "orch:run" }, { name: "orch:human" }], comments: [{ id: 9, user: { login: "me" }, body: render(st({ phase: "settle" }), NOW), created_at: new Date(NOW - 1e6).toISOString() }] }];
