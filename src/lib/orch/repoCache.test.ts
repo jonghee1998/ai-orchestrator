@@ -233,3 +233,20 @@ test("2.92.2: an incomplete fresh read does not drop an entry stored by a newer 
   assert.equal(tagOf(next.view), "newer");
   resetRepoCacheForTest();
 });
+
+test("GitHub 몫이 찬 결과는 풀리는 시각까지, 길어도 10분 다시 쓰고 fresh는 바로 다시 읽는다", async () => {
+  for (const [wait, hold] of [[300_000, 300_000], [3_000_000, 600_000]]) {
+    resetRepoCacheForTest(); clock = 1_000_000;
+    const until = clock + wait;
+    let n = 0;
+    const read = async () => ({ view: view("o/a", `v${++n}`, { plansError: "제한" }), complete: false, limitedUntil: until });
+    const get = async (force = false) => tagOf((await readRepoCached("o/a", ENV, { read, nowMs, force })).view);
+    assert.equal(await get(), "v1");
+    clock += hold - 1;
+    assert.equal(await get(), "v1", "그때 읽은 결과 그대로");
+    clock += 1;
+    assert.equal(await get(), "v2", "시간이 지나면 다시 읽음");
+    assert.equal(await get(true), "v3", "fresh는 바로 다시 읽음");
+  }
+  resetRepoCacheForTest();
+});
