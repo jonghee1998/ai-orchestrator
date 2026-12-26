@@ -42,7 +42,7 @@ runs:
       shell: bash
       run: bash "$GITHUB_ACTION_PATH/setup.sh"
     - id: step
-      if: !contains('setup tools login', inputs.run)
+      if: contains('setup tools login', inputs.run) == false
       shell: bash
       run: node "$GITHUB_ACTION_PATH/main.mjs" "$STEP"
       env: { STEP: "${{ inputs.run }}", MODEL: "${{ inputs.model }}", ROLE: "${{ inputs.role }}", FILE: "${{ inputs.file || format('{0}/claude-execution-output.json', runner.temp) }}" }
