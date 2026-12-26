@@ -30,8 +30,7 @@ export function activeAgents(runs: OrchRun[], switchesByRepo: Record<string, Swi
 
   for (const r of runs) {
     const base = { repo: r.repo, number: r.number, url: r.url, goal: r.goal, name: r.name, step: r.step, total: r.total };
-    if (r.status === "finalizing" && r.screenWait) { byId("user").items.push({ ...base, activity: "사진 확인 대기" }); continue; }
-    if (r.status === "blocked") { byId("user").items.push({ ...base, activity: "멈춤 확인 필요" }); continue; }
+    if (r.waits || r.status === "blocked") { byId("user").items.push({ ...base, activity: r.waits ?? r.statusLabel }); continue; }
     if (r.held || !(r.status in ACTIVITY)) continue;
     byId(workingModel("opus", switchesByRepo[r.repo] ?? DEFAULT_SWITCHES)).items.push({ ...base, activity: ACTIVITY[r.status]! });
   }

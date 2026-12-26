@@ -1074,7 +1074,7 @@ try {
     if (unknown < 2) problems.push(`${P}: '확인 불가' 가 ${unknown}번뿐(두 번 이상이어야 함)`);
     if (!checked.includes("지난 기록은 초기화 시각이 지나 표시하지 않음")) problems.push(`${P}: usage-codex-checked 줄에 이유가 없음 (${checked.slice(0, 120)})`);
   };
-  /** 기준 저장소에 기다리는 카드 #14·#15 를 더하고 캐시를 새로 채운 뒤 fn 을 돌리고, 끝나면 반드시 지우고 다시 채운다. */
+  /** 기준 저장소에 기다리는 카드 #14·#15·#16 을 더하고 캐시를 새로 채운 뒤 fn 을 돌리고, 끝나면 반드시 지우고 다시 채운다. */
   const withWaitingCards = async (pg, fn) => {
     const { issues, comments } = waitingCards(new Date());
     const paths = Object.entries(comments).map(([n, body]) => [`/repos/${REPO}/issues/${n}/comments`, body]);
@@ -1101,7 +1101,13 @@ try {
     const a = await read(14), b = await read(15);
     for (const want of ["대기 · 구현 중", "Claude 사용량 한도", "Claude 한도가 풀리면 자동으로 이어감"]) if (!a.text.includes(want)) problems.push(`${P}: #14 카드에 '${want}' 이 없음 (${a.text.slice(0, 120)})`);
     if (a.badge.includes("text-danger")) problems.push(`${P}: #14 배지가 빨간색(text-danger)임 (${a.badge})`);
-    if (!b.text.includes("답을 기다림")) problems.push(`${P}: #15 카드에 '답을 기다림' 이 없음 (${b.text.slice(0, 120)})`);
+    for (const want of ["답을 기다림", "어느 색으로 할까요?", "채팅에서 답하면 이어서 진행"]) if (!b.text.includes(want)) problems.push(`${P}: #15 카드에 '${want}' 이 없음 (${b.text.slice(0, 160)})`);
+    const c = await read(16);
+    for (const want of ["대기 · 시작 전", "이번 주 사용량 60%가 잠금 60%에 닿아", "풀리면 자동으로 시작"]) if (!c.text.includes(want)) problems.push(`${P}: #16 카드에 '${want}' 이 없음 (${c.text.slice(0, 160)})`);
+    fs.mkdirSync(OUT, { recursive: true });
+    const file = path.join(OUT, "briefing-waiting-390.png");
+    await shoot(pg, { path: file, fullPage: true });
+    shots.push(path.relative(ROOT, file));
     if (!b.badge.includes("text-danger")) problems.push(`${P}: #15 배지가 빨간색(text-danger)이 아님 (${b.badge})`);
     const head = ((await pg.getByTestId("orch-decisions").locator("h2").first().textContent()) ?? "").replace(/\s+/g, " ");
     const count = /·\s*(\S+)\s*$/.exec(head)?.[1];
@@ -1109,7 +1115,7 @@ try {
     if (await pg.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) problems.push(`${P}: 가로 넘침`);
     await pg.goto(`${base}/agents`);
     // 사용자 차례인 작업은 작은 글이 '나 · '로 시작한다
-    const mine = pg.getByTestId("orch-agent-work").filter({ hasText: /나 · (멈춤 확인 필요|사진 확인 대기)/ });
+    const mine = pg.getByTestId("orch-agent-work").filter({ hasText: /나 · / });
     try { await mine.first().waitFor({ state: "visible", timeout: 15000 }); }
     catch { problems.push(`${P}: /agents 에 사용자 차례('나 · …') 작업이 보이지 않음`); return; }
     const user = (await mine.allTextContents()).join(" ").replace(/\s+/g, " ");
@@ -1123,7 +1129,7 @@ try {
     }
     try { await withCodexUsage(page, "expired", () => checkCodexExpired(page)); }
     catch (e) { problems.push(`[agents-codex-expired] chrome 확인 실패: ${String(e?.message ?? e).split("\n")[0]}`); }
-    // 저절로 이어질 카드(#14)는 결정 필요 목록에 남아도 숫자에 세지 않고, 답을 기다리는 카드(#15)는 빨간 배지로 센다.
+    // 저절로 이어질 카드(#14·#16)는 결정 필요 목록에 남아도 숫자에 세지 않고, 답을 기다리는 카드(#15)는 빨간 배지로 센다.
     try { await withWaitingCards(page, () => checkWaitingCards(page)); }
     catch (e) { problems.push(`[briefing-waiting] chrome 확인 실패: ${String(e?.message ?? e).split("\n")[0]}`); }
     await page.setViewportSize({ width: 390, height: 844 });

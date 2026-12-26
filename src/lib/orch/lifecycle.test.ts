@@ -28,38 +28,37 @@ const steps = (...states: RunStep["state"][]): RunStep[] => states.map((state, i
 function run(over: Partial<OrchRun>): OrchRun {
   return {
     steps: steps("passed", "current", "pending"), repo: "o/r", number: 1, url: "u", goal: "g", name: over.goal ?? "g", status: "waiting", statusLabel: "",
-    step: 2, nowSteps: [2], total: 3, passed: 1, pr: null, finalPr: null, retries: 0, maxRetries: 3, held: null, reason: null, updatedAt: null,
+    step: 2, nowSteps: [2], total: 3, passed: 1, pr: null, finalPr: null, retries: 0, held: null, reason: null, updatedAt: null,
     needsUser: false, next: "", phase: null, ...over,
   };
 }
 
 test("runPosition: status mapping", () => {
   assert.deepEqual(runPosition(run({ status: "waiting", step: null })), { stage: 2, sub: "2.9", label: "시작 대기" });
-  assert.deepEqual(runPosition(run({ status: "waiting", held: "OFF" })), { stage: 2, sub: "2.9", label: "ON/OFF 대기" });
+  assert.deepEqual(runPosition(run({ status: "waiting", held: "OFF", statusLabel: "대기 · 시작 전" })), { stage: 2, sub: "2.9", label: "대기 · 시작 전" });
   assert.deepEqual(runPosition(run({ status: "implementing" })), { stage: 3, sub: "3.7", label: "구현 중 · Step 2/3" });
   assert.deepEqual(runPosition(run({ status: "reviewing" })), { stage: 3, sub: "3.10", label: "검수 중 · Step 2/3" });
-  assert.deepEqual(runPosition(run({ status: "fixing", retries: 1, maxRetries: 3 })), { stage: 3, sub: "3.13", label: "자동 수정 중 · Step 2/3 · 수정 1/3" });
+  assert.deepEqual(runPosition(run({ status: "fixing", retries: 1 })), { stage: 3, sub: "3.13", label: "자동 수정 중 · Step 2/3 · 수정 1번째" });
   assert.deepEqual(runPosition(run({ status: "finalizing" })), { stage: 4, sub: "4.3", label: "통합 검사 중" });
   assert.deepEqual(runPosition(run({ status: "done" })), { stage: 4, sub: "4.8", label: "완료" });
   assert.equal(runPosition(run({ status: "cancelled" })), null);
 });
 
-test("runPosition: 사진 확인 대기는 4.7, screenWait가 없으면 4.3", () => {
-  for (const screenWait of ["ask", "labeled"] as const) {
-    assert.deepEqual(runPosition(run({ status: "finalizing", screenWait })), { stage: 4, sub: "4.7", label: "사진 확인 대기" });
-  }
-  for (const screenWait of [null, undefined]) {
-    assert.deepEqual(runPosition(run({ status: "finalizing", screenWait })), { stage: 4, sub: "4.3", label: "통합 검사 중" });
-  }
+test("runPosition: 답을 기다리면 무엇을 기다리는지, 마무리에서는 4.7 시작 전에는 2.8", () => {
+  assert.deepEqual(runPosition(run({ status: "finalizing", waits: "사진 확인 대기" })), { stage: 4, sub: "4.7", label: "사진 확인 대기" });
+  assert.deepEqual(runPosition(run({ status: "finalizing", waits: null })), { stage: 4, sub: "4.3", label: "통합 검사 중" });
+  assert.deepEqual(runPosition(run({ status: "waiting", waits: "시작 전 확인", statusLabel: "시작 전 확인" })), { stage: 2, sub: "2.8", label: "시작 전 확인" });
+  assert.deepEqual(runPosition(run({ status: "waiting", approve: "h", statusLabel: "멈춘 뒤 시작 안 함" })), { stage: 2, sub: "2.8", label: "멈춘 뒤 시작 안 함" });
+  assert.deepEqual(runPosition(run({ status: "blocked", waits: "답을 기다림", statusLabel: "답을 기다림" })), { stage: 3, sub: "3.12", label: "답을 기다림" });
 });
 
 test("runPosition: held가 있으면 label 앞에 '대기 · '", () => {
   const held = "Claude 사용량 한도";
   assert.deepEqual(runPosition(run({ status: "implementing", held })), { stage: 3, sub: "3.7", label: "대기 · 구현 중 · Step 2/3" });
   assert.deepEqual(runPosition(run({ status: "reviewing", held })), { stage: 3, sub: "3.10", label: "대기 · 검수 중 · Step 2/3" });
-  assert.deepEqual(runPosition(run({ status: "fixing", held, retries: 1 })), { stage: 3, sub: "3.13", label: "대기 · 자동 수정 중 · Step 2/3 · 수정 1/3" });
+  assert.deepEqual(runPosition(run({ status: "fixing", held, retries: 1 })), { stage: 3, sub: "3.13", label: "대기 · 자동 수정 중 · Step 2/3 · 수정 1번째" });
   // 그대로 두는 것
-  assert.deepEqual(runPosition(run({ status: "waiting", held })), { stage: 2, sub: "2.9", label: "ON/OFF 대기" });
+  assert.deepEqual(runPosition(run({ status: "waiting", held, statusLabel: "대기 · 시작 전" })), { stage: 2, sub: "2.9", label: "대기 · 시작 전" });
   assert.deepEqual(runPosition(run({ status: "finalizing", held })), { stage: 4, sub: "4.3", label: "통합 검사 중" });
 });
 

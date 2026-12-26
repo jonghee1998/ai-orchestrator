@@ -595,7 +595,7 @@ function PlanCard({ r, canApprove, busy, armed, onArm, onApprove }: { r: OrchRun
   return (
     <div className={`${ROW} pb-1 text-sm`} data-testid={`orch-plan-${short(r.repo)}-${r.number}`}>
       <WorkName className="font-semibold">{r.name}</WorkName>
-      <p className="mt-[3px] text-xs tabular-nums text-text-muted">{short(r.repo)} #{r.number}</p>
+      <p className="mt-[3px] text-xs tabular-nums text-text-muted">{short(r.repo)} #{r.number}{r.updatedAt ? ` · ${r.statusLabel}` : ""}</p>
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
         {canApprove && (
           <button type="button" disabled={busy} onClick={armed ? onApprove : onArm}

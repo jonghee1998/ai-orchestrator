@@ -27,29 +27,20 @@ test("REPO2 idea-review 실행: in_progress 1개(id 901), queued 0개, 901 jobs 
   assert.equal(step("Codex opinion").status, "in_progress");
 });
 
-const state = (c) => JSON.parse(/^<!-- orch-card (\{.*\}) -->$/.exec(c.body)[1]);
-
-test("fixtures: 기다리는 카드 #14는 한도, #15는 답을 기다리고 기본 응답에는 없다", () => {
-  const now = new Date("2026-12-20T00:00:00Z");
-  const { issues, comments } = waitingCards(now);
-  assert.deepEqual(issues.map((i) => i.number), [14, 15]);
-  assert.ok(state(comments[14][0]).until > now.getTime());
-  assert.equal(state(comments[15][0]).phase, "ask");
+test("fixtures: 기다리는 카드는 기본 응답에 없고, 카드 상태는 모두 소유자가 단 엔진 댓글에서 온다", () => {
+  const now = new Date("2026-12-26T00:00:00Z"), { issues, comments } = waitingCards(now);
+  assert.deepEqual(issues.map((i) => i.number), [14, 15, 16]);
+  const state = (list) => JSON.parse(/<!-- orch-card (\{.*\}) -->/.exec(list.find((c) => c.body.startsWith("<!-- orch-card ")).body)[1]);
+  assert.ok(state(comments[14]).until > now.getTime(), "시각은 지금에 맞춰 옮겨짐");
   const fx = githubFixtures(now);
   for (const q of ["state=open&per_page=100", "labels=orch%3Adone&state=closed", "state=all"])
-    for (const i of get(fx, `/repos/${REPO}/issues?${q}`).body) assert.ok(i.number !== 14 && i.number !== 15, `${q} #${i.number}`);
-});
-
-test("fixtures: 작업은 모두 카드이고, 하는 중인 카드에는 소유자의 상태 댓글이 하나씩 있다", () => {
-  const fx = githubFixtures(new Date("2026-12-20T00:00:00Z"));
+    for (const i of get(fx, `/repos/${REPO}/issues?${q}`).body) assert.ok(![14, 15, 16].includes(i.number), `${q} #${i.number}`);
   for (const [repo, numbers] of [[REPO, [13, 11, 12]], [REPO2, [31, 32, 33]]]) {
     const open = get(fx, `/repos/${repo}/issues?state=open&per_page=100`).body;
     assert.deepEqual(open.map((i) => i.number), numbers);
-    for (const i of open) {
-      assert.match(i.body, /^### 지금 → 바뀐 뒤$/m);
-      const c = get(fx, `/repos/${repo}/issues/${i.number}/comments`).body;
-      if (i.labels.length) assert.ok(c.length === 1 && c[0].user.login === "example" && state(c[0]).phase, `#${i.number}`);
-      else assert.deepEqual(c, [], "승인 대기 카드에는 상태가 없음");
+    for (const i of open.filter((x) => x.labels.length)) {
+      const list = get(fx, `/repos/${repo}/issues/${i.number}/comments`).body;
+      assert.ok(list.every((c) => c.user.login === "example") && state(list).phase, `#${i.number}`);
     }
   }
 });

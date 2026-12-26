@@ -69,7 +69,7 @@ test("agentMeta: '누가 · 활동 단계 · #번호' 한 줄, 사용자 차례�
   const it = (o: Partial<AgentItem>): AgentItem => ({ repo: "o/orch-second", number: 758, url: "u", goal: GOAL, name: PLAIN, step: 2, total: 3, activity: "검수 중", ...o });
   assert.equal(agentMeta(it({}), "Opus"), "Opus · 검수 중 2/3 · #758");
   assert.equal(agentMeta(it({ step: null }), "Opus"), "Opus · 검수 중 · #758");
-  for (const activity of ["사진 확인 대기", "멈춤 확인 필요"]) assert.equal(agentMeta(it({ activity }), "나"), `나 · ${activity} · #758`);
+  for (const activity of ["사진 확인 대기", "답을 기다림"]) assert.equal(agentMeta(it({ activity }), "나"), `나 · ${activity} · #758`);
   const job = (title: string) => {
     const j = { repo: "o/orch-second", workflow: "idea-review.yml", title, url: "u", agent: "opus" as const, activity: "계획 감사 중", startedAt: "", engine: true as const };
     const i = activeAgents([], {}, [j]).flatMap((r) => r.items)[0];

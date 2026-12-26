@@ -42,10 +42,9 @@ export interface OrchRun {
   pr: number | null;
   finalPr: number | null;
   retries: number;
-  maxRetries: number;
   held: string | null;
-  /** 사진 확인 대기: "ask" = orch:screen-ok 라벨 없음, "labeled" = 있음, null = 아님. */
-  screenWait?: "ask" | "labeled" | null;
+  /** 사용자의 답을 기다리면 무엇을 기다리는지 짧게("사진 확인 대기" 등), 아니면 null. */
+  waits?: string | null;
   reason: string | null;
   updatedAt: string | null;
   needsUser: boolean;
@@ -79,8 +78,6 @@ export interface IssueLike {
 
 /** 사람이 멈춰 둔 카드 표시. */
 export const HOLD_LABEL = "orch:human";
-export const personHeld = (issue: { labels?: (string | { name?: string })[] | null }): boolean =>
-  (issue.labels ?? []).some((l) => (typeof l === "string" ? l : l?.name) === HOLD_LABEL);
 
 // ---------------------------------------------------------------- switches
 
@@ -363,7 +360,7 @@ export type UsageRefresh = "fresh" | "requested" | "running" | "unavailable";
 
 /** Result line after POST { action: 'approve' } (status + JSON body from /api/orch). */
 export function approveMessage(status: number, body: { ok?: boolean; error?: string; detail?: string } | null): { ok: boolean; text: string } {
-  if (status === 200 && body?.ok) return { ok: true, text: "승인함 · orch:go 라벨을 붙였습니다. 엔진이 곧 시작합니다." };
+  if (status === 200 && body?.ok) return { ok: true, text: "승인함 · 엔진이 곧 시작합니다." };
   const e = body?.error;
   if (e === "plan_changed") return { ok: false, text: "카드가 바뀌었습니다. 새로고침 후 다시 확인하세요" };
   if (e === "not_pending") return { ok: false, text: "승인 실패 · 이미 승인됐거나 승인 대기 카드가 아닙니다. 새로고침 후 확인하세요" };

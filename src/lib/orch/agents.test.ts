@@ -8,7 +8,7 @@ const step = (id: number, o: Partial<RunStep> = {}): RunStep => ({ id, title: `�
 function run(o: Partial<OrchRun> = {}): OrchRun {
   return {
     repo: "o/a", number: 1, url: "u1", goal: "g", name: "g", status: "implementing", statusLabel: "", step: 1, nowSteps: [1], total: 1, passed: 0, steps: [step(1)],
-    pr: null, finalPr: null, retries: 0, maxRetries: 3, held: null, reason: null, updatedAt: null, needsUser: false, next: "", phase: null, ...o,
+    pr: null, finalPr: null, retries: 0, held: null, reason: null, updatedAt: null, needsUser: false, next: "", phase: null, ...o,
   };
 }
 const row = (rows: ReturnType<typeof activeAgents>, a: string) => rows.find((r) => r.agent === a)!;
@@ -26,14 +26,14 @@ test("fable row off only when OFF in every repo read", () => {
 
 // ---- assignment by status
 test("status → agent assignment", () => {
-  const mk = (status: OrchStatus, n: number) => run({ status, number: n, url: `u${n}` });
+  const mk = (status: OrchStatus, n: number) => run({ status, number: n, url: `u${n}`, ...(status === "blocked" ? { waits: "답을 기다림" } : {}) });
   const rows = activeAgents(
     [mk("implementing", 1), mk("fixing", 2), mk("reviewing", 3), mk("blocked", 5), mk("finalizing", 6), mk("waiting", 7), mk("done", 8), mk("cancelled", 9)],
     { "o/a": sw() },
   );
   assert.deepEqual(rows.map((r) => r.agent), ["sonnet", "opus", "fable", "codex", "user"]);
   assert.deepEqual(row(rows, "opus").items.map((i) => [i.number, i.activity]), [[1, "구현 중"], [2, "수정 중"], [3, "검수 중"]]);
-  assert.deepEqual(row(rows, "user").items.map((i) => [i.number, i.activity]), [[5, "멈춤 확인 필요"]]);
+  assert.deepEqual(row(rows, "user").items.map((i) => [i.number, i.activity]), [[5, "답을 기다림"]]);
   assert.deepEqual([row(rows, "sonnet").items, row(rows, "codex").items], [[], []]);
 });
 
@@ -75,16 +75,12 @@ test("held runs are excluded", () => {
   assert.ok(rows.every((r) => r.items.length === 0));
 });
 
-test("activeAgents: 사진 확인 대기 run은 user 행에 한 번, screenWait 없는 finalizing·held run은 어느 행에도 없음", () => {
-  for (const held of [null, "전체 일시정지(ORCH_PAUSED) 상태"]) {
-    for (const screenWait of ["ask", "labeled"] as const) {
-      const rows = activeAgents([run({ status: "finalizing", screenWait, held })], { "o/a": sw() });
-      assert.equal(row(rows, "user").items.length, 1);
-      assert.equal(row(rows, "user").items[0].activity, "사진 확인 대기");
-      for (const a of ["sonnet", "opus", "fable", "codex"]) assert.equal(row(rows, a).items.length, 0, a);
-    }
+test("activeAgents: 답을 기다리는 run은 무엇을 기다리는지와 함께 user 행에 한 번, 아닌 finalizing·held run은 어느 행에도 없음", () => {
+  for (const [status, waits] of [["finalizing", "사진 확인 대기"], ["finalizing", "합치기 확인 대기"], ["waiting", "시작 전 확인"], ["blocked", "답을 기다림"]] as const) {
+    const rows = activeAgents([run({ status, waits })], { "o/a": sw() });
+    assert.deepEqual(rows.flatMap((r) => r.items.map((i) => [r.agent, i.activity])), [["user", waits]]);
   }
-  for (const r of [run({ status: "finalizing" }), run({ status: "finalizing", screenWait: null, held: "x" }), run({ status: "implementing", held: "x", screenWait: "ask" })]) {
+  for (const r of [run({ status: "finalizing" }), run({ status: "finalizing", waits: null, held: "x" }), run({ status: "implementing", held: "x" })]) {
     assert.ok(activeAgents([r], { "o/a": sw() }).every((x) => x.items.length === 0));
   }
 });

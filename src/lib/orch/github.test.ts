@@ -1375,7 +1375,7 @@ test("readRepo: 댓글 101개의 마지막 카드 상태와 아이디어 의견 
   const idea = ideaIss(8, { comments: 101 });
   const ideaComments = [...Array.from({ length: 100 }, (_, k) => chatter(k)), IDEA_MARK(String(idea.title), String(idea.body))];
   const g = pagedRepo({
-    open: () => ({ body: [cardIss(7, { comments: 101 }), idea] }),
+    open: () => ({ body: [cardIss(7, { comments: 101, labels: [{ name: "orch:run" }] }), idea] }),
     comments: (n, p) => ({ body: pageOf(n === 7 ? cardComments : ideaComments, p) }),
   });
   const r = await readRepo(REPO, ENV, g.f);

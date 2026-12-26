@@ -1,5 +1,6 @@
 // 가짜 GitHub API 응답 (결과 화면 테스트용). 작업은 새 엔진의 카드(Issue 본문의 「지금 → 바뀐 뒤」 칸 + 소유자 댓글의 상태 한 줄)다.
 // 토큰·개인정보 없음. 저장소 이름도 가짜(example/orch-screens).
+import fs from "node:fs";
 import { ideaHash } from "../orch/idea-review.mjs";
 import { foundBody, FOUND_LABEL } from "../orch/work-source.mjs";
 import { writeMarker } from "../orch/markers.mjs";   // 2.159.0 표식은 엔진과 같은 쓰기로
@@ -11,14 +12,16 @@ export const REPO4 = "example/orch-fourth"; // 구조 탭 전용 가짜 저장�
 const OWNER = { login: "example" }; // REPO owner — the engine and the dashboard only accept owner-authored cards
 const ACTIONS_BOT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
 
-/** 카드 Issue 하나. 라벨이 없으면 승인 대기, orch:run 이면 하는 중, orch:done 이면 끝남. */
-const cardIn = (repo) => (number, name, label, extra = {}) => ({ number, title: `[카드] ${name}`, body: "### 무엇을\n시험용 카드\n\n### 지금 → 바뀐 뒤\n- 회색 → 파랑\n", html_url: `https://github.com/${repo}/issues/${number}`,
-  state: label === "orch:done" ? "closed" : "open", user: OWNER, labels: label ? [{ name: label }] : [], ...extra });
-const card = cardIn(REPO), card2 = cardIn(REPO2);
-/** 카드 상태 댓글(engine/state.mjs 와 같은 모양): 소유자가 단 댓글 하나. */
-const cardState = (s) => {
-  const text = JSON.stringify(s);
-  return [{ id: 1, body: `<!-- orch-card ${text} -->`, user: OWNER }];
+/** 카드의 라벨과 상태 댓글은 엔진이 실제로 쓴 것(scripts/card-samples.json)을 시각만 옮겨 쓴다. at = 그 상태의 이름, minAgo = 몇 분 전 일인가. */
+const SAMPLES = JSON.parse(fs.readFileSync(new URL("../card-samples.json", import.meta.url), "utf8"));
+const cardsOf = (repo, now, list) => {
+  const comments = {};
+  const issues = list.map(([number, name, at, minAgo = 5]) => {
+    const s = SAMPLES[at], move = now.getTime() - minAgo * 60_000 - s.now;
+    comments[number] = s.comments.map((c, i) => ({ id: number * 100 + i, user: OWNER, body: c.body.replace(/\b1\d{12}\b/g, (t) => String(Number(t) + move)) }));
+    return { number, title: `[카드] ${name}`, body: s.issue.body, html_url: `https://github.com/${repo}/issues/${number}`, state: s.issue.state, labels: s.issue.labels, user: OWNER };
+  });
+  return { issues, comments };
 };
 const issue = (number, title, body, extra = {}) => ({ number, title, body, html_url: `https://github.com/${REPO}/issues/${number}`, state: "open", user: OWNER, ...extra });
 
@@ -35,30 +38,18 @@ export function usageIssuesWithCodex(repo, now, codexPatch) {
 }
 
 /**
- * 기다리는 카드 둘(REPO)과 그 상태 댓글: #14 는 사용량 한도가 풀리면 저절로 이어지는 카드, #15 는 사용자의 답을 기다리는 카드.
+ * 기다리는 카드 셋(REPO)과 그 상태 댓글: #14 는 사용량 한도, #15 는 사용자의 답, #16 은 주간 잠금에 걸려 시작 못 함.
  * run.mjs 가 열린 목록에 덧붙여 쓴다. 기본 가짜 데이터(githubFixtures)에는 넣지 않는다(다른 화면의 개수 검사가 달라짐).
  */
-export function waitingCards(now) {
-  const ms = (minAgo) => now.getTime() - minAgo * 60_000;
-  return {
-    issues: [card(14, "한도 기다리는 시험 작업", "orch:run"), card(15, "답 기다리는 시험 작업", "orch:run")],
-    comments: { 14: cardState({ phase: "make", round: 1, sent: ms(10), until: ms(-120) }), 15: cardState({ phase: "ask", round: 1, ask: { kind: "question", at: ms(10) } }) },
-  };
-}
+export const waitingCards = (now) => cardsOf(REPO, now, [[14, "한도 기다리는 시험 작업", "한도를 기다림"], [15, "답 기다리는 시험 작업", "물음 stop"], [16, "잠겨서 기다리는 시험 작업", "잠겨서 시작 못 함"]]);
 
 /** @param {Date} now — usage snapshot is "fresh" relative to this, so the dashboard never asks for a refresh. */
 export function githubFixtures(now) {
-  const ms = (minAgo) => now.getTime() - minAgo * 60_000;
-  const iso = (minAgo) => new Date(ms(minAgo)).toISOString();
-  const runsOpen = [card(11, "상황판 시험 작업", "orch:run"), card(12, "사진 기다리는 시험 작업", "orch:run")];
-  // 끝난 작업 #10·#9: 프로젝트 탭에는 나오지 않는다(끝난 일은 패치노트 탭). 남은 할 일·4칸 셈에서도 빠진다.
-  const runsDone = [card(10, "끝난 시험 작업", "orch:done"), card(9, "배포된 시험 작업", "orch:done")];
-  const pending = card(13, "승인 기다리는 시험 카드", null); // 승인 대기: 소유자 작성 + 라벨 없음
-  const comments = {
-    11: cardState({ phase: "make", round: 1, sent: ms(3) }),
-    12: cardState({ phase: "ask", round: 1, pr: 99, ask: { kind: "photo", at: ms(10) } }),
-  };
-  const openUnlabeled = [pending, ...runsOpen];
+  const iso = (minAgo) => new Date(now.getTime() - minAgo * 60_000).toISOString();
+  // #13 은 승인 대기. 끝난 #10·#9 는 프로젝트 탭에 나오지 않는다(끝난 일은 패치노트 탭). 남은 할 일·4칸 셈에서도 빠진다.
+  const { issues: [pending, make, photo, ...runsDone], comments } = cardsOf(REPO, now, [[13, "승인 기다리는 시험 카드", "시작 안 함"], [11, "상황판 시험 작업", "만드는 중", 3], [12, "사진 기다리는 시험 작업", "물음 final 사진", 10],
+    [10, "끝난 시험 작업", "끝남", 120], [9, "배포된 시험 작업", "끝남", 1560]]);
+  const runsOpen = [make, photo], openUnlabeled = [pending, ...runsOpen];
 
   // 아이디어함: 소유자가 쓴 '[idea]' Issue(라벨 없음). 의견 완료 1개(Actions 봇 마커, 실제 hash) + 수집 중 1개(댓글 없음).
   const ideaDone = issue(21, "[idea] 상황판 채팅", "폰에서 바로 물어보고 싶음", { created_at: iso(90) });
@@ -104,8 +95,8 @@ export function githubFixtures(now) {
     { sha: sha(4), parents: [{ sha: sha(3) }, { sha: sha(93) }], commit: { message: "Merge pull request #96 from example/topic-b" } },
   ] };
 
-  const second = secondRepoFixtures(iso, ms, usage);
-  const archOnly = archOnlyFixtures(iso);
+  const second = secondRepoFixtures(iso, now, usage);
+  const archOnly = archOnlyFixtures(iso, now);
   /** @returns {{status:number, body:unknown} | null} */
   return (method, url) => {
     // 끝 슬래시 없는 GET /repos/{repo}(저장소 Website = homepage)도 그 저장소 분기로 보낸다.
@@ -135,16 +126,11 @@ export function githubFixtures(now) {
 
 // 두 번째 저장소(example/orch-second): 구현 중 #31 · 검수 중 #32 · 사진 확인 대기(사용자) #33. 진행 중 idea-review 실행 하나(Codex 단계 → Codex 줄).
 // 끝난 #30 (orch:done 에만) + roadmap phases 6개 → 카드 머리 '단계 2/6 완료'.
-function secondRepoFixtures(iso, ms, usage) {
+function secondRepoFixtures(iso, now, usage) {
   const mk = (number, title, body) => ({ number, title, body, html_url: `https://github.com/${REPO2}/issues/${number}`, state: "open", user: OWNER });
-  const runs = [card2(31, "의견 보내기 멈춤 고치기", "orch:run"), card2(32, "둘째저장소 검수 작업", "orch:run"), card2(33, "구조 탭 설명 글 고치기", "orch:run")];
-  const comments = {
-    31: cardState({ phase: "make", round: 1, sent: ms(2) }),
-    32: cardState({ phase: "check", round: 1, pr: 78, sent: ms(4) }),
-    33: cardState({ phase: "ask", round: 1, pr: 77, ask: { kind: "photo", at: ms(8) } }),
-  };
-  // 끝난 #30: orch:done(state=closed) 응답에만 있음. 진행 단계 P2(ref 30)가 이것으로 자동 완료된다.
-  const runsDone = [card2(30, "둘째저장소 끝난 단계", "orch:done")];
+  // 끝난 #30 은 orch:done(state=closed) 응답에만 있음. 진행 단계 P2(ref 30)가 이것으로 자동 완료된다.
+  const { issues: [done, ...runs], comments } = cardsOf(REPO2, now, [[30, "둘째저장소 끝난 단계", "끝남", 90], [31, "의견 보내기 멈춤 고치기", "만드는 중", 2], [32, "둘째저장소 검수 작업", "검수 중", 4], [33, "구조 탭 설명 글 고치기", "물음 final 사진", 8]]);
+  const runsDone = [done];
   const usageIssue = mk(5, "AI 사용량", `엔진이 갱신하는 AI 사용량입니다.\n\n${writeMarker("usage", usage)}`);
   const variables = [{ name: "ORCH_FABLE", value: "off" }, { name: "ORCH_CODEX", value: "on" }, { name: "ORCH_PAUSED", value: "off" }];
   // app: 다른 프로젝트 화면 링크 (문구는 항상 '대시보드 열기')
@@ -211,11 +197,10 @@ function secondRepoFixtures(iso, ms, usage) {
   };
 }
 
-const CARD = cardIn(REPO3)(41, "셋째저장소 카드 작업", "orch:run");
-
 // 구조 탭 전용 가짜 저장소 둘(example/orch-third · example/orch-fourth): 작업은 third 의 새 엔진 카드 하나뿐이고 나머지 목록은 빈 응답이다.
 // docs/architecture.json 만 다르다: third 는 404(파일 없음), fourth 는 500(조회 오류). third 는 compare 도 404(배포 완료).
-function archOnlyFixtures(iso) {
+function archOnlyFixtures(iso, now) {
+  const { issues: [CARD], comments } = cardsOf(REPO3, now, [[41, "셋째저장소 카드 작업", "검수 중"]]);
   // 다른 탭의 기존 검사에 영향이 없도록 스위치 값은 기준 저장소(orch-screens)와 같게(Codex off), 로드맵은 빈 항목으로 둔다.
   const variables = [{ name: "ORCH_FABLE", value: "off" }, { name: "ORCH_CODEX", value: "off" }, { name: "ORCH_PAUSED", value: "off" }];
   const roadmapContent = { type: "file", encoding: "base64", content: Buffer.from(JSON.stringify({ version: 1, setup: [], expansion: [] })).toString("base64") };
@@ -228,7 +213,7 @@ function archOnlyFixtures(iso) {
     // third 는 새 엔진 프로젝트: 카드 하나(#41, 검수 중). 상태는 소유자 댓글에 있다.
     const label = url.searchParams.get("labels");
     if (p === `/repos/${repo}/issues`) return { status: 200, body: repo === REPO3 && url.searchParams.get("state") === "open" && label === null ? [CARD] : [] };
-    if (p === `/repos/${REPO3}/issues/${CARD.number}/comments`) return { status: 200, body: cardState({ phase: "check", round: 1, pr: 42 }) };
+    if (p === `/repos/${REPO3}/issues/${CARD.number}/comments`) return { status: 200, body: comments[CARD.number] };
     if (/^\/repos\/[^/]+\/[^/]+\/issues\/\d+\/comments$/.test(p)) return { status: 200, body: [] };
     if (p === `/repos/${repo}/actions/variables`) return { status: 200, body: { total_count: variables.length, variables } };
     if (p === `/repos/${repo}/contents/docs/roadmap.json`) return { status: 200, body: roadmapContent };

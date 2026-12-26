@@ -67,18 +67,16 @@ export function runPosition(run: OrchRun): LifecyclePosition | null {
     case "reviewing":
       return pos("3.10", waitPrefix(run, join("검수 중", step)));
     case "fixing":
-      return pos("3.13", waitPrefix(run, join("자동 수정 중", step, `수정 ${run.retries ?? 0}/${run.maxRetries ?? 3}`)));
+      return pos("3.13", waitPrefix(run, join("자동 수정 중", step, run.retries ? `수정 ${run.retries}번째` : null)));
     case "finalizing":
-      return run.screenWait ? pos("4.7", "사진 확인 대기") : pos("4.3", "통합 검사 중");
+      return run.waits ? pos("4.7", run.waits) : pos("4.3", "통합 검사 중");
     case "done":
       return pos("4.8", "완료");
-    case "blocked": {
-      return pos("3.12", join(step ? `멈춤(Step ${run.step})` : "멈춤", step));
-    }
+    case "blocked":
+      return pos("3.12", run.statusLabel);
     case "waiting":
     default:
-      if (run?.approve) return pos("2.8", "승인 대기");
-      return pos("2.9", run?.held ? "ON/OFF 대기" : "시작 대기");
+      return pos(run?.approve || run?.waits ? "2.8" : "2.9", run?.statusLabel || "시작 대기");
   }
 }
 
