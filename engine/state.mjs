@@ -1,4 +1,5 @@
 // 카드의 상태. Issue에 달린 엔진 댓글 하나에 사람이 읽는 줄과 함께 둔다. 사용자가 쓴 카드 글은 고치지 않는다.
+import { money } from "./meter.mjs";
 const MARK = "<!-- orch-card ";
 const RE = /<!-- orch-card (\{.*\}) -->/;
 
@@ -22,7 +23,7 @@ export function render(s, now = Date.now()) {
   const { comment, ...keep } = s;
   // HTML 주석 안에서 '-->'가 나오지 않게.
   const json = JSON.stringify(keep).replace(/--/g, "\\u002d\\u002d").replace(/</g, "\\u003c");
-  return `${MARK}${json} -->\n${s.log.map((l) => `- ${l}`).join("\n")}\n\n일한 시간 ${spent(s, s.end ?? now)}분 · 비용 $${s.cost.toFixed(2)}`;
+  return `${MARK}${json} -->\n${s.log.map((l) => `- ${l}`).join("\n")}\n\n일한 시간 ${spent(s, s.end ?? now)}분 · 비용 ${money(s)}`;
 }
 
 export async function saveState(gh, n, s) {

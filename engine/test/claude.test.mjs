@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { MODES, args, readRun } from "../claude.mjs";
+import { PRICE, keep, meter, money, pay } from "../meter.mjs";
+import { PRICE as OLD } from "../../scripts/speed.mjs";
 import { notOnlyLook } from "../look.mjs";
 
 const NOW = 1_800_000_000_000, sec = NOW / 1000;
@@ -15,11 +20,26 @@ test("한도가 풀리는 때를 읽는다", () => {
   assert.equal(u(fail(`Claude AI usage limit reached|${sec + 120}`)), NOW + 120_000);
   assert.equal(u(limit("rejected", sec + 30 * 86400), fail("x")), null);
 });
-test("비용과 로그인 거절", () => {
-  const r = readRun([{ type: "system", session_id: "s1" }, { type: "result", is_error: false, total_cost_usd: 1.5, num_turns: 3, usage: { input_tokens: 1, output_tokens: 2 } }]);
-  assert.deepEqual([r.ok, r.session, r.cost, r.tokens], [true, "s1", 1.5, 3]);
+test("로그인 거절", () => {
+  const r = readRun([{ type: "system", session_id: "s1" }, { type: "result", is_error: false }]);
+  assert.deepEqual([r.ok, r.session, r.cut], [true, "s1", false]);
   assert.equal(readRun([fail("OAuth token has expired")]).auth, true);
-  assert.deepEqual((({ cut, tokens }) => [cut, tokens])(readRun([{ type: "assistant", message: { id: "a", usage: { input_tokens: 5 } } }, { type: "assistant", message: { id: "a", usage: { input_tokens: 5 } } }])), [true, 5]);   // 도중에 끊김
+});
+test("비용: 끝까지 가면 받은 값, 도중에 끊기면 그때까지의 토큰으로 셈해 남긴다", () => {
+  const start = (id, model, u, who) => ({ type: "stream_event", parent_tool_use_id: who ?? null, event: { type: "message_start", message: { id, model, usage: u } } });
+  const end = (u, who) => ({ type: "stream_event", parent_tool_use_id: who ?? null, event: { type: "message_delta", usage: u } });
+  const m = meter(), dir = fs.mkdtempSync(path.join(os.tmpdir(), "spent-"));
+  const talk = [start("a", "claude-opus-5-6", { input_tokens: 1000, cache_read_input_tokens: 1e6, output_tokens: 1 }), start("b", "claude-sonnet-5-6", { input_tokens: 1e6, output_tokens: 1 }, "t1"),
+    end({ output_tokens: 10_000, input_tokens: null }), end({ output_tokens: 1000 }, "t1"), { type: "assistant", message: { id: "a", usage: { input_tokens: 1000, output_tokens: 1 } } }];
+  for (const e of talk) if (m.add(e)) keep(m, dir, "make");
+  const s = pay({ cost: 1, tokens: 5 }, dir);   // 4×0.001 + 0.2 + 20×0.01 + 2 + 10×0.001
+  assert.equal(s.cost.toFixed(3), "3.414"); assert.equal(s.guess.toFixed(3), "2.414"); assert.equal(s.tokens, 2_012_005);
+  assert.match(money(s), /\$3\.41\(그중 \$2\.41는/);
+  m.add({ type: "result", total_cost_usd: 2 });
+  assert.deepEqual([m.total().cost, m.total().guess], [2, 0]);
+});
+test("값 표가 상황판의 것과 같다(옛 엔진을 지울 때 하나로)", () => {
+  for (const [k, [i, w, r, o]] of Object.entries(PRICE)) { const p = OLD[k]; assert.deepEqual([i, w, r, o], [p.in, p.cw, p.cr, p.out]); }
 });
 test("명령 막기: 지우기·옮기기·올리기는 어디에도 없고, 검수는 목록 밖을 모두 거절한다", () => {
   for (const m of Object.values(MODES)) {

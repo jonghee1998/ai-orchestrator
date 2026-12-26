@@ -37,9 +37,9 @@ test("가장 컸던 일만큼 쓰면 나아지고 있어도 한 번 여쭙는다
 });
 test("턴이 다 되면 같은 대화를 잇고, 시간이 다 되면 본 데까지 적게 한다", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "talk-")), file = path.join(dir, "v.json"), said = [];
-  const fakeRun = (writeAt) => async (_, say, { resume, minutes }) => { said.push([say, resume, minutes > 0]); if (said.length === writeAt) fs.writeFileSync(file, "{}"); return { cost: 1, tokens: 2, session: "s", until: null, auth: false }; };
+  const fakeRun = (writeAt) => async (_, say, { resume, minutes }) => { said.push([say, resume, minutes > 0]); if (said.length === writeAt) fs.writeFileSync(file, "{}"); return { session: "s", until: null, auth: false }; };
   const r = await talk("review", "시작", file, { minutes: 40, run: fakeRun(2) });
-  assert.deepEqual([r.cost, r.tokens, r.missing, said.length, said[1][1]], [2, 4, false, 2, "s"]);
+  assert.deepEqual([r.missing, said.length, said[1][1]], [false, 2, "s"]);
   said.length = 0;
   const w = await talk("review", "시작", path.join(dir, "none.json"), { minutes: 0.001, wrap: "마무리", run: fakeRun(9) });
   assert.deepEqual([said.map((x) => x[0]), w.missing], [["시작", "마무리"], true]);

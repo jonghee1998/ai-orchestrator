@@ -7,6 +7,7 @@ import { github } from "./gh.mjs";
 import { parseCard } from "./card.mjs";
 import { REASONS, route, reviewersOf } from "./scope.mjs";
 import { MODES, talk } from "./claude.mjs";
+import { OUT, money, pay } from "./meter.mjs";
 import { goOn, passed, track } from "./next.mjs";
 import { againPrompt, cardCheckPrompt, makePrompt, reviewPrompt, wrapPrompt } from "./prompts.mjs";
 import { OUTSIDE, gate, git, raise, readJson, restore } from "./gate.mjs";
@@ -18,7 +19,6 @@ import { desk, wake } from "./desk.mjs";
 import { LABEL, ask, branchOf, finalText, note, readState, saveState, spent } from "./state.mjs";
 
 const env = process.env, n = Number(env.ISSUE || 0), owner = env.GITHUB_REPOSITORY_OWNER;
-const OUT = path.join(env.RUNNER_TEMP ?? "/tmp", "out");
 const out = (o) => { for (const [k, v] of Object.entries(o)) { console.log(`${k}=${v}`); if (env.GITHUB_OUTPUT) fs.appendFileSync(env.GITHUB_OUTPUT, `${k}=${v}\n`); } };
 const save = (name, v) => { fs.mkdirSync(OUT, { recursive: true }); fs.writeFileSync(path.join(OUT, name), typeof v === "string" || Buffer.isBuffer(v) ? v : JSON.stringify(v)); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -59,25 +59,24 @@ const steps = {
       save("work.patch", git(["diff", "--cached", "--binary", base]));
       save("done.json", s.done); return save("result.json", { base, reused: true, left: [], answers: s.answers });
     }
-    let answers = answersOf(card, s), more = s.more ?? [], cost = 0, tokens = 0, r = null, g = null, rounds = 0;
-    const add = (x) => { cost += x.cost; tokens += x.tokens; return x; };
+    let answers = answersOf(card, s), more = s.more ?? [], r = null, g = null, rounds = 0;
     fs.mkdirSync(".orch", { recursive: true });
     if (route(answers).cardCheck && !s.more) {
-      const file = ".orch/card-check.json", c = add(await talk("review", cardCheckPrompt(card), file, { wrap: wrapPrompt(file) })), found = readJson(file);
-      if (!found) return save("result.json", { until: c.until, auth: c.auth, why: "카드 점검이 안 끝남", cost, tokens });
+      const file = ".orch/card-check.json", c = await talk("review", cardCheckPrompt(card), file, { wrap: wrapPrompt(file) }), found = readJson(file);
+      if (!found) return save("result.json", { until: c.until, auth: c.auth, why: "카드 점검이 안 끝남" });
       more = (found.missing ?? []).slice(0, 3).map(String);
-      if (found.unclear) return save("result.json", { stop: String(found.unclear), more, cost, tokens });
+      if (found.unclear) return save("result.json", { stop: String(found.unclear), more });
     }
     let prompt = makePrompt(card, { answers, findings: s.findings, ci: s.ci, said: s.said, more, conflict, started });
     const mine = ["--", ".", ":(exclude).orch", ":(exclude).screens"], from = Date.now(), left = () => MODES.make.minutes - (Date.now() - from) / 60_000;
     const secrets = () => scan(git(["diff", "--cached", "--unified=0", base, ...mine]));
     for (let t; ; rounds++) {   // 프로그램이 거른 것은, 줄어드는 동안 같은 대화에서 고친다
-      r = add(await talk("make", prompt, ".orch/done.json", { resume: r?.session, minutes: left() }));
+      r = await talk("make", prompt, ".orch/done.json", { resume: r?.session, minutes: left() });
       if (r.until || r.auth || r.missing) break;
       g = gate({ card, answers, done: readJson(".orch/done.json"), base });
       const found = secrets();
       if (found.length) g.problems.push(`공개 저장소에 올릴 수 없는 값이 있어요. 지우거나 드러나지 않게 바꿔 주세요. 가짜 값이 분명하면 그 줄에 pii-allow를, 진짜인데 꼭 있어야 하면 stop에 적어요: ${hitWords(found)}`);
-      if (g.stop || !g.problems.length) break;
+      if (!found.length && (g.stop || !g.problems.length)) break;   // 올리면 안 되는 값은 여쭙기 전에 먼저 고친다
       console.log(`[gate] 돌려줌 ${rounds + 1}: ${g.problems.map((p) => p.split("\n")[0]).join(" / ")}`);
       t = track(t, { left: g.problems });
       if (t.stuck || left() < 15) break;
@@ -89,16 +88,16 @@ const steps = {
     restore(base, [...new Set(hits.map((h) => h.file))]);
     save("work.patch", git(["diff", "--cached", "--binary", base, ...mine]));
     if (readJson(".orch/done.json")) save("done.json", hide(readJson(".orch/done.json")));
-    save("result.json", { hits, base, more, cost, tokens, until: r.until, auth: r.auth, answers: g?.answers, look: g?.look, open: g?.open, left: g ? hide(g.problems.filter((p) => !p.startsWith(OUTSIDE))) : null, returns: rounds });
+    save("result.json", { hits, base, more, until: r.until, auth: r.auth, answers: g?.answers, look: g?.look, open: g?.open, left: g ? hide(g.problems.filter((p) => !p.startsWith(OUTSIDE))) : null, returns: rounds });
   },
 
   /** 새 컴퓨터에서 다시 걸러 올린다. 만든 AI가 돌던 자리에는 GitHub 쓰기 토큰이 없다. */
   async publish() {
     const gh = github(), { card, state: s, stopped } = await load(gh), stop = () => out({ go: false, who: "[]" });
     if (stopped || !s) return stop();
-    const r = readJson(path.join(OUT, "result.json"));
+    const r = readJson(path.join(OUT, "result.json")); pay(s);
     if (!r) { await goOn(gh, n, s, { phase: "make", where: "lost", why: "만들던 컴퓨터가 도중에 꺼짐" }); return stop(); }
-    s.cost += r.cost ?? 0; s.tokens = (s.tokens ?? 0) + (r.tokens ?? 0); if (r.more) s.more = r.more;
+    if (r.more) s.more = r.more;
     if (!r.reused) delete s.reuse;   // AI가 손댔으면 이미 본 코드가 아니다
     if (r.auth) { await ask(gh, n, s, "stop", `Claude 로그인 열쇠가 거절됐어요. 컴퓨터에서 \`claude setup-token\`으로 새 값을 만들어 https://github.com/${gh.repo}/settings/secrets/actions 의 CLAUDE_CODE_OAUTH_TOKEN에 넣고 \`${LABEL.go}\`를 붙여 주세요.`); return stop(); }
     const done = readJson(path.join(OUT, "done.json")) ?? {}, patch = path.join(OUT, "work.patch"), before = answersOf(card, s);
@@ -151,18 +150,18 @@ const steps = {
     if (had && !had.unseen.length) return;
     const r = await talk("review", reviewPrompt({ ...card, answers: s.answers }, who, { base, done: s.done, findings: s.round > 1 ? s.findings : [], unseen: had?.unseen }), file, { wrap: wrapPrompt(file, 'findings와 notes에는 지금까지 확인한 것만, "unseen": ["아직 못 본 것"]에는 남은 것을') });
     const v = readJson(file), list = (x) => (Array.isArray(x) ? x : []);
-    save(`verdict-${who}.json`, { ...(Array.isArray(v?.findings) ? { findings: [...list(had?.findings), ...v.findings], notes: [...list(had?.notes), ...list(v.notes)], unseen: list(v.unseen).map(String) } : {}), cost: r.cost, tokens: r.tokens, until: r.until });
+    save(`verdict-${who}.json`, { ...(Array.isArray(v?.findings) ? { findings: [...list(had?.findings), ...v.findings], notes: [...list(had?.notes), ...list(v.notes)], unseen: list(v.unseen).map(String) } : {}), until: r.until });
   },
 
   async settle() {
     const gh = github(), first = await load(gh), s = first.state, card = first.card;
     if (first.stopped || !s?.sha) return;
     const a = answersOf(card, s), r = route(a), need = s.who ?? [];
-    s.verdicts ??= {};
+    s.verdicts ??= {}; pay(s);
     let until = 0;
     for (const w of need) {
       const v = readJson(path.join(OUT, `verdict-${w}.json`));
-      s.cost += v?.cost ?? 0; s.tokens = (s.tokens ?? 0) + (v?.tokens ?? 0); until = Math.max(until, v?.until ?? 0);
+      until = Math.max(until, v?.until ?? 0);
       if (v?.findings) s.verdicts[w] = { findings: v.findings, notes: v.notes, unseen: v.unseen };
     }
     const verdicts = need.map((w) => s.verdicts[w]), whole = verdicts.filter((v) => v && !v.unseen.length).length;
@@ -205,7 +204,7 @@ const steps = {
     }
     Object.assign(s, { phase: "done", end: Date.now() });
     note(s, "합침");
-    await gh.say(n, `끝났어요. ${s.done.summary}\n\n일한 시간 ${spent(s, s.end)}분, 비용 $${s.cost.toFixed(2)}, 바뀐 줄 +${s.lines.add} −${s.lines.del}, 돌아온 횟수 ${(s.fails ?? []).length}번${s.notes?.length ? `\n\n참고:\n${s.notes.map((x) => `- ${x}`).join("\n")}` : ""}${s.done.extra?.length ? `\n\n카드에 없던 파일: ${s.done.extra.map((e) => `${e.path}(${e.why})`).join(", ")}` : ""}`);
+    await gh.say(n, `끝났어요. ${s.done.summary}\n\n일한 시간 ${spent(s, s.end)}분, 비용 ${money(s)}, 바뀐 줄 +${s.lines.add} −${s.lines.del}, 돌아온 횟수 ${(s.fails ?? []).length}번${s.notes?.length ? `\n\n참고:\n${s.notes.map((x) => `- ${x}`).join("\n")}` : ""}${s.done.extra?.length ? `\n\n카드에 없던 파일: ${s.done.extra.map((e) => `${e.path}(${e.why})`).join(", ")}` : ""}`);
     await gh.label(n, [LABEL.done], [LABEL.run]);
     await gh.patch(`/issues/${n}`, { state: "closed", state_reason: "completed" });
     await saveState(gh, n, s);   // 마무리까지 된 뒤에 적는다: 도중에 끊기면 이 단계가 다시 돌아 마저 한다
