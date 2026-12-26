@@ -1,60 +1,84 @@
-<!doctype html><html><head><meta charset="utf-8"><style>
+<!doctype html>
+<!-- 프로젝트 탭 시안(2026-12-26 사용자 확정). 작업 이름과 숫자는 예시. --><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>프로젝트 탭 시안</title><style>
+/* 글꼴은 앱의 Pretendard를 씀 */
+:root{color-scheme:light;--bg:#F6F7F9;--card:#FFFFFF;--border:#ECEEF1;--text:#111418;--muted:#5F6773;--faint:#7A828E;--accent:#2563D9;--accent-dim:#EEF3FD;--warn:#8A5A00;--nav:62px}
 *{box-sizing:border-box;margin:0;padding:0}
-body{width:390px;font-family:Pretendard,sans-serif;background:#F6F7F9;color:#111418;-webkit-font-smoothing:antialiased;letter-spacing:-.01em}
-.num{font-variant-numeric:tabular-nums}
-header{padding:20px 20px 8px;display:flex;justify-content:space-between;align-items:center}
-h1{font-size:22px;font-weight:750;letter-spacing:-.03em} .meta{font-size:12px;color:#6B7380;margin-top:3px}
-.hb{display:flex;gap:6px}
-.ib{width:40px;height:40px;border-radius:12px;background:#FFFFFF;border:1px solid #ECEEF1;display:flex;align-items:center;justify-content:center;color:#111418}
-.ib svg{width:18px;height:18px}
-.pm{height:40px;padding:0 14px;border-radius:12px;background:#111418;color:#fff;font-size:13px;font-weight:650;display:flex;align-items:center}
-.notice{margin:10px 16px 0;padding:11px 14px;border-radius:12px;background:#FFF6E0;color:#7A5300;font-size:13px;display:flex;gap:8px;align-items:center}
-.notice svg{width:16px;height:16px;flex:none}
-.card{margin:12px 16px 0;background:#FFFFFF;border-radius:18px;padding:18px 16px;box-shadow:0 1px 2px rgba(17,20,24,.04),0 4px 16px rgba(17,20,24,.04)}
-.ph{display:flex;justify-content:space-between;align-items:baseline} .ph h2{font-size:18px;font-weight:750;letter-spacing:-.02em} .ph span{font-size:12px;color:#6B7380}
-.mini{display:flex;align-items:center;gap:10px;margin-top:14px;font-size:13px;color:#6B7380}
-.mini b{color:#111418;font-weight:650}
-.track{flex:1;height:4px;border-radius:2px;background:#ECEEF1;overflow:hidden} .track i{display:block;height:100%;background:#111418}
-.nav{display:flex;justify-content:space-around;padding:10px 0 24px;margin-top:28px;background:#FFFFFF;border-top:1px solid #ECEEF1}
-.nav a{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:11px;min-width:56px} .nav svg{width:22px;height:22px}
-.ideas h4{font-size:16px;font-weight:750}
-.idea{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-top:1px solid #ECEEF1;font-size:14px} .idea:first-of-type{margin-top:8px}
-.idea small{display:block;color:#6B7380;font-size:12px;margin-top:3px} .idea a{color:#2563D9;font-weight:650;font-size:13px}
-.ex{font-size:10px;color:#6B7380;border:1px solid #ECEEF1;border-radius:4px;padding:0 4px;margin-left:5px;font-weight:500}
-.item{margin-top:10px;padding:12px 14px;border-radius:12px;background:#EEF3FD;font-size:14px}
-.item a{color:#2563D9;font-weight:650;font-size:13px} .item small{display:block;color:#6B7380;font-size:12px;margin-top:3px}
-
-.segs{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:16px}
-.sg{background:#F6F7F9;border-radius:12px;padding:10px 8px} .sg span{display:block;font-size:12px;color:#6B7380} .sg b{font-size:20px;font-weight:750;color:#9AA1AC}
-.sg.on b{color:#111418} .sg b small{font-size:13px;font-weight:500;color:#9AA1AC;margin-left:2px} .sg em{display:block;font-style:normal;font-size:11px;color:#6B7380;margin-top:2px} .sg:not(.on) em{color:#9AA1AC}
-.jr{display:grid;grid-template-columns:6fr 9fr 16fr 8fr;gap:3px;margin-top:10px} .jr i{height:6px;border-radius:3px;background:#D5DEEE;overflow:hidden;display:block} .jr i b{display:block;height:100%;background:#2563D9}
-.jl{display:grid;grid-template-columns:6fr 9fr 16fr 8fr;gap:3px;font-size:10.5px;color:#6B7380;margin-top:3px}
-.tot{font-size:13px;color:#6B7380;margin-top:12px} .tot b{color:#111418}
-.segs{margin-top:8px!important}
-
-.route{display:flex;margin-top:18px} .rs{flex:1;position:relative;text-align:center}
-.rl{position:absolute;top:7px;left:0;right:0;height:4px} .rs:first-child .rl{left:50%} .rs:last-child .rl{right:50%}
-.rd{position:relative;width:18px;height:18px;border-radius:50%;border:3.5px solid;background:#fff;margin:0 auto}
-.rt{font-size:12px;color:#6B7380;margin-top:6px} .rc{font-size:20px;font-weight:750;margin-top:1px}
-.list{margin-top:14px}
-.r{border-top:1px solid #ECEEF1;padding:13px 0}
-.rh{display:flex;align-items:baseline;gap:8px;font-size:15px} .rh b{font-weight:700}
-.no{width:14px;color:#9AA1AC;font-size:13px;font-weight:600}
-.rh small{font-size:12px;color:#6B7380;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.c{margin-left:auto;font-weight:700} .c.z{color:#9AA1AC;font-weight:500}
-.d{font-size:12px;color:#6B7380;margin:3px 0 0 22px}
-ul{list-style:none;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:repeat(8,auto);grid-auto-flow:column;column-gap:10px;margin:10px 0 0 22px}
-ul li{position:relative;font-size:12.5px;color:#9AA1AC;padding:3px 0 3px 14px}
-ul li i{position:absolute;left:0;top:8px;width:8px;height:8px;border-radius:50%;border:2px solid #2563D9;background:#fff}
-ul li.dn,ul li.cur{color:#111418} ul li.dn i,ul li.cur i{background:#2563D9}
-ul li span{font-size:10.5px;color:#9AA1AC}
-ul li.cur{font-weight:700} ul li em{font-style:normal;font-size:10.5px;color:#fff;background:#2563D9;border-radius:6px;padding:1px 5px;margin-left:3px}
-.item{margin-left:22px}
-</style></head><body><header><div><h1>AI Orchestrator</h1><div class="meta num">11-22(일) 16:50 KST 갱신</div></div><div class="hb"><div class="ib"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6"/></svg></div><div class="pm">PM에게 말하기</div></div></header>
-<div class="notice"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.5"/></svg><span><b>Codex 꺼짐</b> · 11/24(월) 09:52 이후 켜기</span></div><div class="card"><div class="ph"><h2>ai-orchestrator</h2><span class="num">배포 대기 0 · <a style="color:#2563D9">완료 기록 →</a></span></div>
-<p class="tot num">남은 할 일 <b>18과정</b> · 단계별</p>
-<div class="segs"><div class="sg on"><span>검토</span><b class="num">4<small>/6</small></b></div><div class="sg"><span>계획</span><b class="num">–<small></small></b></div><div class="sg on"><span>개발</span><b class="num">6<small>/16</small></b></div><div class="sg"><span>통합</span><b class="num">–<small></small></b></div></div>
-<div class="mini"><span><b>인프라</b> 17/19</span><div class="track"><i style="width:89%"></i></div><span><b>확장</b> 0/5</span></div>
-<div class="list"><div class="r"><div class="rh"><span class="no num">1</span><b>검토</b><small>#267 · #268 Codex 의견 대기</small><span class="c num ">2</span></div></div><div class="r"><div class="rh"><span class="no num">2</span><b>계획</b><small>지금 없음</small><span class="c num z">0</span></div></div><div class="r open"><div class="rh"><span class="no num">3</span><b>개발</b><span class="c num">1</span></div><p class="d">단계마다 구현 → 독립 검수 → CI → 반영</p><ul><li class="dn"><i></i><span class="num">3.1</span> 단계 확인</li><li class="dn"><i></i><span class="num">3.2</span> AI 가용 확인</li><li class="dn"><i></i><span class="num">3.3</span> 모델 선택</li><li class="dn"><i></i><span class="num">3.4</span> 브랜치 준비</li><li class="dn"><i></i><span class="num">3.5</span> 코드 분석</li><li class="dn"><i></i><span class="num">3.6</span> 스킬 활용</li><li class="dn"><i></i><span class="num">3.7</span> 구현</li><li class="dn"><i></i><span class="num">3.8</span> 자체 검증</li><li class="dn"><i></i><span class="num">3.9</span> PR 생성</li><li class="cur"><i></i><span class="num">3.10</span> 독립 검수 <em>#285</em></li><li class=""><i></i><span class="num">3.11</span> CI</li><li class=""><i></i><span class="num">3.12</span> 종합 판정</li><li class=""><i></i><span class="num">3.13</span> 자동 수정</li><li class=""><i></i><span class="num">3.14</span> 재검수</li><li class=""><i></i><span class="num">3.15</span> 단계 반영</li><li class=""><i></i><span class="num">3.16</span> 다음 단계</li></ul><div class="item"><div style="display:flex;justify-content:space-between"><b>#285 상황판 디자인 개편<span class="ex">예시</span></b><a>열기</a></div><small class="num">지금 3.10 독립 검수 · Step 2/4</small><div class="jr"><i><b style="width:100%"></b></i><i><b style="width:100%"></b></i><i><b style="width:62%"></b></i><i></i></div><div class="jl"><span>검토</span><span>계획</span><span>개발</span><span>통합</span></div><small class="num" style="color:#111418;font-weight:600">전체 39과정 중 25 완료 · 남은 14 (개발 6 · 통합 8)</small></div></div><div class="r"><div class="rh"><span class="no num">4</span><b>통합</b><small>지금 없음</small><span class="c num z">0</span></div></div></div></div><div class="card ideas"><h4>아이디어함</h4>
-<div class="idea"><span><b>프로젝트별 맞춤 스킬 찾기</b><small>11-22(일) · Codex 의견 대기</small></span><a>#267</a></div>
-<div class="idea"><span><b>상황판에 프로젝트별 사용 스킬 목록</b><small>11-22(일) · Codex 의견 대기</small></span><a>#268</a></div></div><nav class="nav"><a style="color:#111418"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16M4 12h16M4 19h10"/></svg><span>프로젝트</span></a><a style="color:#9AA1AC"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.2"/><path d="M5 20c1.2-3.6 4-5 7-5s5.8 1.4 7 5"/></svg><span>AI 팀</span></a><a style="color:#9AA1AC"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14v12H9l-4 4z"/></svg><span>PM 브리핑</span></a><a style="color:#9AA1AC"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></svg><span>패치노트</span></a><a style="color:#9AA1AC"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="6" height="6"/><rect x="14" y="14" width="6" height="6"/><path d="M7 10v4h7"/></svg><span>구조</span></a></nav></body></html>
+html{scrollbar-color:var(--border) var(--bg)}
+body{background:var(--bg);color:var(--text);font:400 14px/1.45 "Pretendard Variable",Pretendard,-apple-system,sans-serif;letter-spacing:-.01em;font-variant-numeric:tabular-nums;word-break:keep-all;overflow-wrap:break-word;-webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%}
+::selection{background:var(--accent-dim);color:var(--text)}
+button{font:inherit;letter-spacing:inherit;color:inherit;background:none;border:0;cursor:pointer;text-align:left;-webkit-tap-highlight-color:transparent}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+main{max-width:520px;margin:0 auto;padding:calc(16px + env(safe-area-inset-top)) 16px calc(var(--nav) + 32px)}
+body.open main{padding-bottom:calc(var(--nav) + 340px)}
+h1{font-size:22px;font-weight:750;letter-spacing:-.03em;line-height:1.3}
+.sub{font-size:12px;color:var(--muted);margin:3px 0 14px}
+.card{background:var(--card);border-radius:18px;padding:14px 12px;box-shadow:0 1px 2px rgba(17,20,24,.04),0 4px 16px rgba(17,20,24,.04)}
+svg.ic{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+h2{font-size:16px;font-weight:750;letter-spacing:-.02em;margin-bottom:6px;padding:0 4px}
+.r{display:flex;width:100%;min-height:48px;align-items:center;gap:8px;border-top:1px solid var(--border);padding:0 4px}
+.r b{font-weight:650}.r small{margin-left:auto;font-size:12px;color:var(--muted)}.r .ic{color:var(--faint)}
+#sheet{position:fixed;left:0;right:0;bottom:var(--nav);z-index:10;max-width:520px;margin:0 auto;background:var(--card);border-radius:18px 18px 0 0;box-shadow:0 -1px 2px rgba(17,20,24,.05),0 -8px 28px rgba(17,20,24,.12);padding:6px 8px 16px 16px;max-height:min(330px,52vh);overflow-y:auto;overscroll-behavior:contain;animation:up .2s cubic-bezier(.16,1,.3,1)}
+#sheet[hidden]{display:none}
+@keyframes up{from{transform:translateY(24px)}}
+.sh{display:flex;align-items:center;gap:8px}.sh h2{margin:0;padding:0;font-size:18px}
+.sh p{font-size:12px;color:var(--muted);flex:1;min-width:0}
+.x{width:44px;height:44px;display:grid;place-items:center;flex:none;color:var(--muted)}.x .ic{width:18px;height:18px}
+nav{position:fixed;left:0;right:0;bottom:0;z-index:20;background:var(--card);border-top:1px solid var(--border)}
+nav div{max-width:520px;margin:0 auto;display:flex;height:var(--nav);padding-bottom:4px}
+nav span{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:11px;font-weight:500;color:var(--muted)}
+nav span[aria-current]{font-weight:700;color:var(--text)}nav svg.ic{width:22px;height:22px}
+.top{display:flex;justify-content:space-between;align-items:flex-start}
+.hb{display:flex;gap:8px}.hb span{min-width:44px;height:44px;border-radius:12px;background:var(--card);display:grid;place-items:center}.hb .k{background:var(--text);color:#fff;font-size:13px;font-weight:700;padding:0 14px}
+.p{margin-top:12px;padding:14px 12px 4px}
+.p>header{display:flex;align-items:center;justify-content:space-between;padding:0 4px 8px}
+.p h2{margin:0;padding:0;font-size:17px}
+.p header a{font-size:12px;color:var(--accent);font-weight:600;text-decoration:none;min-height:32px;display:flex;align-items:center}
+.lk{display:flex;gap:14px}
+.idle{font-size:12px;color:var(--muted);padding:0 4px 12px}
+.w{display:block;width:100%;border-radius:14px;padding:12px;background:var(--bg);margin-bottom:8px}
+.w.ask{background:rgba(138,90,0,.1)}
+.w[aria-expanded=true]{box-shadow:0 0 0 2px var(--accent)}
+.w b.t{display:block;font-size:15px;line-height:20px;font-weight:650}
+.now{display:flex;justify-content:space-between;gap:8px;align-items:baseline;margin-top:8px;font-size:13px}
+.now b{font-weight:650;color:var(--accent)}.ask .now b{color:var(--warn)}
+.now span{font-size:12px;color:var(--muted);white-space:nowrap}
+.bar{display:flex;gap:3px;margin-top:7px}
+.bar i{flex:1;height:5px;border-radius:3px;background:rgba(122,130,142,.28)}
+.bar i.d{background:var(--text)}.bar i.c{background:var(--accent)}.ask .bar i.c{background:var(--warn)}
+.r{padding:0 4px}.r .go{width:15px;height:15px}
+.r small em{font-style:normal;color:var(--warn);font-weight:650}
+.st{display:grid;gap:0;margin:2px 8px 12px 0}
+.st li{list-style:none;display:flex;align-items:center;gap:9px;min-height:32px;font-size:14px;color:var(--muted)}
+.st li::before{content:"";width:16px;height:16px;border-radius:50%;flex:none;box-shadow:inset 0 0 0 1.5px rgba(122,130,142,.5)}
+.st li.d{color:var(--text)}.st li.d::before{background:var(--text) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 8.3l2.3 2.3 4.6-5'/%3E%3C/svg%3E");box-shadow:none}
+.st li.c{color:var(--text);font-weight:650}.st li.c::before{background:var(--card);box-shadow:inset 0 0 0 5px var(--accent)}
+.st li.c.q::before{box-shadow:inset 0 0 0 5px var(--warn)}
+.st small{margin-left:auto;font-size:12px;color:var(--muted);font-weight:400}
+.f{font-size:13px;line-height:20px;margin:0 8px 10px 0}.f+.f{margin-top:-4px}
+.qbox{background:rgba(138,90,0,.1);border-radius:12px;padding:10px 12px;margin:2px 8px 10px 0;font-size:14px;line-height:20px}
+.qbox small{display:block;font-size:12px;color:var(--muted);margin-top:3px}
+.ty{display:flex;gap:4px}.ty span{border-radius:7px;background:var(--text);color:#fff;font-size:11px;font-weight:650;padding:0 6px;line-height:19px}
+#sheet{max-height:min(440px,62vh)}#sheet ul.l{padding-right:8px}#sheet ul.l li{list-style:none;min-height:40px;display:flex;align-items:center;border-top:1px solid var(--border);font-size:14px}#sheet ul.l li:first-child{border:0}
+#sheet ul.l small{margin-left:auto;padding-left:10px;font-size:12px;color:var(--muted);white-space:nowrap}
+</style></head><body><main><div class="top"><div><h1>AI Orchestrator</h1><p class="sub">시안 · 작업 이름과 숫자는 예시</p></div><div class="hb"><span aria-label="새로고침"><svg class="ic" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.2-5.1M19 4v4h-4"/></svg></span><span class="k">PM에게 말하기</span></div></div><div id="list"></div></main>
+<section id="sheet" hidden aria-live="polite"></section><nav aria-label="주 메뉴"><div id="nav"></div></nav><script>
+const NAV=[["프로젝트",'<path d="M4 5h16M4 12h16M4 19h10"/>'],["AI 팀",'<circle cx="12" cy="8" r="3.2"/><path d="M5 20c1.2-3.6 4-5 7-5s5.8 1.4 7 5"/>'],["PM 브리핑",'<path d="M5 4h14v12H9l-4 4z"/>'],["패치노트",'<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/>'],["구조",'<rect x="4" y="4" width="6" height="6"/><rect x="14" y="14" width="6" height="6"/><path d="M7 10v4h7"/>']];
+const ic=p=>`<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${p}</svg>`,GO=ic('<path d="M9 5.5l6.5 6.5L9 18.5"/>'),X=ic('<path d="M6 6l12 12M18 6L6 18"/>');
+const S={check:"착수 조건 확인",before:"착수 승인",pre:"명세 검토",make:"구현",gate:"사전 검사 · PR 생성",rev:"독립 검수 · 자동 검사",ci:"자동 검사",final:"병합 승인",merge:"병합",ship:"배포"};
+const D=[
+ {n:"개인 대시보드",o:1,w:[{id:"a",t:"정산 검색 결과를 날짜순으로 정렬",ty:["화면","동작"],p:["check","make","gate","rev","final","merge","ship"],at:4,m:"11분",c:"$1.42",q:"바뀐 화면을 이대로 올릴까요?",qs:"전후 사진 2장. 답은 채팅에서",log:["구현 5.8분","사전 검사 통과","검수 2개 모두 통과"],f:"수정 0번 · 바뀐 줄 86"}],r:[["아이디어","2개",[["카드 거래 금액 고치기","대기"],["자료가 늦으면 알림 보내기","대기"]]]]},
+ {n:"퀀트",o:1,w:[{id:"b",t:"한국 시세 연결 실패를 원인별로 나눠 표시",ty:["동작"],p:["check","make","gate","rev","merge","ship"],at:3,m:"9분",c:"$1.10",log:["구현 6.1분","사전 검사 통과","검수 1 통과, 검수 2 진행 중"],f:"수정 0번 · 바뀐 줄 134"},{id:"c",t:"실험 결과 표에 거래 횟수 추가",ty:["화면"],p:["check","make","gate","ci","final","merge","ship"],at:1,m:"3분",c:"$0.31",log:["구현 시작"],f:"수정 0번"}],r:[["직접 할 일","<em>1개</em>",[["네이버 API 키 등록","직접"]]],["로드맵","5단계 중 3단계",[["1단계 자료 수집","완료"],["2단계 화면","완료"],["3단계 실험실","진행 중"],["4단계 모의매매","예정"],["5단계 실제 투입","예정"]]],["아이디어","3개",[["1년 차트 날짜 표시","대기"],["옛 시세 정리","대기"],["멈춘 금리 거르기","대기"]]]]},
+ {n:"ai-orchestrator",w:[],r:[["아이디어","1개",[["GitHub 장애를 토큰 없음으로 알리는 것 고치기","대기"]]]]},
+ {n:"ai-teaching",o:1,w:[],r:[["아이디어","2개",[["6-3 레슨의 옛 Gem 안내 고치기","대기"],["10-4 레슨 가입 순서 다듬기","대기"]]]]}];
+const W=D.flatMap(p=>p.w),$=s=>document.querySelector(s);let open=null,from=null;
+const bar=w=>`<span class="bar" role="img" aria-label="${w.p.length}단계 중 ${w.at+1}번째">${w.p.map((_,i)=>`<i class="${i<w.at?"d":i===w.at?"c":""}"></i>`).join("")}</span>`;
+$("#list").innerHTML=D.map((p,i)=>`<section class="card p"><header><h2>${p.n}</h2><span class="lk">${p.o?`<a href="#" onclick="return false">앱 열기</a>`:""}<a href="#" onclick="return false">완료 기록</a></span></header>${p.w.length?p.w.map(w=>`<button class="w${w.q?" ask":""}" data-w="${w.id}" aria-expanded="false"><b class="t">${w.t}</b><span class="now"><b>${w.q?"답 필요 · ":""}${S[w.p[w.at]]}</b><span>${w.m} · ${w.c}</span></span>${bar(w)}</button>`).join(""):`<p class="idle">진행 중인 작업 없음</p>`}${p.r.map((r,j)=>`<button class="r" data-r="${i}.${j}" aria-expanded="false"><b>${r[0]}</b><small>${r[1]}</small><span class="go">${GO}</span></button>`).join("")}</section>`).join("");
+$("#nav").innerHTML=NAV.map(([t,p],i)=>`<span${i===0?' aria-current="page"':""}>${ic(p)}${t}</span>`).join("");
+function show(b){const h=$("#sheet"),k=b?(b.dataset.w??b.dataset.r):null;open=k===open?null:k;h.hidden=!open;document.body.classList.toggle("open",!!open);
+ document.querySelectorAll("[aria-expanded]").forEach(e=>e.setAttribute("aria-expanded",String(!!open&&(e.dataset.w??e.dataset.r)===open)));if(!open){from?.focus({preventScroll:true});return}from=b;
+ const head=(t,s)=>`<div class="sh"><h2>${t}</h2><p>${s}</p><button class="x" aria-label="닫기">${X}</button></div>`;
+ if(b.dataset.w){const w=W.find(x=>x.id===k);h.innerHTML=`<div class="sh" style="align-items:flex-start"><h2 style="flex:1;font-size:17px;line-height:23px;padding-top:11px">${w.t}</h2><button class="x" aria-label="닫기">${X}</button></div><div class="ty" style="margin:4px 0 10px">${w.ty.map(x=>`<span>${x}</span>`).join("")}</div>${w.q?`<div class="qbox"><b>${w.q}</b><small>${w.qs}</small></div>`:""}<ol class="st">${w.p.map((s,i)=>`<li class="${i<w.at?"d":i===w.at?"c"+(w.q?" q":""):""}">${S[s]}${i===w.at?`<small>${w.q?"답 기다리는 중":"진행 중"}</small>`:""}</li>`).join("")}</ol><p class="f"><b>${w.m} · ${w.c}</b> · ${w.f}</p><p class="f" style="color:var(--muted)">${w.log.join("<br>")}</p>`}
+ else{const[i,j]=k.split("."),r=D[i].r[j];h.innerHTML=head(r[0],D[i].n)+`<ul class="l">${r[2].map(x=>`<li>${x[0]}<small>${x[1]}</small></li>`).join("")}</ul>`}
+ h.scrollTop=0;const y=b.getBoundingClientRect(),t=h.getBoundingClientRect().top;if(y.bottom>t-16||y.top<12)scrollBy({top:y.bottom-t+40,behavior:matchMedia("(prefers-reduced-motion:reduce)").matches?"auto":"smooth"})}
+document.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;b.className==="x"?show(null):show(b)});document.addEventListener("keydown",e=>{if(e.key==="Escape"&&open)show(null)});
+</script></body></html>
