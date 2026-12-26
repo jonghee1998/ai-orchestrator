@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { AGENT_ORDER, activeAgents, agentMeta, projectWorks, type AgentItem, type AgentRow } from "./agents";
 import { stageBoard } from "./lifecycle";
 import { parseAiJobs, plannerRuns, type Idea } from "./model";
