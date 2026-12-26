@@ -26,7 +26,6 @@ export function route(a) {
     maxTests: (a.risk ? 10 : a.do ? 6 : 0) + (a.store ? 1 : 0),
     reviewers: judged ? 2 : 0,
     photo: !!a.see,
-    same: !a.see && !judged,
     askBefore: !!a.store,       // 만들기 전에 되돌리는 법을 확인받기
     cardCheck: !!a.risk,        // 만들기 전에 다른 AI가 카드에 빠진 예가 있나 봄
     askMerge: !!a.risk,         // 합치기 전에 여쭙기
@@ -40,8 +39,12 @@ export const reviewersOf = ({ answers, checked, untouched }) => (!route(answers)
 
 export const REASONS = { 1: "카드의 예가 안 됨", 2: "되던 다른 것이 망가짐", 3: "돈·삭제·비밀값이 위험함", 4: "네 답이 실제와 다름" };
 
-/** 저장 모양을 바꾸는 파일. */
-export const STORE_FILE = /(^|\/)migrations?\/|(^|\/)schema\.[a-z]+$|\.(sql|prisma)$/i;
+/** 카드에 적는 예의 상한과, 카드 점검이 더할 수 있는 예. */
+export const MOST = { examples: 4, more: 3 };
+
+/** 저장 모양을 바꾸는 파일(이름은 구조 그림에 그대로 나온다). */
+export const STORE = { migration: /(^|\/)migrations?\//, schema: /(^|\/)schema\.[a-z]+$/, ".sql": /\.sql$/, ".prisma": /\.prisma$/ };
+export const STORE_FILE = new RegExp(Object.values(STORE).map((r) => r.source).join("|"), "i");
 /** AI가 못 고치는 곳. */
 export const PROTECTED = [/^\.github\//, /^\.claude\//, /^scripts\/orch\//, /^engine\//];
 export const TEST_FILE = /(^|\/)tests?(-[\w]+)?\/|\.(test|spec)\.[a-z]+$|(^|\/)test_[^/]+\.py$|_test\.py$/i;

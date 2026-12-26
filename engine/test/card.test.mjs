@@ -25,12 +25,11 @@ test("빠지거나 넓은 카드는 시작하지 않는다", () => {
 });
 test("네 답이 거치는 것을 정하고, 예가 여럿이면 더한다", () => {
   const r = (o) => route({ see: false, do: false, store: false, risk: false, ...o });
-  assert.deepEqual(r({ see: true }), { maxTests: 0, reviewers: 0, photo: true, same: false, askBefore: false, cardCheck: false, askMerge: false });
-  assert.deepEqual(r({ see: true, do: true }), { maxTests: 6, reviewers: 2, photo: true, same: false, askBefore: false, cardCheck: false, askMerge: false });
+  assert.deepEqual(r({ see: true }), { maxTests: 0, reviewers: 0, photo: true, askBefore: false, cardCheck: false, askMerge: false });
+  assert.deepEqual(r({ see: true, do: true }), { maxTests: 6, reviewers: 2, photo: true, askBefore: false, cardCheck: false, askMerge: false });
   assert.equal(r({ do: true, store: true }).maxTests, 7);
   assert.equal(r({ store: true }).askBefore, true);
   assert.deepEqual([r({ risk: true }).cardCheck, r({ risk: true }).askMerge, r({ risk: true }).maxTests], [true, true, 10]);
-  assert.equal(r({}).same, true);
 });
 test("카드의 파일과 폴더", () => {
   assert.ok(inCard(["app/a.css"], "app/a.css"));

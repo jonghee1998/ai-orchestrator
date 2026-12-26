@@ -7,7 +7,7 @@ const HUB = "/repos/jonghee1998/ai-orchestrator", WEEK = 8 * 864e5;
 const on = (v, d = true) => (v == null || String(v).trim() === "" ? d : ["on", "true", "1"].includes(String(v).trim().toLowerCase()));
 
 export const paused = (env = process.env) => on(env.ORCH_PAUSED, false);
-const usable = (want, env) => NEXT[want].filter((m) => on(env[`ORCH_${m.toUpperCase()}`])).map((m) => MODELS[m]);
+export const usable = (want, env) => NEXT[want].filter((m) => on(env[`ORCH_${m.toUpperCase()}`])).map((m) => MODELS[m]);
 /** 카드는 Opus로 만들고 검수한다. 상황판에서 껐으면 Sonnet, 둘 다 껐으면 없음. */
 export const model = (env = process.env, want = "opus") => usable(want, env)[0] ?? null;
 

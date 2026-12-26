@@ -6,6 +6,8 @@ import { wake } from "./desk.mjs";
 export const STUCK = 2;
 /** 카드 하나가 여기에 닿으면 한 번 여쭙는다. 근거: 지금까지 가장 큰 일(퀀트 #818)이 355분, $83. */
 export const BIG = { minutes: 360, dollars: 80 };
+/** 자동 검사를 한 번에 기다리는 분. 넘으면 안 끝난 것으로 넘겨 이어서 기다린다. */
+export const CI_WAIT = 35;
 
 /**
  * 나아졌나. 셀 수 있으면 안 된 것의 수(적을수록 나음), 도중에 끊겨 못 세면 남긴 것의 크기(클수록 나음).

@@ -1,5 +1,5 @@
 // 할 일 카드(다섯 칸) 읽기. 글이 곧 카드이고, 빠진 칸이 있으면 시작하지 않고 무엇이 빠졌는지 알린다.
-import { QUESTIONS } from "./scope.mjs";
+import { MOST, QUESTIONS } from "./scope.mjs";
 
 export const HEADS = ["무엇을", "지금 → 바뀐 뒤", "네 답", "바꿀 곳", "그대로 둘 것"];
 const norm = (s) => s.replace(/\s|→|->/g, "");
@@ -29,7 +29,7 @@ export function parseCard(title, body) {
   for (const h of HEADS) if (!s[h] || !s[h].join("").trim()) problems.push(`'${h}' 칸이 비어 있어요`);
   const examples = items(s["지금 → 바뀐 뒤"]).map(example);
   if (s["지금 → 바뀐 뒤"] && !examples.some((e) => e.kind === "바뀜" && e.now && e.after)) problems.push("'지금 → 바뀐 뒤'에 '- 지금 값 → 바뀐 뒤 값' 모양의 예가 한 줄은 있어야 해요");
-  if (examples.length > 4) problems.push(`예가 ${examples.length}줄이에요. 네 줄을 넘으면 일을 나눠 주세요`);
+  if (examples.length > MOST.examples) problems.push(`예가 ${examples.length}줄이에요. ${MOST.examples}줄을 넘으면 일을 나눠 주세요`);
   const answers = {}, why = {};
   for (const q of QUESTIONS) {
     const line = items(s["네 답"]).find((l) => l.startsWith(q.name));

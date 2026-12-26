@@ -5,10 +5,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { github } from "./gh.mjs";
 import { parseCard } from "./card.mjs";
-import { REASONS, route, reviewersOf } from "./scope.mjs";
+import { MOST, REASONS, route, reviewersOf } from "./scope.mjs";
 import { claude, left, startClock, talk } from "./claude.mjs";
 import { OUT, pay, spentOf } from "./meter.mjs";
-import { cutFirst, few, goOn, passed, track } from "./next.mjs";
+import { CI_WAIT, cutFirst, few, goOn, passed, track } from "./next.mjs";
 import { againPrompt, cardCheckPrompt, makePrompt, reviewPrompt, wrapPrompt } from "./prompts.mjs";
 import { OUTSIDE, gate, git, lay, raise, readJson, restore } from "./gate.mjs";
 import { MINUTES, failures, tail } from "./tests.mjs";
@@ -91,7 +91,7 @@ const steps = {
     if (route(answers).cardCheck && !s.more) {
       const file = ".orch/card-check.json", c = await talk("review", cardCheckPrompt(card), file, { minutes: Math.min(40, left("make") / 2), wrap: wrapPrompt(file) }), found = readJson(file);
       if (!found) return save("result.json", { until: c.until, auth: c.auth, why: "카드 점검이 안 끝남" });
-      more = (found.missing ?? []).slice(0, 3).map(String);
+      more = (found.missing ?? []).slice(0, MOST.more).map(String);
       if (found.unclear) return save("result.json", { stop: String(found.unclear), more });
     }
     let prompt = makePrompt(card, { answers, findings: s.findings, ci: s.ci, said: s.said, more, conflict, started });
@@ -257,7 +257,7 @@ const cell = (x) => String(x ?? "").replace(/\s+/g, " ").replace(/\|/g, "\\|").s
 const prBody = (card, done) => `카드 #${n}\n\n${done.summary ?? ""}\n\n| | 예 | 넣은 값 | 나온 결과 |\n|---|---|---|---|\n${(done.examples ?? []).map((e) => `| ${cell(e.kind)} | ${cell(e.example)} | ${cell(e.input)} | ${cell(e.result)} |`).join("\n")}`;
 
 /** 이 커밋의 ci가 끝나기를 기다린다. → { ok, run, names, log } 또는 main과 충돌해 안 뜨면 { moved }, 아직이면 { open: 까닭, size: 된 검사 수 } */
-async function waitCi(gh, { sha, pr }, limit = 35 * 60_000) {
+async function waitCi(gh, { sha, pr }, limit = CI_WAIT * 60_000) {
   const jobs = async (run) => (run ? gh.all(`/actions/runs/${run.id}/jobs?filter=latest`, "jobs") : []), good = (l) => l.filter((j) => ["success", "skipped"].includes(j.conclusion)).length;
   let run;
   for (const end = Date.now() + limit; Date.now() < end; await sleep(10_000)) {

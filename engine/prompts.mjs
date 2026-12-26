@@ -1,6 +1,6 @@
 // AI에게 주는 글. 기준 한 장(scope.mjs)과 카드가 전부이고, 여기서는 맡은 일과 낼 모양만 말한다.
 import { fileURLToPath } from "node:url";
-import { SHEET, REASONS, route, QUESTIONS } from "./scope.mjs";
+import { MOST, SHEET, REASONS, route, QUESTIONS } from "./scope.mjs";
 
 const base = (card) => `## 기준\n${SHEET}\n\n## 할 일 카드: ${card.title}\n${card.text}`;
 const ASKS = QUESTIONS.map((q) => `${q.key}=${q.name}(${q.ask})`).join(", ");
@@ -68,4 +68,4 @@ ${base(card)}
 '바꿀 곳'과 그 값을 같이 쓰는 곳을 읽고, 카드대로 만들면 틀리게 될 실제 경우 가운데 예에 없는 것을 찾는다. 테스트나 메모를 더하라는 말은 적지 않는다.
 
 ## 낼 것
-\`.orch/card-check.json\`: {"missing": ["지금 → 바뀐 뒤 모양의 예. 많아야 3개"], "unclear": "카드가 두 가지로 읽혀 결과가 크게 달라질 때만 물음 하나, 아니면 null"}`;
+\`.orch/card-check.json\`: {"missing": ["지금 → 바뀐 뒤 모양의 예. 많아야 ${MOST.more}개"], "unclear": "카드가 두 가지로 읽혀 결과가 크게 달라질 때만 물음 하나, 아니면 null"}`;
