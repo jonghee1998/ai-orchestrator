@@ -14,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, webkit } from "playwright";
-import { githubFixtures, usageIssuesWithCodex, waitingCards, contentsBody, FIGURE, FIGURE_PATH, REPO, REPO2, REPO3, REPO4 } from "./fixtures.mjs";
+import { githubFixtures, usageIssuesWithCodex, waitingCards, contentsBody, FIGURE, FIGURE_PATH, PROJECT_FIGURE, REPO, REPO2, REPO3, REPO4 } from "./fixtures.mjs";
 import { maxVersion, takenVersions } from "../lib/changes.mjs";
 import { buildFailures, writeFailures } from "./failures.mjs";
 
@@ -201,13 +201,13 @@ try {
   await page.getByText("계정 · 로그인됨").first().waitFor({ timeout: 15000 });
 
   // [cache] 저장소별 60초 캐시(모든 시나리오 공통, 한 번): 같은 세션으로 GET 두 번 → 두 번째는 readRepo 용 GitHub 요청 0개,
-  // GET ?fresh=1 은 다시 요청. usage.yml runs·dispatch·Codex 변수처럼 캐시 밖 요청과 구조 탭(architecture.json)은 세지 않는다.
+  // GET ?fresh=1 은 다시 요청. usage.yml runs·dispatch·Codex 변수처럼 캐시 밖 요청과 구조 탭(architecture.json·figure.json)은 세지 않는다.
   {
     const isRepoRead = (c) => {
       const [method, rest] = c.split(" ");
       if (method !== "GET") return false;
       const p = rest.split("?")[0];
-      if (p.includes("/actions/workflows/") || p.endsWith("/contents/docs/architecture.json")) return false;
+      if (p.includes("/actions/workflows/") || p.endsWith("/contents/docs/architecture.json") || p.endsWith("/contents/docs/figure.json")) return false;
       return /^\/repos\/[^/]+\/[^/]+$/.test(p) || p.endsWith("/issues") || p.endsWith("/comments") || p.endsWith("/actions/variables")
         || p.includes("/contents/") || p.includes("/compare/") || rest.includes("/actions/runs?status=") || /\/actions\/runs\/\d+\/jobs$/.test(p);
     };
@@ -284,6 +284,20 @@ try {
     return { sec, align: diff.getByRole("button", { name: "모두 맞추기" }) };
   };
 
+  /** 그림의 칸은 44px 이상이고 글이 칸 안에 들어간다(번호가 붙어 가장 긴 때. 360px의 '배포 · 완료 보고'는 시안도 4px 넘쳐 5px까지 둔다). */
+  const checkCells = async (root, bad) => {
+    for (const w of WIDTHS) {
+      await page.setViewportSize({ width: w, height: 844 });
+      await page.waitForTimeout(150);
+      if (await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) bad(`${w}px 에서 가로 넘침`);
+      for (const x of await root.locator('[data-testid^="figure-"][data-id]').evaluateAll((els) => els.flatMap((e) => {
+        const r = e.getBoundingClientRect(), over = [...e.children].some((c) => { const g = document.createRange(); g.selectNodeContents(c); return g.getBoundingClientRect().right > r.right + 5; });
+        return r.height < 44 ? [`${e.dataset.id} 높이 ${r.height}px`] : over ? [`${e.dataset.id} 글이 칸 밖`] : [];
+      }))) bad(`${w}px 에서 ${x}`);
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+  };
+
   /** 구조 탭 맨 위의 엔진 흐름 그림: 자료(FIGURE)대로 그려지는지, 누르면 판이 하단 탭 바로 위에 뜨는지, 못 읽으면 까닭을 보이는지. */
   const checkFigure = async () => {
     const bad = (what) => problems.push(`[figure] ${what}`);
@@ -318,17 +332,7 @@ try {
     if ((await page.getByTestId("figure-summary").textContent()) !== store.summary) bad(`요약이 '${store.summary}' 가 아님 (${await page.getByTestId("figure-summary").textContent()})`);
     if ((await steps.filter({ hasText: "건너뜀" }).count()) !== store.skip.length) bad("건너뛴 단계 수가 자료와 다름");
     await checkSheet(type("store"), "저장");
-    // 칸은 44px 이상이고 글이 칸 안에 들어간다(번호가 붙어 가장 긴 때. 360px의 '배포 · 완료 보고'는 시안도 4px 넘쳐 5px까지 둔다).
-    for (const w of WIDTHS) {
-      await page.setViewportSize({ width: w, height: 844 });
-      await page.waitForTimeout(150);
-      if (await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) bad(`${w}px 에서 가로 넘침`);
-      for (const x of await page.locator('[data-testid^="figure-"][data-id]').evaluateAll((els) => els.flatMap((e) => {
-        const r = e.getBoundingClientRect(), over = [...e.children].some((c) => { const g = document.createRange(); g.selectNodeContents(c); return g.getBoundingClientRect().right > r.right + 5; });
-        return r.height < 44 ? [`${e.dataset.id} 높이 ${r.height}px`] : over ? [`${e.dataset.id} 글이 칸 밖`] : [];
-      }))) bad(`${w}px 에서 ${x}`);
-    }
-    await page.setViewportSize({ width: 390, height: 844 });
+    await checkCells(page, bad);
     await type("store").click();
     if (await sheet.isVisible()) bad("'저장'을 다시 눌러도 판이 닫히지 않음");
 
@@ -348,7 +352,7 @@ try {
       ghOverrides.set(FIGURE_PATH, { status: 500, body: { message: "Server Error" } });
       try { await state.filter({ hasText: "지금은 못 읽음 · 마지막으로 읽은 내용" }).waitFor({ timeout: 25000 }); } catch { bad("다시 읽기에 실패해도 '지금은 못 읽음' 이 없음"); }
       if (!(await sheet.getByText("최대 1시간 30분").count())) bad("다시 읽기에 실패하자 마지막으로 읽은 내용이 사라짐");
-      for (const [answer, why] of [[{ status: 500, body: {} }, "GitHub 오류 500"], [{ status: 404, body: {} }, "자료 파일 없음"], [{ status: 200, body: contentsBody({ ...FIGURE, v: 2 }) }, "v가 1이 아님"]]) {
+      for (const [answer, why] of [[{ status: 500, body: {} }, "GitHub 오류 500"], [{ status: 404, body: {} }, "자료 파일 없음"], [{ status: 200, body: contentsBody({ ...FIGURE, v: 3 }) }, "v가 1이나 2가 아님"]]) {
         ghOverrides.set(FIGURE_PATH, answer);
         await page.reload();
         try { await state.filter({ hasText: `엔진 구조 읽기 실패 · ` }).filter({ hasText: why }).waitFor({ timeout: 15000 }); } catch { bad(`못 읽었는데 '엔진 구조 읽기 실패 · …${why}' 가 없음`); continue; }
@@ -657,6 +661,31 @@ try {
       try { await page.waitForFunction(() => document.querySelector('[data-testid="arch-project-orch-second"] [data-testid="arch-toggle"]')?.getAttribute("aria-expanded") === "true", null, { timeout: 15000 }); }
       catch { problems.push("[architecture] 새로고침 뒤 orch-second 펼침이 유지되지 않음"); }
       if ((await tog("orch-third").getAttribute("aria-expanded")) !== "false") problems.push("[architecture] 새로고침 뒤 펼치지 않은 카드가 펼쳐져 있음");
+      // docs/figure.json이 생긴 프로젝트: 옛 글 대신 엔진과 같은 방식의 그림이 나오고, 칸마다 제 판이 뜬다.
+      await tog("orch-second").click();
+      const third = cardOf("orch-third"), panel = third.getByTestId("figure-sheet"), figurePath = `/repos/${REPO3}/contents/docs/figure.json`, badFigure = (what) => problems.push(`[project-figure] ${what}`);
+      try {
+        ghOverrides.set(figurePath, { status: 200, body: contentsBody(PROJECT_FIGURE) });
+        await page.reload();
+        await third.getByTestId("arch-note").filter({ hasText: PROJECT_FIGURE.hint }).waitFor({ timeout: 15000 });
+        await tog("orch-third").click();
+        const cells = PROJECT_FIGURE.sections.flatMap((s) => [...s.types.map((x) => [x.key, x.name]), ...s.steps.map((x) => [x.id, x.name])]).concat(PROJECT_FIGURE.common.flatMap((c) => c.items.map((x) => [x.id, x.name])));
+        for (const [id, name] of cells) {
+          await third.locator(`[data-id="${id}"]`).click();
+          if ((await panel.locator("h2").textContent({ timeout: 5000 }).catch(() => "")) !== name) badFigure(`'${name}' 을 눌러도 판이 뜨지 않음`);
+        }
+        await panel.getByRole("button", { name: "닫기" }).click();
+        await third.locator('[data-id="theme"]').click();   // 마지막에 고른 하나만 남는다: '테마' 길은 학습을 건너뛴다
+        if ((await third.locator('[aria-pressed="true"]').count()) !== 0) badFigure("'테마'를 다시 눌러도 고른 채로 남음");
+        await third.locator('[data-id="theme"]').click();
+        if ((await third.getByTestId("figure-summary").textContent()) !== "테마 · 학습 없음" || (await third.getByTestId("figure-step").filter({ hasText: "건너뜀" }).count()) !== 1) badFigure("'테마'의 길이 자료와 다름");
+        await panel.getByRole("button", { name: "닫기" }).click();
+        await checkCells(third, badFigure);
+        const file = path.join(OUT, "architecture-project-390.png");
+        await shoot(page, { path: file, fullPage: true });
+        shots.push(path.relative(ROOT, file));
+      } catch (e) { badFigure(e.message.split("\n")[0]); } finally { ghOverrides.delete(figurePath); }
+      await tog("orch-third").click();
     }
     if (t.name === "projects") {
       const card =page.getByTestId("orch-project-orch-screens"); // 저장소가 둘이므로 단계 줄·로드맵은 첫 카드 안에서만 찾는다

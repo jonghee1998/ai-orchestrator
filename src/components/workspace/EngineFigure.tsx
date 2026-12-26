@@ -1,12 +1,11 @@
 "use client";
-// '구조' 탭 맨 위: 엔진 흐름 그림과 '모든 단계 공통' 카드, 누르면 하단 탭 위에 뜨는 판.
-// 글과 차례는 모두 /api/engine-figure 의 자료(engine-live 갈래의 engine/figure.json)에서 온다. 여기서는 그리기만 한다.
-import { Fragment, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+// '구조' 탭의 그림: 흐름과 그 아래 공통 카드, 누르면 하단 탭 위에 뜨는 판. 엔진(EngineFigure)과 프로젝트(ProjectArchitecture)가 FigureView 하나를 같이 쓴다.
+// 글과 차례는 모두 자료(figure.json)에서 온다. 여기서는 그리기만 한다.
+import { Fragment, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Card } from "@/components/ui";
 import { useAuthedJson } from "@/components/live/useAuthedJson";
-import { keepFigure, layout, pathOf, rowSteps, type Box, type Figure, type FigureAnswer, type FigureHead, type SheetRow, type Who } from "@/lib/orch/figure";
+import { keepFigure, layout, pathOf, rowSteps, type Box, type Figure, type FigureAnswer, type FigureHead, type FigureSection, type FigureStep, type FigureType, type SheetRow, type Who } from "@/lib/orch/figure";
 
-const SHEET_ID = "engine-sheet";
 const ICONS: Record<Who | "close" | "go", ReactNode> = {
   user: <><circle cx="12" cy="8" r="3.6" /><path d="M4.5 20.5c1.2-4 4.1-5.8 7.5-5.8s6.3 1.8 7.5 5.8" /></>,
   ai: <path d="M12 3.5c.9 5 3.5 7.6 8.5 8.5-5 .9-7.6 3.5-8.5 8.5-.9-5-3.5-7.6-8.5-8.5 5-.9 7.6-3.5 8.5-8.5z" />,
@@ -17,12 +16,14 @@ const ICONS: Record<Who | "close" | "go", ReactNode> = {
 const BACK: Record<Who, string> = { user: "bg-warn/10", ai: "bg-accent-dim", app: "bg-bg" };
 const INK: Record<Who, string> = { user: "text-warn", ai: "text-accent", app: "text-text-muted" };
 const EDGE = "ring-1 ring-inset ring-border";
+const OFF = "border border-dashed border-text-faint/75";
 const EASE = "transition-colors duration-[180ms] ease-out motion-reduce:transition-none";
 const HOVER = "[@media(hover:hover)]:hover:brightness-[.97]";
 const HEAD: Record<FigureHead[2], (x: number, y: number) => string> = {
   down: (x, y) => `M${x - 3.5} ${y - 4}L${x} ${y}L${x + 3.5} ${y - 4}`,
   up: (x, y) => `M${x - 3.5} ${y + 4}L${x} ${y}L${x + 3.5} ${y + 4}`,
   right: (x, y) => `M${x - 4} ${y - 3.5}L${x} ${y}L${x - 4} ${y + 3.5}`,
+  left: (x, y) => `M${x + 4} ${y - 3.5}L${x} ${y}L${x + 4} ${y + 3.5}`,
 };
 const at = (b: Box): CSSProperties => ({ left: b.x, top: b.y, width: b.w, height: b.h });
 
@@ -34,7 +35,7 @@ function Icon({ name, className = "" }: { name: keyof typeof ICONS; className?: 
 }
 
 /** 흐름 그림: 칸(단계·유형)은 버튼, 선은 뒤에 깔린 SVG. 폭이 바뀌면 다시 자리를 잡는다. */
-function Flow({ f, sel, open, onStep, onType }: { f: Figure; sel: string[]; open: string | null; onStep: (id: string) => void; onType: (key: string) => void }) {
+function Flow({ f, sel, open, sheetId, onStep, onType }: { f: Figure; sel: string[]; open: string | null; sheetId: string; onStep: (id: string) => void; onType: (s: FigureSection, key: string) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useEffect(() => {
@@ -44,19 +45,30 @@ function Flow({ f, sel, open, onStep, onType }: { f: Figure; sel: string[]; open
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const L = width ? layout(f, width) : null, path = pathOf(f, sel);
-  const typeName = (k: string) => f.types.find((t) => t.key === k)?.name;
-  const node = (id: string, b: Box) => {
-    const s = f.steps.find((x) => x.id === id)!, skip = path?.skip.includes(id) ?? false, num = path?.num[id], on = open === id;
+  const L = width ? layout(f, width) : null;
+  const summary = f.sections.map((s) => pathOf(s, sel)?.summary).find(Boolean);
+  const node = (section: FigureSection, s: FigureStep, b: Box) => {
+    const id = s.id, path = pathOf(section, sel), skip = path?.skip.includes(id) ?? false, num = path?.num?.[id], on = open === id, off = s.off && !skip;
     return (
-      <button key={id} type="button" data-id={id} data-testid="figure-step" onClick={() => onStep(id)} aria-controls={SHEET_ID} aria-expanded={on} style={at(b)}
-        aria-label={`${s.name}, ${f.who[s.who]}${s.on?.length ? `, ${s.on.map(typeName).join("·")}일 때` : ""}${skip ? ", 건너뜀" : ""}`}
-        className={`absolute flex flex-col justify-center whitespace-nowrap rounded-xl px-2.5 text-left tabular-nums ${EASE} ${HOVER} ${skip ? "" : BACK[s.who]} ${on ? "ring-2 ring-accent" : skip || s.who === "app" ? EDGE : ""} ${skip && !on ? "opacity-50" : ""}`}>
-        <b className={`flex items-center gap-1.5 text-[14px] leading-[18px] ${skip ? "font-medium text-text-muted" : "font-[650]"}`}>
+      <button key={id} type="button" data-id={id} data-testid="figure-step" onClick={() => onStep(id)} aria-controls={sheetId} aria-expanded={on} style={at(b)}
+        aria-label={`${s.name}, ${f.who[s.who]}${s.on?.length ? `, ${s.on.map((k) => section.types.find((t) => t.key === k)?.name).join("·")}일 때` : ""}${s.off ? `, ${f.off}` : ""}${skip ? ", 건너뜀" : ""}`}
+        className={`absolute flex flex-col justify-center whitespace-nowrap rounded-xl text-left tabular-nums ${EASE} ${HOVER} ${off ? `bg-bg-card px-[9px] ${OFF}` : `px-2.5 ${skip ? "" : BACK[s.who]}`} ${on ? "ring-2 ring-accent" : !off && (skip || s.who === "app") ? EDGE : ""} ${skip && !on ? "opacity-50" : ""}`}>
+        <b className={`flex items-center gap-1.5 text-[14px] leading-[18px] ${skip || off ? "font-medium text-text-muted" : "font-[650]"}`}>
           {num ? <span className="grid h-[17px] w-[17px] shrink-0 place-items-center rounded-full bg-text text-[11px] font-bold leading-none text-white">{num}</span> : null}
-          <Icon name={s.who} className={skip ? "text-text-muted" : INK[s.who]} />{s.name}
+          <Icon name={s.who} className={skip || off ? "text-text-muted" : INK[s.who]} />{s.name}
         </b>
-        <small className={`text-[12px] leading-[15px] ${skip ? "text-text-muted" : "text-text/[.72]"}`}>{skip ? "건너뜀" : s.sub}</small>
+        <small className={`text-[12px] leading-[15px] ${skip || off ? "text-text-muted" : "text-text/[.72]"}`}>{skip ? "건너뜀" : s.sub}</small>
+      </button>
+    );
+  };
+  /** 길을 고르는 구역의 유형은 눌러 둔 채로 남고, 나머지는 판만 연다. */
+  const typeButton = (section: FigureSection, t: FigureType, b: Box) => {
+    const on = sel.includes(t.key), here = !section.pick && open === t.key;
+    return (
+      <button key={t.key} type="button" data-id={t.key} data-testid="figure-type" onClick={() => onType(section, t.key)} aria-controls={sheetId} {...(section.pick ? { "aria-pressed": on } : { "aria-expanded": here })} style={at(b)}
+        className={`absolute whitespace-nowrap rounded-xl border text-center ${EASE} ${HOVER} ${on ? "border-text bg-text text-white" : `bg-bg-card ${here ? "border-accent ring-1 ring-accent" : "border-border"}`}`}>
+        <b className="block text-[14px] font-bold leading-[18px]">{t.name}</b>
+        <small className={`block text-[11px] leading-[14px] ${on ? "text-white/80" : "text-text-muted"}`}>{t.sub}</small>
       </button>
     );
   };
@@ -66,9 +78,10 @@ function Flow({ f, sel, open, onStep, onType }: { f: Figure; sel: string[]; open
         {(Object.entries(f.who) as [Who, string][]).map(([k, name]) => (
           <span key={k} className="flex items-center gap-[5px]"><i className={`grid h-[22px] w-[22px] place-items-center rounded-[7px] ${BACK[k]} ${INK[k]} ${k === "app" ? EDGE : ""}`}><Icon name={k} /></i>{name}</span>
         ))}
+        {f.off && <span className="flex items-center gap-[5px]"><i className={`h-[22px] w-[22px] rounded-[7px] ${OFF}`} />{f.off}</span>}
       </div>
-      <p role="status" data-testid="figure-summary" className="mb-2.5 mt-3 min-h-[19px] text-[13px] font-semibold">{path?.summary ?? "변경 유형을 누르면 분류 기준과 해당 경로 표시"}</p>
-      <div ref={ref} data-testid="engine-figure" className="relative" style={{ height: L?.H }}>
+      <p role="status" data-testid="figure-summary" className="mb-2.5 mt-3 min-h-[19px] text-[13px] font-semibold">{summary}</p>
+      <div ref={ref} data-testid="figure-flow" className="relative" style={{ height: L?.H }}>
         {L && (
           <>
             <svg width={L.W} height={L.H} aria-hidden="true" fill="none" strokeWidth={1.5} className="pointer-events-none absolute inset-0 overflow-visible stroke-text-faint">
@@ -76,23 +89,19 @@ function Flow({ f, sel, open, onStep, onType }: { f: Figure; sel: string[]; open
                 <Fragment key={i}><path d={l.d} />{l.head && <path d={HEAD[l.head[2]](l.head[0], l.head[1])} strokeLinecap="round" strokeLinejoin="round" />}</Fragment>
               ))}
             </svg>
+            {L.heads.map((h) => (
+              <div key={h.y} style={at(h)} className="absolute flex items-center justify-between whitespace-nowrap text-[12px] text-text-muted">
+                <h3 className="text-[15px] font-[750] leading-5 text-text">{h.name}</h3><span>{h.note}</span>
+              </div>
+            ))}
             {L.groups.map((g) => (
               <div key={g.y} style={at(g)} className="absolute flex justify-between whitespace-nowrap rounded-2xl border border-border px-2.5 pt-[5px] text-[12px] leading-4 text-text-muted">
                 <b className="font-[650] text-text">{g.name}</b><span>{g.note}</span>
               </div>
             ))}
-            {f.flow.map((row) => row === "types"
-              ? L.types.map((b) => {
-                const t = f.types.find((x) => x.key === b.key)!, on = sel.includes(b.key);
-                return (
-                  <button key={b.key} type="button" data-id={b.key} data-testid="figure-type" onClick={() => onType(b.key)} aria-pressed={on} style={at(b)}
-                    className={`absolute whitespace-nowrap rounded-xl border text-center ${EASE} ${HOVER} ${on ? "border-text bg-text text-white" : "border-border bg-bg-card"}`}>
-                    <b className="block text-[14px] font-bold leading-[18px]">{t.name}</b>
-                    <small className={`block text-[11px] leading-[14px] ${on ? "text-white/80" : "text-text-muted"}`}>{t.sub}</small>
-                  </button>
-                );
-              })
-              : rowSteps(row).map((id) => node(id, L.box[id])))}
+            {f.sections.map((s) => s.flow.map((row) => row === "types"
+              ? s.types.map((t) => typeButton(s, t, L.types.find((b) => b.key === t.key)!))
+              : rowSteps(row).map((id) => node(s, s.steps.find((x) => x.id === id)!, L.box[id]))))}
             {L.cells.map((c) => (
               <span key={`${c.step} ${c.key}`} aria-hidden="true" style={at(c)}
                 className={`absolute grid place-items-center rounded-lg text-[12px] ${EASE} ${!c.on ? "" : sel.length && !sel.includes(c.key) ? `bg-bg-card font-medium text-text-muted ${EDGE}` : "bg-text font-[650] text-white"}`}>
@@ -110,7 +119,7 @@ function Flow({ f, sel, open, onStep, onType }: { f: Figure; sel: string[]; open
 const broken = (text: string) => text.split("\n").map((l, i) => <Fragment key={i}>{i > 0 && <br />}{l}</Fragment>);
 
 function SheetCell({ row }: { row: SheetRow }) {
-  if (row.chips) return <dd className="flex gap-1 leading-5">{row.chips.map((c) => <span key={c} className="rounded-lg bg-text px-1.5 text-[12px] font-[650] leading-5 text-white">{c}</span>)}</dd>;
+  if (row.chips) return <dd className="flex flex-wrap gap-1 leading-5">{row.chips.map((c) => <span key={c} className="rounded-lg bg-text px-1.5 text-[12px] font-[650] leading-5 text-white">{c}</span>)}</dd>;
   if (row.text) return <dd className="leading-5"><b className="font-bold">{row.text}</b></dd>;
   return (
     <dd className="leading-5">
@@ -121,16 +130,18 @@ function SheetCell({ row }: { row: SheetRow }) {
   );
 }
 
-function FigureView({ f, open, setOpen }: { f: Figure; open: string | null; setOpen: (id: string | null) => void }) {
+/** 그림 하나와 그 판. open은 판이 열린 칸. */
+export function FigureView({ f, open, setOpen }: { f: Figure; open: string | null; setOpen: (id: string | null) => void }) {
   const [sel, setSel] = useState<string[]>([]);
   const [navHeight, setNavHeight] = useState(0);
-  const root = useRef<HTMLDivElement>(null), sheet = useRef<HTMLElement>(null);
-  const s = [...f.types.map((t) => ({ ...t, id: t.key })), ...f.steps, ...f.common].find((x) => x.id === open);
+  const root = useRef<HTMLDivElement>(null), sheet = useRef<HTMLElement>(null), sheetId = useId();
+  const s = [...f.sections.flatMap((x) => [...x.types.map((t) => ({ ...t, id: t.key })), ...x.steps]), ...f.common.flatMap((c) => c.items)].find((x) => x.id === open);
   const buttonOf = (id: string) => root.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`);
   const show = (id: string) => setOpen(id === open ? null : id);
-  function pick(key: string) {
+  function pick(section: FigureSection, key: string) {
+    if (!section.pick) return show(key);
     const on = sel.includes(key);
-    setSel(on ? sel.filter((k) => k !== key) : [...sel, key]);
+    setSel(on ? sel.filter((k) => k !== key) : section.pick === "one" ? [key] : [...sel, key]);
     setOpen(on ? (open === key ? null : open) : key);
   }
 
@@ -158,23 +169,25 @@ function FigureView({ f, open, setOpen }: { f: Figure; open: string | null; setO
 
   return (
     <div ref={root} className="space-y-3 text-[14px] leading-[1.45] tracking-[-0.01em]">
-      <section aria-label="엔진 흐름">
-        <Card className="!px-3 !py-3.5"><Flow f={f} sel={sel} open={open} onStep={show} onType={pick} /></Card>
+      <section aria-label={f.title}>
+        <Card className="!px-3 !py-3.5"><Flow f={f} sel={sel} open={open} sheetId={sheetId} onStep={show} onType={pick} /></Card>
       </section>
-      <section aria-label="모든 단계 공통">
-        <Card className="!px-3 !pb-1 !pt-3.5">
-          <h2 className="mb-1.5 px-1 text-[16px] font-[750] tracking-[-0.02em]">모든 단계 공통</h2>
-          {f.common.map((c) => (
-            <button key={c.id} type="button" data-id={c.id} data-testid="figure-common" onClick={() => show(c.id)} aria-controls={SHEET_ID} aria-expanded={open === c.id}
-              className="flex min-h-12 w-full items-center gap-2 border-t border-border px-1 text-left tabular-nums [@media(hover:hover)]:hover:bg-bg">
-              <b className="font-[650]">{c.name}</b><small className="ml-auto text-[12px] text-text-muted">{c.sub}</small><Icon name="go" className="text-text-faint" />
-            </button>
-          ))}
-        </Card>
-      </section>
-      <style>{"@keyframes engine-sheet-up{from{transform:translateY(24px)}}"}</style>
-      <section ref={sheet} id={SHEET_ID} data-testid="figure-sheet" hidden={!s} aria-live="polite" style={{ bottom: navHeight }}
-        className="fixed inset-x-0 z-10 mx-auto max-h-[min(330px,52vh)] max-w-app animate-[engine-sheet-up_.2s_cubic-bezier(.16,1,.3,1)] overflow-y-auto overscroll-contain rounded-t-[18px] bg-bg-card pb-4 pl-4 pr-2 pt-1.5 shadow-[0_-1px_2px_rgba(17,20,24,.05),0_-8px_28px_rgba(17,20,24,.12)] motion-reduce:animate-none">
+      {f.common.map((group) => (
+        <section key={group.name} aria-label={group.name}>
+          <Card className="!px-3 !pb-1 !pt-3.5">
+            <h2 className="mb-1.5 px-1 text-[16px] font-[750] tracking-[-0.02em]">{group.name}</h2>
+            {group.items.map((c) => (
+              <button key={c.id} type="button" data-id={c.id} data-testid="figure-common" onClick={() => show(c.id)} aria-controls={sheetId} aria-expanded={open === c.id}
+                className="flex min-h-12 w-full items-center gap-2 border-t border-border px-1 text-left tabular-nums [@media(hover:hover)]:hover:bg-bg">
+                <b className="font-[650]">{c.name}</b><small className="ml-auto text-[12px] text-text-muted">{c.sub}</small><Icon name="go" className="text-text-faint" />
+              </button>
+            ))}
+          </Card>
+        </section>
+      ))}
+      <style>{"@keyframes figure-sheet-up{from{transform:translateY(24px)}}"}</style>
+      <section ref={sheet} id={sheetId} data-testid="figure-sheet" hidden={!s} aria-live="polite" style={{ bottom: navHeight }}
+        className="fixed inset-x-0 z-10 mx-auto max-h-[min(330px,52vh)] max-w-app animate-[figure-sheet-up_.2s_cubic-bezier(.16,1,.3,1)] overflow-y-auto overscroll-contain rounded-t-[18px] bg-bg-card pb-4 pl-4 pr-2 pt-1.5 shadow-[0_-1px_2px_rgba(17,20,24,.05),0_-8px_28px_rgba(17,20,24,.12)] motion-reduce:animate-none">
         {s && (
           <>
             <div className="flex items-center gap-2">
