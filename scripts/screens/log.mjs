@@ -12,7 +12,7 @@ export const END = "=====SHOT-END ";
 export const LINE = 8000;
 // 로그가 너무 커지지 않게: 사진 한 장 약 160~190KB → 글자로 약 250KB. 12장이면 약 3MB.
 export const MAX_FILES = 12;
-export const MAX_BYTES = 4 * 1024 * 1024;
+export const MAX_BYTES = 9 * 1024 * 1024;
 // 한도를 넘는 사진은 남은 자리가 CROP_FLOOR_BYTES 이상이면 윗부분만(최대 CROP_CAP_BYTES) 찍는다 — 뒤의 사진 자리도 남게.
 export const CROP_FLOOR_BYTES = 200 * 1024;
 export const CROP_CAP_BYTES = 1536 * 1024;
@@ -25,6 +25,7 @@ export function pickShots(names) {
   const wk = (w) => png.filter((n) => /webkit/i.test(n) && new RegExp(`-${w}\\.png$`).test(n));
   const chrome = png.filter((n) => !/webkit/i.test(n) && /-390\.png$/.test(n) && !EXTRA.test(n));
   const extra = png.filter((n) => !/webkit/i.test(n) && /-390\.png$/.test(n) && EXTRA.test(n));
+  const real = png.filter((n) => n.startsWith("real-")); if (real.length) return real;
   return [...new Set([...wk(390), ...wk(360), ...chrome, ...extra])].slice(0, MAX_FILES);
 }
 

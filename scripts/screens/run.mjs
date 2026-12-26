@@ -649,27 +649,41 @@ try {
       // docs/figure.json이 생긴 프로젝트: 옛 글 대신 엔진과 같은 방식의 그림이 나오고, 칸마다 제 판이 뜬다.
       await tog("orch-second").click();
       const third = cardOf("orch-third"), panel = third.getByTestId("figure-sheet"), figurePath = `/repos/${REPO3}/contents/docs/figure.json`, badFigure = (what) => problems.push(`[project-figure] ${what}`);
-      try {
-        ghOverrides.set(figurePath, { status: 200, body: contentsBody(PROJECT_FIGURE) });
+      for (const real of ["teaching", "dashboard", "quant"]) try {
+        const FIG = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts/screens/real", `${real}.json`), "utf8")), bad = (what) => badFigure(`${real}: ${what}`);
+        ghOverrides.set(figurePath, { status: 200, body: contentsBody(FIG) });
         await page.reload();
-        await third.getByTestId("arch-note").filter({ hasText: PROJECT_FIGURE.hint }).waitFor({ timeout: 15000 });
-        await tog("orch-third").click();
-        const cells = PROJECT_FIGURE.sections.flatMap((s) => [...s.types.map((x) => [x.key, x.name]), ...s.steps.map((x) => [x.id, x.name])]).concat(PROJECT_FIGURE.common.flatMap((c) => c.items.map((x) => [x.id, x.name])));
+        await third.getByTestId("arch-note").filter({ hasText: FIG.hint ?? "" }).waitFor({ timeout: 15000 });
+        if ((await tog("orch-third").getAttribute("aria-expanded")) !== "true") await tog("orch-third").click();
+        await third.getByTestId("figure-flow").first().waitFor({ timeout: 15000 });
+        const cells = FIG.sections.flatMap((s) => [...s.types.map((x) => [x.key, x.name]), ...s.steps.map((x) => [x.id, x.name])]).concat(FIG.common.flatMap((c) => c.items.map((x) => [x.id, x.name])));
+        let big = ["", 0]; const wide = [];
         for (const [id, name] of cells) {
           await third.locator(`[data-id="${id}"]`).click();
-          if ((await panel.locator("h2").textContent({ timeout: 5000 }).catch(() => "")) !== name) badFigure(`'${name}' 을 눌러도 판이 뜨지 않음`);
+          if ((await panel.locator("h2").textContent({ timeout: 5000 }).catch(() => "")) !== name) { bad(`'${name}' 을 눌러도 판이 뜨지 않음`); continue; }
+          const m = await panel.evaluate((e) => ({ h: e.scrollHeight, over: [...e.querySelectorAll("*")].some((x) => x.scrollWidth > x.clientWidth + 1 && getComputedStyle(x).display !== "inline" && x.clientWidth > 0) }));
+          const len = (await panel.textContent()).length;
+          if (m.over) wide.push(name);
+          if (/\{[A-Za-z_]|undefined|null|NaN/.test(await panel.textContent())) bad(`'${name}' 판에 채워지지 않은 글`);
+          if (len > big[1]) big = [id, len, name];
         }
+        if (wide.length) bad(`판에서 가로로 넘친 칸: ${wide.join(", ")}`);
+        console.log(`[real] ${real}: 칸 ${cells.length}개를 모두 누름, 가장 긴 판 '${big[2]}' ${big[1]}자`);
+        fs.mkdirSync(OUT, { recursive: true });
+        await third.locator(`[data-id="${big[0]}"]`).click(); 
+        if (!(await panel.isVisible())) await third.locator(`[data-id="${big[0]}"]`).click();
+        await page.waitForTimeout(400);
+        await page.screenshot({ path: path.join(OUT, `real-${real}-sheet-390.png`) });
         await panel.getByRole("button", { name: "닫기" }).click();
-        await third.locator('[data-id="theme"]').click();   // 마지막에 고른 하나만 남는다: '테마' 길은 학습을 건너뛴다
-        if ((await third.locator('[aria-pressed="true"]').count()) !== 0) badFigure("'테마'를 다시 눌러도 고른 채로 남음");
-        await third.locator('[data-id="theme"]').click();
-        if ((await third.getByTestId("figure-summary").textContent()) !== "테마 · 학습 없음" || (await third.getByTestId("figure-step").filter({ hasText: "건너뜀" }).count()) !== 1) badFigure("'테마'의 길이 자료와 다름");
-        await panel.getByRole("button", { name: "닫기" }).click();
-        await checkCells(third, badFigure);
-        const file = path.join(OUT, "architecture-project-390.png");
-        await shoot(page, { path: file, fullPage: true });
-        shots.push(path.relative(ROOT, file));
-      } catch (e) { badFigure(e.message.split("\n")[0]); } finally { ghOverrides.delete(figurePath); }
+        await checkCells(third, bad);
+        for (const w of [360, 390, 430]) {
+          await page.setViewportSize({ width: w, height: 844 }); await page.waitForTimeout(300);
+          if (await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) bad(`${w}px 에서 가로 넘침`);
+          if (w !== 430) await third.screenshot({ path: path.join(OUT, `real-${real}-${w}.png`) });
+        }
+        await page.setViewportSize({ width: 390, height: 844 });
+      } catch (e) { badFigure(`${real}: ${e.message.split("\n")[0]}`); } finally { ghOverrides.delete(figurePath); }
+      if ((await tog("orch-third").getAttribute("aria-expanded")) !== "true") await tog("orch-third").click();
       await tog("orch-third").click();
     }
     if (t.name === "projects") {
