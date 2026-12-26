@@ -4,6 +4,8 @@ const RE = /<!-- orch-card (\{.*\}) -->/;
 
 export const LABEL = { go: "orch:go", run: "orch:run", done: "orch:done", human: "orch:human", cancel: "orch:cancel", photo: "orch:screen-review", photoOk: "orch:screen-ok" };
 export const branchOf = (n) => `orch/card-${n}`;
+/** 카드가 있을 수 있는 단계 모두. */
+export const PHASES = ["make", "check", "settle", "ask", "done", "cancelled"];
 export const newState = (now) => ({ v: 1, phase: "make", round: 1, t0: now, waited: 0, cost: 0, ok: {}, log: [] });
 
 /** 엔진이 쓴 댓글만 믿는다(공개 저장소라 누구나 같은 모양의 댓글을 달 수 있다). */
@@ -26,6 +28,7 @@ export function render(s, now = Date.now()) {
 }
 
 export async function saveState(gh, n, s) {
+  if (!PHASES.includes(s.phase)) throw new Error(`모르는 단계: ${s.phase}`);
   const body = render(s);
   if (s.comment) await gh.patch(`/issues/comments/${s.comment}`, { body });
   else s.comment = (await gh.post(`/issues/${n}/comments`, { body })).id;
