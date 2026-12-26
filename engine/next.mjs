@@ -15,6 +15,8 @@ export function track(t = {}, { left, size = 0 }) {
   const better = left ? t.least == null || left.length < t.least : size > (t.size ?? 0);
   return { ...(left ? { least: Math.min(t.least ?? Infinity, left.length) } : { size: Math.max(size, t.size ?? 0) }), stuck: better ? 0 : (t.stuck ?? 0) + 1 };
 }
+/** 자동 검사가 틀려서가 아니라 끊겨서 멈췄나: 맨 먼저 멈춘 것을 본다(하나가 끊기면 뒤에 모으는 검사는 실패로 적힌다). */
+export const cutFirst = (jobs) => jobs.filter((j) => !["success", "skipped"].includes(j.conclusion)).sort((a, b) => Date.parse(a.completed_at) - Date.parse(b.completed_at))[0]?.conclusion !== "failure";
 /** 그 자리가 다 되면 센 것을 지운다. */
 export const passed = (s, ...wheres) => { for (const w of wheres) delete s.track?.[w]; };
 

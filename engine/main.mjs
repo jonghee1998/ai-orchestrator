@@ -8,7 +8,7 @@ import { parseCard } from "./card.mjs";
 import { REASONS, route, reviewersOf } from "./scope.mjs";
 import { MODES, talk } from "./claude.mjs";
 import { OUT, pay } from "./meter.mjs";
-import { goOn, passed, track } from "./next.mjs";
+import { cutFirst, goOn, passed, track } from "./next.mjs";
 import { againPrompt, cardCheckPrompt, makePrompt, reviewPrompt, wrapPrompt } from "./prompts.mjs";
 import { OUTSIDE, gate, git, raise, readJson, restore } from "./gate.mjs";
 import { tail } from "./tests.mjs";
@@ -235,7 +235,7 @@ async function waitCi(gh, { sha, pr }, limit = 35 * 60_000) {
     if (run?.status !== "completed") continue;
     if (run.conclusion === "success") return { ok: true, run: run.id, names: [], log: "" };
     const all = await jobs(run), bad = all.filter((j) => j.conclusion === "failure");
-    if (!bad.length) {   // 틀린 것이 아니라 취소되거나 시간이 넘은 것
+    if (cutFirst(all)) {   // 틀린 것이 아니라 취소되거나 시간이 넘은 것
       await gh.post(`/actions/runs/${run.id}/rerun-failed-jobs`, {}, { token: env.READ_TOKEN });
       return { open: "자동 검사가 도중에 끊겨 끊긴 것만 다시 돌림", size: good(all) };
     }
