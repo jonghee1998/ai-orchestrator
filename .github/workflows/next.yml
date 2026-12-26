@@ -39,8 +39,11 @@ jobs:
         with: { run: prep }
         env: { READ_TOKEN: "${{ github.token }}" }
       - if: steps.prep.outputs.python == 'true' && hashFiles('requirements.txt') != ''
+        uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - if: steps.prep.outputs.python == 'true' && hashFiles('requirements.txt') != ''
         uses: actions/cache@v4
-        with: { path: ~/.orch-venv, key: "orch-next-venv-${{ runner.os }}-${{ hashFiles('requirements.txt') }}" }
+        with: { path: ~/.orch-venv, key: "orch-next-venv-${{ runner.os }}-py312-${{ hashFiles('requirements.txt') }}" }
       - if: steps.prep.outputs.browser == 'true'
         uses: actions/cache@v4
         with: { path: ~/.cache/ms-playwright, key: "orch-next-pw-${{ runner.os }}-${{ hashFiles('package-lock.json') }}" }
@@ -91,8 +94,11 @@ jobs:
         with: { run: prep }
         env: { READ_TOKEN: "${{ github.token }}" }
       - if: steps.prep.outputs.python == 'true' && hashFiles('requirements.txt') != ''
+        uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - if: steps.prep.outputs.python == 'true' && hashFiles('requirements.txt') != ''
         uses: actions/cache@v4
-        with: { path: ~/.orch-venv, key: "orch-next-venv-${{ runner.os }}-${{ hashFiles('requirements.txt') }}" }
+        with: { path: ~/.orch-venv, key: "orch-next-venv-${{ runner.os }}-py312-${{ hashFiles('requirements.txt') }}" }
       - uses: jonghee1998/ai-orchestrator/engine@engine-next
         with: { run: setup }
         env: { PYTHON: "${{ steps.prep.outputs.python }}" }
