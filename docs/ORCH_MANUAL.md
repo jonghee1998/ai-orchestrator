@@ -13,7 +13,7 @@
 1. **등록부**: 허브의 [`docs/projects.json`](projects.json) — 관리 프로젝트 목록(상황판도 이 목록을 읽음 — `ORCH_REPOS`에 없어도 다음 배포부터 보임), 역할, 필수 검사, 연결 판정 기록.
 2. **점검**: 허브와 각 프로젝트를 받아(`git clone --depth 1`) `node scripts/check-projects.mjs owner/repo=경로 …`. 엔진 버전 차이·문서 누락·스위치 미준수·연결 판정 누락·안 쓰는 환경변수(S2, 지울 후보)가 ❌/⚠️로 나옵니다. ❌는 그 세션의 첫 일입니다. C1(연결 판정 기록)의 ❌/⚠️는 [NEW_PROJECT 1장 연결 판정](NEW_PROJECT.md#연결-판정-등록만으로는-완료가-아님) 2·3번을 끝내 기록하는 일입니다.
 3. **인수인계**: 허브와 각 프로젝트의 `docs/PM_HANDOFF.md` — 현재 상태·결정한 것·**장애·원인**·다음 할 일.
-4. **구조·진행**: 각 프로젝트의 `docs/architecture.json`(목표 구조), `docs/roadmap.json`(인프라·진행 단계), `docs/impact-map.json`(구조 변경 ↔ 문서 규칙), `docs/ORCH_MANUAL.md`의 '이 저장소 설정' 표(환경변수 명세).
+4. **구조·진행**: 각 프로젝트의 `docs/figure.json`(구조 그림), `docs/roadmap.json`(인프라·진행 단계), `docs/impact-map.json`(구조 변경 ↔ 문서 규칙), `docs/ORCH_MANUAL.md`의 '이 저장소 설정' 표(환경변수 명세).
 5. **열린 일**: 저장소마다 Issue 라벨 `orch:human`(사람 할 일 — 이미 끝난 항목이 남아 있으면 확인 후 체크), `orch:blocked`(중단 — 마지막 로그 댓글이 원인), `orch:run`(진행 중), `orch:wait`(선행 계획 대기 — `after`), 제목 `[plan]` 열린 Issue(감사·승인 대기, `orch:human`이 붙어 있으면 사람이 멈춰 둔 계획), `orch:ask`(부탁 — 엔진이 계획을 쓰는 중이거나 쉬는 중, 상태는 그 Issue 댓글), `orch:found`(자동 모드가 찾은 일 — 사용자가 고르기 전에는 시작하지 않음).
 6. 위에서 알게 된 것과 인수인계가 다르면 인수인계를 먼저 고칩니다(사실 = 코드·Issue, 문서는 그 요약).
 

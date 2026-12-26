@@ -4,7 +4,7 @@
 
 공통 운영 방법은 [ORCH_MANUAL.md](ORCH_MANUAL.md)에 있고, 이 문서는 새 저장소를 오케스트레이터에 올리는 순서만 적습니다. 참고 예시: [jonghee1998/Personal-dashboard](https://github.com/jonghee1998/Personal-dashboard). 기존 프로젝트도 같은 기준으로 `node scripts/check-projects.mjs`가 점검합니다([ORCH_MANUAL 0장](ORCH_MANUAL.md#0-새-pm-세션-시작-필수-조회)).
 
-**모든 프로젝트 공통 표준(필수)**: 같은 저장소 구조(엔진·워크플로·문서 위치), 개발 룰북(`CLAUDE.md`·`AGENTS.md`), AI 팀 연결(엔진 + 스위치 관문 `scripts/orch/gate.mjs`), 디자인 방법론(Impeccable + `PRODUCT.md`·`DESIGN.md`), 로드맵(`docs/roadmap.json`)·아키텍처(`docs/architecture.json`) 양식, 환경변수 명세('이 저장소 설정' 표), 구조 변경 정합성 규칙(`docs/impact-map.json`, [ORCH_MANUAL 11장](ORCH_MANUAL.md#11-구조정책-변경은-하나의-작업)).
+**모든 프로젝트 공통 표준(필수)**: 같은 저장소 구조(엔진·워크플로·문서 위치), 개발 룰북(`CLAUDE.md`·`AGENTS.md`), AI 팀 연결(엔진 + 스위치 관문 `scripts/orch/gate.mjs`), 디자인 방법론(Impeccable + `PRODUCT.md`·`DESIGN.md`), 로드맵(`docs/roadmap.json`)·구조 그림(`docs/figure.json`) 양식, 환경변수 명세('이 저장소 설정' 표), 구조 변경 정합성 규칙(`docs/impact-map.json`, [ORCH_MANUAL 11장](ORCH_MANUAL.md#11-구조정책-변경은-하나의-작업)).
 
 | 단계 | 누가 | 끝난 기준 |
 | --- | --- | --- |
@@ -65,7 +65,7 @@
    - 디자인(화면이 있는 프로젝트): `.claude/skills/impeccable`을 허브와 같은 내용으로 두고(sync-engine이 복사, check-projects가 대조), `PRODUCT.md`·`DESIGN.md`는 첫 화면 계획의 첫 스텝에서 Impeccable 형식으로 씁니다.
    - 보안 헤더(Next 앱, 2.41.0): `next.config`의 `headers()`에 허브 `next.config.mjs`의 `securityHeaders` 네 가지를 그대로 넣습니다. 빠지면 매일 점검 S3가 알립니다.
    - `docs/ORCH_MANUAL.md`: 허브 매뉴얼 링크 + 이 저장소만의 차이 + **'## 이 저장소 설정'** 표(형식은 허브 매뉴얼 8장 표, 고유 Secrets·Variables·외부 서비스 환경변수의 이름·위치·쓰는 곳 — 값은 쓰지 않음, 확인 안 된 설정은 '미확인').
-   - `docs/impact-map.json`: 구조 변경 ↔ 문서 규칙(`rules`), 설정표 위치(`envDoc`), 앱 코드 폴더(`codeDirs`), 모듈 폴더 `structureRoots`(예 `["app/*/", "lib/*/"]` — 이 폴더가 새로 생기면 `docs/architecture.json` '코드 지도'에 경로가 있어야 반영됨, 엔진 2.33.0, 없으면 `check-projects` D4 WARN), 프로젝트 예외.
+   - `docs/impact-map.json`: 구조 변경 ↔ 문서 규칙(`rules`), 설정표 위치(`envDoc`), 앱 코드 폴더(`codeDirs`), 모듈 폴더 `structureRoots`(예 `["app/*/", "lib/*/"]` — 이 폴더가 새로 생기면 구조 그림 설명(`docs/figure-source.json`)에 빠지지 않았는지 엔진의 `explain.mjs`가 모든 작업에서 봄), 프로젝트 예외.
    - `docs/PM_HANDOFF.md`: 절 '## 현재 상태'·'## 결정한 것'·'## 장애·원인'·'## 다음 할 일'.
 4. **Secrets** — `BOT_PAT`은 모든 저장소에 같은 토큰(All repositories·No expiration)을 넣는 것을 권장합니다(2026-12-11). 넣은 뒤 첫 순찰(G4)이 쓰기 권한을 확인하고, 빠졌으면 `orch:token` Issue를 엽니다. `CLAUDE_CODE_OAUTH_TOKEN`·`CODEX_AUTH_KEY`가 빠졌으면 순찰 G5가 넣을 곳 링크와 함께 `orch:setup` Issue를 엽니다(2.23.7). 설정 위치와 권한은 [ORCH_MANUAL 8장 '처음 한 번 설정'](ORCH_MANUAL.md#8-처음-한-번-설정-저장소마다) 표를 따릅니다: `CLAUDE_CODE_OAUTH_TOKEN`, `BOT_PAT`, `CODEX_AUTH_KEY`(Codex 검수·사용량). `CODEX_AUTH_KEY`를 넣은 뒤 그 저장소 Actions → `codex-login` → Run workflow를 한 번 돌리고 실행 요약의 주소에 코드를 넣어 승인합니다(폰으로 됨, 순서는 [사용량](ORCH_MANUAL.md#사용량은-어떻게-재나요) 절). 이 로그인은 저장소마다 따로라, 안 하면 그 저장소는 Codex 없이 Opus가 검수합니다.
 5. **외부 PR 승인 설정** — Settings → Actions → General에서 외부 기여자 PR의 워크플로는 승인 후에만 실행되게 둡니다(공개 저장소 필수).
@@ -100,9 +100,9 @@
 - **누가**: PM이 쓰고, 사용자가 상황판 구조 탭에서 확인.
 - **끝난 기준**: 사용자가 구조 탭의 이 프로젝트 카드를 보고 확인함. **확인 전에는 작업 계획을 승인 요청하지 않습니다.**
 
-`docs/architecture.json`을 씁니다. 구조 탭이 contents API로 읽어 프로젝트 카드(머리 = `purpose`, 펼치면 섹션)로 보여 줍니다. 섹션 `01`은 **목표 구조**이고, 오케스트레이터 팀(PM·구현·검수·CI)이 어디서 일하는지(예: GitHub Actions에서 구현·검수, 반영은 `main`)를 포함합니다.
+구조는 `docs/figure-source.json`에 적고, 엔진의 `explain.mjs`가 이것으로 `docs/figure.json`(v 2)을 만듭니다. 구조 탭은 `docs/figure.json`을 읽어 그림으로 보여 줍니다. `check-projects.mjs`는 `docs/figure.json`이 있고 JSON이며 `v`가 2인지만 확인합니다. 새 모듈이나 규칙의 설명이 빠졌는지는 `explain.mjs`가 모든 작업에서 봅니다.
 
-### 형식 요약
+## 형식 요약
 
 ```text
 { "version": 1,
