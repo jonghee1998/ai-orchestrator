@@ -16,7 +16,6 @@ test("다음에 할 일 표", () => {
     ["none", { labels: run, state: st({ sent: NOW - 1e4 }) }],
     ["none", { labels: run, state: st({ until: NOW + 1 }) }],
     ["resume", { labels: run, state: st({ until: NOW - 1 }) }],
-    ["lost", { labels: run, state: st({ tries: 3 }) }],
     ["halt", { labels: [...run, "orch:human"], active, state: st() }],
     // 직접 멈추신 일은 어떤 때에도 다시 시작하지 않는다
     ["halt", { labels: [...run, "orch:human"], state: st() }],

@@ -1,10 +1,11 @@
 // 검수 전에 프로그램이 거르는 것. 만드는 자리에서 한 번(돌려주기), 올리는 자리에서 다시 한 번(되돌리기·멈추기) 본다.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { inCard } from "./card.mjs";
 import { notOnlyLook } from "./look.mjs";
 import { ENGINE_FILE, MEMO_FILE, PROTECTED, STORE_FILE, TEST_FILE, route } from "./scope.mjs";
+import { linked, runTests } from "./tests.mjs";
 
 export const git = (args, { cwd, input, ok = false } = {}) => {
   try { return execFileSync("git", args, { cwd, input, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["pipe", "pipe", "pipe"] }); }
@@ -43,42 +44,13 @@ function formProblems(card, answers, done) {
   return out;
 }
 
-/** 바뀐 파일과 이어진 테스트만 고른다: 바뀐 테스트 파일과, 바뀐 코드의 이름이 나오는 테스트 파일. */
-export function linkedTests(files, cwd) {
-  const all = git(["ls-files"], { cwd }).split("\n").filter((f) => TEST_FILE.test(f) && /\.(m?[jt]sx?|cjs|py)$/.test(f) && fs.existsSync(path.join(cwd, f)));
-  const names = files.filter((f) => !TEST_FILE.test(f)).map((f) => path.basename(f)).filter((n) => /\.(m?[jt]sx?|cjs|py|css|sql)$/.test(n)).map((n) => (n.endsWith(".py") ? n.slice(0, -3) : n));
-  return all.filter((t) => files.includes(t) || (names.length && names.some((n) => new RegExp(`(^|[^\\w])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\w])`).test(fs.readFileSync(path.join(cwd, t), "utf8"))))).slice(0, 40);
-}
-
-function runTests(files, cwd) {
-  const pkg = readJson(path.join(cwd, "package.json")) ?? {}, run = (cmd, a) => {
-    const r = spawnSync(cmd, a, { cwd, encoding: "utf8", timeout: 6 * 60_000, maxBuffer: 1 << 26, env: { ...process.env, CI: "1", READ_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN: "", NODE_TEST_CONTEXT: undefined } });
-    return r.status === 0 || r.error?.code === "ETIMEDOUT" ? null : tail(`${r.stdout}\n${r.stderr}`); // 6분을 넘는 시험은 자동 검사가 본다
-  };
-  const tests = linkedTests(files, cwd), out = [];
-  if (pkg.scripts?.typecheck && files.some((f) => /\.[mc]?tsx?$/.test(f))) { const e = run("npm", ["run", "-s", "typecheck"]); if (e) out.push(`타입 오류:\n${e}`); }
-  // 이 저장소가 `npm test`로 돌리는 것만 고른다(DB가 있어야 도는 시험 따위는 자동 검사의 몫).
-  const cmd = (pkg.scripts?.test ?? "").replace(/npm run (?:-s )?([\w:-]+)/g, (_, name) => pkg.scripts[name] ?? "");
-  const [, flags, rest] = /\bnode\s+((?:--\S+\s+)*)--test\s*([^&;]*)/.exec(cmd) ?? [], globs = (rest ?? "").replace(/["']/g, "").split(/\s+/).filter((g) => g.includes("*"));
-  const js = tests.filter((t) => !t.endsWith(".py") && (!globs.length || globs.some((g) => path.matchesGlob(t, g)))), py = tests.filter((t) => t.endsWith(".py"));
-  if (js.length && flags != null) { const e = run("node", [...flags.trim().split(/\s+/).filter(Boolean), "--test", ...js]); if (e) out.push(`이어진 테스트가 실패해요:\n${e}`); }
-  if (py.length && spawnSync("python3", ["-m", "pytest", "--version"], { cwd }).status === 0) { const many = spawnSync("python3", ["-c", "import xdist"], { cwd }).status === 0 ? ["-n", "auto"] : []; const e = run("python3", ["-m", "pytest", "-q", ...many, ...py]); if (e) out.push(`이어진 파이썬 테스트가 실패해요:\n${e}`); }
-  return out;
-}
-/** 긴 출력에서 실패한 곳만. */
-export function tail(text, max = 2500) {
-  const lines = String(text).replace(/\x1b\[[\d;]*m/g, "").split("\n").filter((l) => l.trim());
-  const bad = lines.flatMap((l, i) => (/not ok|✖|AssertionError|\bError:|FAILED|error TS|❌|##\[error\]/.test(l) ? lines.slice(Math.max(0, i - 1), i + 7) : []));
-  return [...new Set(bad.length ? bad : lines.slice(-30))].join("\n").slice(0, max);
-}
-
 /**
  * → { answers, problems, outside, stop, look }
  * problems: 만드는 AI에게 돌려줄 것. stop: 사용자에게 여쭐 것. look: 겉만이 아니라서 검수로 보내는 까닭.
  */
 export const OUTSIDE = "카드에 없는 파일을 바꿨어요";
 export function gate({ card, answers: before, done, base, cwd = process.cwd(), tests = true }) {
-  const files = changed(base, cwd), problems = [], out = { files, look: null, stop: null };
+  const files = changed(base, cwd), problems = [], out = { files, look: null, stop: null, open: [] };
   let answers = raise(before, done);
   if (done?.stop) return { ...out, answers, problems, outside: [], stop: String(done.stop) };
   problems.push(...formProblems(card, answers, done));
@@ -95,7 +67,10 @@ export function gate({ card, answers: before, done, base, cwd = process.cwd(), t
   }
   const max = route(answers).maxTests, made = countTests(git(["diff", "--cached", "--unified=0", base, "--", ...(inside.length ? inside : ["."])], { cwd }));
   if (made > max && !out.look) problems.push(max ? `새 테스트가 ${made}개예요. 많아야 ${max}개로 줄여 주세요` : `이 일에는 새 테스트를 쓰지 않아요(${made}개 더함)`);
-  if (tests && inside.length) problems.push(...runTests(inside, cwd));
+  if (tests && inside.length) {
+    const t = runTests(linked(inside, cwd), cwd);
+    problems.push(...t.failed); out.open = t.open;
+  }
   return { ...out, answers, problems, outside: outs };
 }
 

@@ -1,0 +1,62 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { goOn, track } from "../next.mjs";
+import { talk } from "../claude.mjs";
+import { newState, readState } from "../state.mjs";
+import { closed, model, weekly } from "../switches.mjs";
+import { runners } from "../tests.mjs";
+
+const NOW = Date.parse("2026-12-26T07:00:00Z"), WEEK = "초기화 2026-12-31T15:00:00.000Z";
+function fake() {
+  const gh = { log: [], comments: [], async patch() {}, async label(_, add) { gh.log.push(...add); }, async dispatch(_, i) { gh.log.push(`run ${i.phase}`); },
+    async post(_, b) { gh.comments.push({ id: gh.comments.length + 1, user: { login: "me" }, body: b.body }); return { id: gh.comments.length }; }, say: (n, b) => gh.post("", { body: `🤖 ${b}` }) };
+  return gh;
+}
+const run = async (steps, s = newState(NOW)) => { const gh = fake(); for (const x of steps) await goOn(gh, 1, s, { phase: "make", why: "까닭", ...x }, NOW); return { gh, s }; };
+
+test("안 된 것이 줄어드는 동안은 이어 가고, 두 번 연달아 안 줄면 남은 것을 알리고 멈춘다", async () => {
+  const ok = await run([{ left: ["a", "b", "c"] }, { left: ["a", "b"] }, { left: ["c", "d"] }, { left: ["c"] }]);
+  assert.deepEqual(ok.gh.log, ["run make", "run make", "run make", "run make"]);
+  const no = await run([{ left: ["a", "b"] }, { left: ["c", "d"] }, { left: ["e", "f"] }]);   // 매번 다른 지적이어도 수가 안 줄면 나아진 것이 아니다
+  assert.deepEqual(no.gh.log, ["run make", "run make", "orch:human"]);
+  assert.ok(no.gh.comments.some((c) => c.body.includes("까닭") && c.body.includes("- e") && c.body.includes("- f")));
+});
+test("끊겨서 못 셀 때는 남긴 것이 늘었는지로 보고, 무엇을 세는지끼리만 견준다", async () => {
+  assert.deepEqual((await run([{ size: 100 }, { size: 900 }, { size: 900 }, { left: ["a"], where: "gate" }])).gh.log, Array(4).fill("run make"));
+  assert.equal((await run([{ size: 0 }, { size: 0 }])).gh.log.at(-1), "orch:human");
+  assert.equal(track({ least: 1 }, { left: [] }).stuck, 0);
+});
+test("가장 컸던 일만큼 쓰면 나아지고 있어도 한 번 여쭙는다", async () => {
+  const { gh, s } = await run([{ left: ["a"] }], { ...newState(NOW), cost: 81 });
+  assert.equal(gh.log.at(-1), "orch:human"); assert.equal(s.back, "make");
+  await goOn(gh, 1, s, { phase: "make", why: "까닭", left: [] }, NOW);
+  assert.equal(gh.log.at(-1), "run make");
+});
+test("턴이 다 되면 같은 대화를 잇고, 시간이 다 되면 본 데까지 적게 한다", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "talk-")), file = path.join(dir, "v.json"), said = [];
+  const fakeRun = (writeAt) => async (_, say, { resume, minutes }) => { said.push([say, resume, minutes > 0]); if (said.length === writeAt) fs.writeFileSync(file, "{}"); return { cost: 1, tokens: 2, session: "s", until: null, auth: false }; };
+  const r = await talk("review", "시작", file, { minutes: 40, run: fakeRun(2) });
+  assert.deepEqual([r.cost, r.tokens, r.missing, said.length, said[1][1]], [2, 4, false, 2, "s"]);
+  said.length = 0;
+  const w = await talk("review", "시작", path.join(dir, "none.json"), { minutes: 0.001, wrap: "마무리", run: fakeRun(9) });
+  assert.deepEqual([said.map((x) => x[0]), w.missing], [["시작", "마무리"], true]);
+});
+test("상황판 스위치와 주간 잠금", async () => {
+  const cap = "60@2026-12-31T15:00:00.000Z", memo = (p, at) => `7일 ${p}% · ${WEEK} · 확인 ${at}`;
+  assert.deepEqual(weekly(cap, [memo(61, "2026-12-26T06:44:18.634Z"), memo(28, "2026-12-25T06:00:00.000Z"), null], NOW), { limit: 60, used: 61, shut: true });
+  assert.equal(weekly(cap, [memo(51, "2026-12-26T06:44:18.634Z")], NOW).shut, false);
+  assert.equal(weekly("60@2026-12-24T15:00:00.000Z", [memo(51, "2026-12-26T06:44:18.634Z")], NOW).shut, true);   // 지난 주 잠금은 50%로
+  assert.deepEqual([model({}), model({ ORCH_OPUS: "off" }), model({ ORCH_OPUS: "off", ORCH_SONNET: "false" })], ["claude-opus-5-6", "sonnet", null]);
+  const gh = { async get(p) { if (p.includes("claude-cap")) return { description: cap }; if (p.includes("claude-week")) return { description: memo(60, "2026-12-26T06:44:18.634Z") }; throw new Error("없음"); } };
+  assert.match(await closed(gh, {}, NOW), /60%가 잠금 60%/);
+  assert.equal(await closed({ get: async () => { throw new Error("못 읽음"); } }, {}, NOW), null);
+});
+test("시험을 어떻게 돌리는지는 그 저장소의 npm test에서 읽는다", () => {
+  assert.deepEqual(runners({ scripts: { test: "npm run test:node && python3 -m pytest -q -n auto tests", "test:node": "node --experimental-strip-types --test tests/*.test.mjs", "test:db": "node --test tests/db/*.mjs" } }),
+    [{ tool: "node", flags: ["--experimental-strip-types"], globs: ["tests/*.test.mjs"] }, { tool: "pytest", flags: ["-n", "auto"], dirs: ["tests"] }]);
+  assert.deepEqual(runners({ scripts: { test: "tsc && node --test $(find . -name '*.test.js')" } }), []);
+  assert.equal(readState([], "me"), null);
+});

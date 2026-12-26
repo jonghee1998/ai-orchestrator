@@ -1,0 +1,35 @@
+// 끝나지 않은 일을 다루는 단 한 곳. 모든 자리는 '됨', '아직 안 된 것(left)', '안 끝남(size)' 가운데 하나만 내고, 이어 갈지 멈출지는 여기서만 정한다.
+import { LABEL, ask, note, spent } from "./state.mjs";
+import { wake } from "./desk.mjs";
+
+/** 두 번 연달아 나아지지 않으면 멈춘다(검수는 볼 때마다 새것을 하나 더 찾기도 해서 한 번은 더 해 본다). */
+export const STUCK = 2;
+/** 카드 하나가 여기에 닿으면 한 번 여쭙는다. 근거: 지금까지 가장 큰 일(퀀트 #818)이 355분, $83. */
+export const BIG = { minutes: 360, dollars: 80 };
+
+/**
+ * 나아졌나. 셀 수 있으면 안 된 것의 수(적을수록 나음), 도중에 끊겨 못 세면 남긴 것의 크기(클수록 나음).
+ * 코드가 달라진 것만으로는 나아진 것이 아니다: 고쳤다 되돌리기를 되풀이해도 달라 보인다.
+ */
+export function track(t = {}, { left, size = 0 }) {
+  const better = left ? t.least == null || left.length < t.least : size > (t.size ?? 0);
+  return { ...(left ? { least: Math.min(t.least ?? Infinity, left.length) } : { size: Math.max(size, t.size ?? 0) }), stuck: better ? 0 : (t.stuck ?? 0) + 1 };
+}
+/** 그 자리가 다 되면 센 것을 지운다. */
+export const passed = (s, ...wheres) => { for (const w of wheres) delete s.track?.[w]; };
+
+/** 이어 갈 자리(phase)로 보내거나, 까닭과 남은 것을 알리고 멈춘다. where = 무엇을 세나(같은 것끼리만 견준다). */
+export async function goOn(gh, n, s, { phase, where = phase, why, left = null, size = 0 }, now = Date.now()) {
+  s.track = { ...s.track, [where]: track(s.track?.[where], { left, size }) }; s.back = phase;
+  note(s, `${why}${left ? `(남은 것 ${left.length}개)` : ""}`);
+  const rest = left?.length ? `\n\n남은 것:\n${left.slice(0, 20).map((x) => `- ${String(x).split("\n")[0]}`).join("\n")}${left.length > 20 ? `\n- 그 밖에 ${left.length - 20}개` : ""}` : "";
+  const how = `\n\n이어서 하려면 \`${LABEL.go}\`, 그만두려면 \`${LABEL.cancel}\`. 방향이 있으면 댓글로 적어 주세요.`;
+  if (s.track[where].stuck >= STUCK) return ask(gh, n, s, "stuck", `이어서 해도 나아지지 않아 멈췄어요. ${why}.${rest}${how}`);
+  const minutes = spent(s, now), times = (s.big ?? 0) + 1;
+  if (minutes >= BIG.minutes * times || s.cost >= BIG.dollars * times) {
+    s.big = times;
+    return ask(gh, n, s, "big", `지금까지 가장 컸던 일만큼 썼어요(${Math.round(minutes)}분, $${s.cost.toFixed(2)}). 나아지고는 있어요. 더 할까요?${rest}${how}`);
+  }
+  delete s.back;
+  return wake(gh, n, s, phase, now);
+}

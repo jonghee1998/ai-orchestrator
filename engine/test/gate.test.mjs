@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { gate, git, linkedTests, restore, tail } from "../gate.mjs";
+import { gate, git, restore } from "../gate.mjs";
+import { linked, tail } from "../tests.mjs";
 import { scan } from "../secrets.mjs";
 
 const NO = { see: false, do: false, store: false, risk: false };
@@ -33,7 +34,7 @@ test("카드대로 만든 일은 지나간다", () => {
 });
 test("이어진 테스트만 돌리고, 실패하면 돌려준다", () => {
   const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => a - b;\n");
-  assert.deepEqual(linkedTests(["src/add.mjs"], r.cwd), ["test/add.test.mjs"]);
+  assert.deepEqual(linked(["src/add.mjs"], r.cwd), ["test/add.test.mjs"]);
   assert.match(go(r, card(["src/add.mjs"], { do: true })).problems.join(), /이어진 테스트가 실패/);
 });
 test("카드 밖 파일·메모·보호된 곳은 걸러 되돌린다. 까닭을 적은 코드는 둔다", () => {

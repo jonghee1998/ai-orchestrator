@@ -4,7 +4,7 @@ const RE = /<!-- orch-card (\{.*\}) -->/;
 
 export const LABEL = { go: "orch:go", run: "orch:run", done: "orch:done", human: "orch:human", cancel: "orch:cancel", photo: "orch:screen-review", photoOk: "orch:screen-ok" };
 export const branchOf = (n) => `orch/card-${n}`;
-export const newState = (now) => ({ v: 1, phase: "make", round: 1, tries: 0, t0: now, waited: 0, cost: 0, ok: {}, log: [] });
+export const newState = (now) => ({ v: 1, phase: "make", round: 1, t0: now, waited: 0, cost: 0, ok: {}, log: [] });
 
 /** 엔진이 쓴 댓글만 믿는다(공개 저장소라 누구나 같은 모양의 댓글을 달 수 있다). */
 export function readState(comments, owner) {

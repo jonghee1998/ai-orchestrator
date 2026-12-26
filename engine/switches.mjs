@@ -1,0 +1,27 @@
+// 상황판의 스위치와 주간 사용량 잠금. 새 일을 시작해도 되는지와 어느 모델로 할지를 여기서만 읽는다. 하던 일은 끝까지 간다.
+export const MODELS = { opus: "claude-opus-5-6", sonnet: "sonnet" };   // sonnet은 별명 그대로(옛 엔진과 같음)
+const HUB = "/repos/jonghee1998/ai-orchestrator", WEEK = 8 * 864e5;
+const on = (v, d = true) => (v == null || String(v).trim() === "" ? d : ["on", "true", "1"].includes(String(v).trim().toLowerCase()));
+
+export const paused = (env = process.env) => on(env.ORCH_PAUSED, false);
+/** Opus로 만들고 검수한다. 상황판에서 껐으면 Sonnet, 둘 다 껐으면 없음. */
+export const model = (env = process.env) => (on(env.ORCH_OPUS) ? MODELS.opus : on(env.ORCH_SONNET) ? MODELS.sonnet : null);
+
+/** 잠금 %(허브 라벨 "60@초기화 시각", 지난 주 것이면 50)와 저장소마다 적힌 사용량 가운데 가장 새것. */
+export function weekly(cap, memos, now = Date.now()) {
+  const soon = (t) => Number.isFinite(t) && t > now && t - now <= WEEK;
+  const [, pct, until] = /^(\d{1,3})@(\S+)$/.exec(cap ?? "") ?? [], limit = soon(Date.parse(until)) ? Number(pct) : 50;
+  const used = memos.map((d) => /^7일 (\d{1,3}(?:\.\d)?)% · 초기화 (\S+) · 확인 (\S+)$/.exec(d ?? ""))
+    .filter((m) => m && soon(Date.parse(m[2]))).sort((a, b) => Date.parse(b[3]) - Date.parse(a[3]))[0];
+  return { limit, used: used ? Number(used[1]) : null, shut: !!used && Number(used[1]) >= limit };
+}
+
+/** 새 일을 시작하면 안 되는 까닭. 없으면 null. 사용량을 못 읽으면 막지 않는다(진짜 한도는 Claude가 알려 준다). */
+export async function closed(gh, env = process.env, now = Date.now()) {
+  if (!model(env)) return "상황판에서 Opus와 Sonnet을 모두 껐어요";
+  const label = (repo, name) => gh.get(`${repo}/labels/${encodeURIComponent(name)}`).then((l) => l.description, () => null);
+  const list = await gh.get(`${HUB}/contents/docs/projects.json?ref=main`).then((f) => JSON.parse(Buffer.from(f.content, "base64")).projects.map((p) => `/repos/${p.repo}`), () => []);
+  const [cap, ...memos] = await Promise.all([label(HUB, "orch:claude-cap"), ...[HUB, ...list].map((r) => label(r, "orch:claude-week"))]);
+  const w = weekly(cap, memos, now);
+  return w.shut ? `이번 주 사용량 ${w.used}%가 잠금 ${w.limit}%에 닿아 새 일을 시작하지 않아요` : null;
+}

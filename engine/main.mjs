@@ -5,10 +5,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { github } from "./gh.mjs";
 import { parseCard } from "./card.mjs";
-import { MAX_ROUNDS, REASONS, route, reviewersOf } from "./scope.mjs";
-import { MODES, claude } from "./claude.mjs";
-import { againPrompt, cardCheckPrompt, makePrompt, reviewPrompt } from "./prompts.mjs";
-import { OUTSIDE, gate, git, raise, readJson, restore, tail } from "./gate.mjs";
+import { REASONS, route, reviewersOf } from "./scope.mjs";
+import { MODES, talk } from "./claude.mjs";
+import { goOn, passed, track } from "./next.mjs";
+import { againPrompt, cardCheckPrompt, makePrompt, reviewPrompt, wrapPrompt } from "./prompts.mjs";
+import { OUTSIDE, gate, git, raise, readJson, restore } from "./gate.mjs";
+import { tail } from "./tests.mjs";
+import { paused } from "./switches.mjs";
 import { scan } from "./secrets.mjs";
 import { compare, publish as publishPhotos } from "./photos.mjs";
 import { desk, wake } from "./desk.mjs";
@@ -26,7 +29,7 @@ async function load(gh) {
   const state = readState(await gh.all(`/issues/${n}/comments`), owner);
   const { card } = parseCard(issue.title, issue.body);
   const labels = issue.labels.map((l) => l.name);
-  return { issue, card, state, labels, stopped: issue.state !== "open" || labels.includes(LABEL.cancel) || (labels.includes(LABEL.human) && state?.phase !== "ask") || ["on", "true"].includes(env.ORCH_PAUSED) };
+  return { issue, card, state, labels, stopped: issue.state !== "open" || labels.includes(LABEL.cancel) || (labels.includes(LABEL.human) && state?.phase !== "ask") || paused() };
 }
 const answersOf = (card, s) => raise(card.answers, { answers: s?.answers });
 
@@ -60,29 +63,31 @@ const steps = {
     const add = (x) => { cost += x.cost; tokens += x.tokens; return x; };
     fs.mkdirSync(".orch", { recursive: true });
     if (route(answers).cardCheck && !s.more) {
-      const c = add(await claude("review", cardCheckPrompt(card))), found = readJson(".orch/card-check.json");
-      if (c.until || c.auth) return save("result.json", { until: c.until, auth: c.auth, cost, tokens });
-      more = (found?.missing ?? []).slice(0, 3).map(String);
-      if (found?.unclear) return save("result.json", { stop: String(found.unclear), more, cost, tokens });
+      const file = ".orch/card-check.json", c = add(await talk("review", cardCheckPrompt(card), file, { wrap: wrapPrompt(file) })), found = readJson(file);
+      if (!found) return save("result.json", { until: c.until, auth: c.auth, why: "카드 점검이 안 끝남", cost, tokens });
+      more = (found.missing ?? []).slice(0, 3).map(String);
+      if (found.unclear) return save("result.json", { stop: String(found.unclear), more, cost, tokens });
     }
     let prompt = makePrompt(card, { answers, findings: s.findings, ci: s.ci, said: s.said, more, conflict, started });
     const mine = ["--", ".", ":(exclude).orch", ":(exclude).screens"], from = Date.now(), left = () => MODES.make.minutes - (Date.now() - from) / 60_000; let told;
     const secrets = () => { told = readJson(".orch/done.json") ?? {}; return scan(`${git(["diff", "--cached", "--unified=0", base, ...mine])}\n+++ b/.orch/done.json\n@@ -0,0 +1 @@\n+${JSON.stringify(told)}`); };
-    for (; rounds < 3 && left() > 15; rounds++) {   // 프로그램이 거른 것은 같은 대화에서 많아야 두 번, 시간이 남을 때만 고친다
-      r = add(await claude("make", prompt, { resume: r?.session, minutes: left() }));
-      if (r.until || r.auth || r.cut) break;
+    for (let t; ; rounds++) {   // 프로그램이 거른 것은, 줄어드는 동안 같은 대화에서 고친다
+      r = add(await talk("make", prompt, ".orch/done.json", { resume: r?.session, minutes: left() }));
+      if (r.until || r.auth || r.missing) break;
       g = gate({ card, answers, done: readJson(".orch/done.json"), base });
       const found = secrets();
       if (found.length) g.problems.push(`공개 저장소에 올릴 수 없는 값이 있어요. 지우거나 드러나지 않게 바꿔 주세요. 가짜 값이 분명하면 그 줄에 pii-allow를, 진짜인데 꼭 있어야 하면 stop에 적어요: ${hitWords(found)}`);
       if (g.stop || !g.problems.length) break;
       console.log(`[gate] 돌려줌 ${rounds + 1}: ${g.problems.map((p) => p.split("\n")[0]).join(" / ")}`);
+      t = track(t, { left: g.problems });
+      if (t.stuck || left() < 15) break;
       prompt = againPrompt(g.problems);
     }
     git(["add", "-A"]);
     const hits = secrets();
     // 공개 저장소의 보관함은 누구나 받을 수 있으니, 비밀값이 보이면 만든 것을 넘기지도 않는다.
     if (!hits.length) { save("work.patch", git(["diff", "--cached", "--binary", base, ...mine])); save("done.json", told); }
-    save("result.json", { hits, base, more, cost, tokens, until: r.until, auth: r.auth, cut: r.cut, answers: g?.answers, look: g?.look, left: g ? g.problems.filter((p) => !p.startsWith(OUTSIDE)).map((p) => p.split("\n")[0]) : ["만들기가 도중에 끝남"], returns: rounds });
+    save("result.json", { hits, base, more, cost, tokens, until: r.until, auth: r.auth, answers: g?.answers, look: g?.look, open: g?.open, left: g ? g.problems.filter((p) => !p.startsWith(OUTSIDE)) : null, returns: rounds });
   },
 
   /** 새 컴퓨터에서 다시 걸러 올린다. 만든 AI가 돌던 자리에는 GitHub 쓰기 토큰이 없다. */
@@ -90,7 +95,7 @@ const steps = {
     const gh = github(), { card, state: s, stopped } = await load(gh), stop = () => out({ go: false, who: "[]" });
     if (stopped || !s) return stop();
     const r = readJson(path.join(OUT, "result.json"));
-    if (!r) { await again(gh, s, "만들기가 결과 없이 끝남"); return stop(); }
+    if (!r) { await goOn(gh, n, s, { phase: "make", where: "lost", why: "만들던 컴퓨터가 도중에 꺼짐" }); return stop(); }
     s.cost += r.cost ?? 0; s.tokens = (s.tokens ?? 0) + (r.tokens ?? 0); if (r.more) s.more = r.more;
     if (!r.reused) delete s.reuse;   // AI가 손댔으면 이미 본 코드가 아니다
     if (r.auth) { await ask(gh, n, s, "stop", `Claude 로그인 열쇠가 거절됐어요. 컴퓨터에서 \`claude setup-token\`으로 새 값을 만들어 https://github.com/${gh.repo}/settings/secrets/actions 의 CLAUDE_CODE_OAUTH_TOKEN에 넣고 \`${LABEL.go}\`를 붙여 주세요.`); return stop(); }
@@ -112,19 +117,22 @@ const steps = {
       s.until = r.until; s.held = Date.now(); note(s, `Claude 사용량 한도. ${kst(r.until)}에 풀리면 이어서 해요`);
       await saveState(gh, n, s); return stop();
     }
-    if (r.cut && files.length) { await again(gh, s, "만드는 시간이 다 돼 이어서 만듦"); return stop(); }
+    const stat = git(["diff", "--shortstat", base]).trim(), lines = { add: Number(/(\d+) insertion/.exec(stat)?.[1] ?? 0), del: Number(/(\d+) deletion/.exec(stat)?.[1] ?? 0) };
+    if (r.why) { await goOn(gh, n, s, { phase: "make", where: "ready", why: r.why }); return stop(); }
+    if (!r.left && !r.stop) { await goOn(gh, n, s, { phase: "make", why: "만드는 시간이 다 돼 이어서 만듦", size: lines.add + lines.del }); return stop(); }
     if (r.stop || g.stop) {
       if (!r.stop && !done.stop) { s.answers = g.answers; s.done = done; }
       await ask(gh, n, s, r.stop || done.stop ? "stop" : "rise", `${r.stop || g.stop}${!r.stop && !done.stop && done.summary ? `\n- 만든 것: ${done.summary}` : ""}\n\n답을 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요. 그대로 이어 가려면 \`${LABEL.go}\`만 붙이면 돼요.`); return stop();
     }
-    if (!files.length || r.left?.length) { await ask(gh, n, s, "rounds", `만들기를 끝내지 못했어요.\n${(r.left?.length ? r.left : ["바뀐 파일이 없어요"]).map((x) => `- ${x.split("\n")[0]}`).join("\n")}\n\n다시 하려면 \`${LABEL.go}\`를 붙여 주세요.`); return stop(); }
+    if (r.left.length) { s.findings = r.left; await goOn(gh, n, s, { phase: "make", where: "gate", why: "프로그램 확인에서 남은 것이 있음", left: r.left }); return stop(); }
+    passed(s, "make", "gate", "ready", "lost"); delete s.verdicts;
+    if (r.open?.length) note(s, `오래 걸리는 시험 ${r.open.length}개는 자동 검사가 끝까지 봄`);
     s.answers = raise(g.answers, r); if (r.look) note(s, `검수도 받음: ${r.look}`);
     if (g.outside.length) note(s, `카드에 없는 파일 ${g.outside.length}개를 되돌림`);
-    const stat = git(["diff", "--shortstat", base]).trim();
     const untouched = r.reused && s.reuse === "moved", who = reviewersOf({ answers: s.answers, round: s.round, untouched });
     if (untouched && s.ok.final) s.ok.final = s.sha;
     delete s.reuse;
-    Object.assign(s, { phase: who.length ? "check" : "settle", tries: 0, done, returns: (s.returns ?? 0) + (r.returns ?? 0), lines: { add: Number(/(\d+) insertion/.exec(stat)?.[1] ?? 0), del: Number(/(\d+) deletion/.exec(stat)?.[1] ?? 0), files: files.length } });
+    Object.assign(s, { phase: who.length ? "check" : "settle", who, done, returns: (s.returns ?? 0) + (r.returns ?? 0), lines });
     const body = prBody(card, done);
     const pr = (await gh.get(`/pulls?state=open&head=${owner}:${branchOf(n)}`))[0];
     s.pr = pr ? (await gh.patch(`/pulls/${pr.number}`, { body }), pr.number) : (await gh.post("/pulls", { title: `${card.title} (#${n})`, head: branchOf(n), base: "main", body })).number;
@@ -136,21 +144,32 @@ const steps = {
   async review() {
     const { card, state: s } = await load(github()), who = Number(env.WHO), base = git(["merge-base", "origin/main", "HEAD"]).trim();
     fs.mkdirSync(".orch", { recursive: true });
-    const r = await claude("review", reviewPrompt({ ...card, answers: s.answers }, who, { base, done: s.done, findings: s.round > 1 ? s.findings : [] }));
-    save(`verdict-${who}.json`, { ...(readJson(".orch/verdict.json") ?? { missing: true }), cost: r.cost, tokens: r.tokens, until: r.until });
+    const file = ".orch/verdict.json", had = s.verdicts?.[who];   // 앞서 본 데까지는 다시 보지 않는다
+    if (had && !had.unseen.length) return;
+    const r = await talk("review", reviewPrompt({ ...card, answers: s.answers }, who, { base, done: s.done, findings: s.round > 1 ? s.findings : [], unseen: had?.unseen }), file, { wrap: wrapPrompt(file, 'findings와 notes에는 지금까지 확인한 것만, "unseen": ["아직 못 본 것"]에는 남은 것을') });
+    const v = readJson(file), list = (x) => (Array.isArray(x) ? x : []);
+    save(`verdict-${who}.json`, { ...(Array.isArray(v?.findings) ? { findings: [...list(had?.findings), ...v.findings], notes: [...list(had?.notes), ...list(v.notes)], unseen: list(v.unseen).map(String) } : {}), cost: r.cost, tokens: r.tokens, until: r.until });
   },
 
   async settle() {
     const gh = github(), first = await load(gh), s = first.state, card = first.card;
     if (first.stopped || !s?.sha) return;
-    const need = env.PHASE === "settle" ? [] : JSON.parse(env.WHO_LIST || "[]"), a = answersOf(card, s), r = route(a);
-    const verdicts = need.map((w) => readJson(path.join(OUT, `verdict-${w}.json`)));
-    for (const v of verdicts) { s.cost += v?.cost ?? 0; s.tokens = (s.tokens ?? 0) + (v?.tokens ?? 0); }
-    const until = Math.max(0, ...verdicts.map((v) => v?.until ?? 0));
-    if (until) { s.until = until; s.held = Date.now(); note(s, `검수 중 Claude 사용량 한도. ${kst(until)}에 풀리면 이어서 해요`); return saveState(gh, n, s); }
-    if (verdicts.some((v) => !Array.isArray(v?.findings))) return again(gh, s, "검수가 결과 없이 끝남");
+    const a = answersOf(card, s), r = route(a), need = s.who ?? [];
+    s.verdicts ??= {};
+    let until = 0;
+    for (const w of need) {
+      const v = readJson(path.join(OUT, `verdict-${w}.json`));
+      s.cost += v?.cost ?? 0; s.tokens = (s.tokens ?? 0) + (v?.tokens ?? 0); until = Math.max(until, v?.until ?? 0);
+      if (v?.findings) s.verdicts[w] = { findings: v.findings, notes: v.notes, unseen: v.unseen };
+    }
+    const verdicts = need.map((w) => s.verdicts[w]), whole = verdicts.filter((v) => v && !v.unseen.length).length;
+    if (whole < need.length) {
+      if (until) { s.until = until; s.held = Date.now(); note(s, `검수 중 Claude 사용량 한도. ${kst(until)}에 풀리면 이어서 해요`); return saveState(gh, n, s); }
+      return goOn(gh, n, s, { phase: "check", why: "검수가 안 끝나 남은 데부터 이어서 봄", ...(verdicts.every(Boolean) ? { left: verdicts.flatMap((v) => v.unseen) } : { size: verdicts.filter(Boolean).length }) });
+    }
     const ci = await waitCi(gh, s);
-    if (ci.moved) return wake(gh, n, s, "make");
+    if (ci.moved) return moved(gh, s);
+    if (ci.open) return goOn(gh, n, s, { phase: "settle", where: "ci", why: ci.open, size: ci.size });
     const now = await load(gh);   // 기다리는 동안 멈추거나 취소하셨을 수 있다
     if (now.stopped) return;
     const findings = verdicts.flatMap((v) => v.findings).filter((f) => REASONS[f?.reason]).map((f) => `[${REASONS[f.reason]}] ${f.where ?? ""} ${f.what}`);
@@ -159,11 +178,10 @@ const steps = {
     if (!ci.ok) note(s, `자동 검사 실패: ${ci.names.join(", ")}`);
     if (findings.length || !ci.ok) {
       s.findings = findings; s.ci = ci.ok ? "" : ci.log; s.fails = [...(s.fails ?? []), { round: s.round, review: findings, ci: ci.names }];
-      if (s.round >= MAX_ROUNDS) return ask(gh, n, s, "rounds", `${s.round}번 고쳤지만 아직 안 돼요.\n${[...findings, ...ci.names.map((x) => `자동 검사 '${x}' 실패`)].map((f) => `- ${f}`).join("\n")}\n\n다시 하려면 \`${LABEL.go}\`를, 그만두려면 \`${LABEL.cancel}\`을 붙여 주세요. 댓글로 방향을 적어 주시면 그대로 고쳐요.`);
-      s.round += 1; s.tries = 0;
-      return wake(gh, n, s, "make");
+      s.round += 1; delete s.verdicts;
+      return goOn(gh, n, s, { phase: "make", where: "fix", why: `${s.round}번째로 고치러 감`, left: [...findings, ...ci.names.map((x) => `자동 검사 '${x}' 실패`)] });
     }
-    s.findings = []; s.ci = "";
+    s.findings = []; s.ci = ""; passed(s, "check", "ci", "lost");
     if (s.ok.final !== s.sha) {   // 합치기 전 물음은 한 번에: 달라진 사진과 되돌리기 어려운 일
       const shot = await compare(gh, ci.run, s.base), photo = shot.changed.length && (shot.base || a.see);
       if (!photo && a.see && !r.reviewers) {   // 사진으로 볼 수 없으니 검수로 본다
@@ -194,12 +212,6 @@ const steps = {
 };
 
 const moved = (gh, s) => { s.reuse = "moved"; note(s, "그사이 main이 바뀌어 맞춰서 다시 냄"); return wake(gh, n, s, "make"); };
-/** 결과 없이 끊긴 단계를 바로 다시 한다. 세 번째에는 여쭙는다. */
-async function again(gh, s, text) {
-  s.tries += 1; note(s, text);
-  if (s.tries >= 3) return ask(gh, n, s, "rounds", `${text}. 세 번 되풀이돼 멈췄어요.\n\n다시 하려면 \`${LABEL.go}\`를 붙여 주세요.`);
-  return wake(gh, n, s, s.phase);
-}
 const hitWords = (hits) => hits.slice(0, 10).map((h) => `${h.file} ${h.line}번째 줄 ${h.name}`).join(", ");
 const kst = (ms) => new Date(ms + 9 * 3600e3).toISOString().slice(5, 16).replace("T", " ");
 const changedWords = (card, s) => (s.done?.examples ?? []).filter((e) => e.kind === "바뀜").slice(0, 4).map((e) => `- ${e.example}`).join("\n") + "\n";
@@ -211,19 +223,25 @@ function pushUrl(gh) {
 const cell = (x) => String(x ?? "").replace(/\s+/g, " ").replace(/\|/g, "\\|").slice(0, 300);
 const prBody = (card, done) => `카드 #${n}\n\n${done.summary ?? ""}\n\n| | 예 | 넣은 값 | 나온 결과 |\n|---|---|---|---|\n${(done.examples ?? []).map((e) => `| ${cell(e.kind)} | ${cell(e.example)} | ${cell(e.input)} | ${cell(e.result)} |`).join("\n")}`;
 
-/** 이 커밋의 ci가 끝나기를 기다린다. → { ok, run, names, log }. main과 충돌하면 ci가 아예 안 뜨므로 { moved } */
+/** 이 커밋의 ci가 끝나기를 기다린다. → { ok, run, names, log } 또는 main과 충돌해 안 뜨면 { moved }, 아직이면 { open: 까닭, size: 된 검사 수 } */
 async function waitCi(gh, { sha, pr }, limit = 35 * 60_000) {
+  const jobs = async (run) => (run ? gh.all(`/actions/runs/${run.id}/jobs?filter=latest`, "jobs") : []), good = (l) => l.filter((j) => ["success", "skipped"].includes(j.conclusion)).length;
+  let run;
   for (const end = Date.now() + limit; Date.now() < end; await sleep(10_000)) {
-    const run = (await gh.get(`/actions/workflows/ci.yml/runs?head_sha=${sha}&event=pull_request&per_page=5`)).workflow_runs[0];
+    run = (await gh.get(`/actions/workflows/ci.yml/runs?head_sha=${sha}&event=pull_request&per_page=5`)).workflow_runs[0];
     if (!run && (await gh.get(`/pulls/${pr}`)).mergeable === false) return { moved: true };
     if (run?.status !== "completed") continue;
     if (run.conclusion === "success") return { ok: true, run: run.id, names: [], log: "" };
-    const bad = (await gh.all(`/actions/runs/${run.id}/jobs?filter=latest`, "jobs")).filter((j) => !["success", "skipped"].includes(j.conclusion));
+    const all = await jobs(run), bad = all.filter((j) => j.conclusion === "failure");
+    if (!bad.length) {   // 틀린 것이 아니라 취소되거나 시간이 넘은 것
+      await gh.post(`/actions/runs/${run.id}/rerun-failed-jobs`, {}, { token: env.READ_TOKEN });
+      return { open: "자동 검사가 도중에 끊겨 끊긴 것만 다시 돌림", size: good(all) };
+    }
     let log = "";
     for (const j of bad.slice(0, 3)) log += `[${j.name}]\n${tail((await gh.get(`/actions/jobs/${j.id}/logs`, { raw: true }).catch(() => Buffer.from("기록을 못 읽음"))).toString().replace(/^\S+Z /gm, ""), 2000)}\n`;
     return { ok: false, run: run.id, names: bad.map((j) => j.name), log };
   }
-  return { ok: false, run: null, names: ["시간 안에 끝나지 않음"], log: "" };
+  return { open: "자동 검사가 아직 안 끝나 더 기다림", size: good(await jobs(run)) };
 }
 
 const step = steps[process.argv[2]];

@@ -13,6 +13,8 @@ env:
   ISSUE: ${{ inputs.issue }}
   PHASE: ${{ inputs.phase }}
   ORCH_PAUSED: ${{ vars.ORCH_PAUSED }}
+  ORCH_OPUS: ${{ vars.ORCH_OPUS }}
+  ORCH_SONNET: ${{ vars.ORCH_SONNET }}
 jobs:
   desk:
     if: inputs.issue == ''
@@ -40,10 +42,10 @@ jobs:
         env: { READ_TOKEN: "${{ github.token }}" }
       - if: steps.prep.outputs.python == 'true' && hashFiles('requirements.txt') != ''
         uses: actions/setup-python@v5
-        with: { python-version: '3.12' }
+        with: { python-version-file: .python-version }
       - if: steps.prep.outputs.python == 'true' && hashFiles('requirements.txt') != ''
         uses: actions/cache@v4
-        with: { path: ~/.orch-venv, key: "orch-next-venv-${{ runner.os }}-py312-${{ hashFiles('requirements.txt') }}" }
+        with: { path: ~/.orch-venv, key: "orch-next-venv-${{ runner.os }}-${{ hashFiles('.python-version', 'requirements.txt') }}" }
       - if: steps.prep.outputs.browser == 'true'
         uses: actions/cache@v4
         with: { path: ~/.cache/ms-playwright, key: "orch-next-pw-${{ runner.os }}-${{ hashFiles('package-lock.json') }}" }
@@ -81,7 +83,7 @@ jobs:
     needs: publish
     if: always() && !cancelled() && (inputs.phase == 'check' || (needs.publish.outputs.go == 'true' && needs.publish.outputs.who != '[]'))
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix: { who: "${{ fromJSON(needs.publish.outputs.who || '[1,2]') }}" }
@@ -95,10 +97,10 @@ jobs:
         env: { READ_TOKEN: "${{ github.token }}" }
       - if: steps.prep.outputs.python == 'true' && hashFiles('requirements.txt') != ''
         uses: actions/setup-python@v5
-        with: { python-version: '3.12' }
+        with: { python-version-file: .python-version }
       - if: steps.prep.outputs.python == 'true' && hashFiles('requirements.txt') != ''
         uses: actions/cache@v4
-        with: { path: ~/.orch-venv, key: "orch-next-venv-${{ runner.os }}-py312-${{ hashFiles('requirements.txt') }}" }
+        with: { path: ~/.orch-venv, key: "orch-next-venv-${{ runner.os }}-${{ hashFiles('.python-version', 'requirements.txt') }}" }
       - uses: jonghee1998/ai-orchestrator/engine@engine-next
         with: { run: setup }
         env: { PYTHON: "${{ steps.prep.outputs.python }}" }

@@ -1,6 +1,7 @@
 // Claude Code를 명령줄로 부른다. AI에게는 로그인 열쇠만 주고 GitHub 토큰은 주지 않는다.
 import { spawn } from "node:child_process";
-import { MODEL } from "./scope.mjs";
+import fs from "node:fs";
+import { model } from "./switches.mjs";
 
 const READ = ["Read", "Glob", "Grep", "LS"];
 const b = (l) => l.map((x) => `Bash(${x}:*)`);
@@ -9,19 +10,19 @@ export const MODES = {
   make: {
     allow: ["Edit", "Write", ...READ, "Task", "Agent", ...b(["npm", "npx", "node", "python3", "python", "ls", "cat", "mkdir", "echo", "printf", "head", "tail", "grep", "wc", "cd", "git status", "git diff", "git log", "git add", "git rm", "git commit"])],
     deny: b(["rm", "rmdir", "mv", "cp"]),
-    permission: "acceptEdits", turns: 200, minutes: 95,
+    permission: "acceptEdits", turns: 200, minutes: 95, wrap: 0,
   },
   review: {
     allow: [...READ, "Write", ...b(["git diff", "git log", "git show", "npm test", "npm run", "npx tsc", "node", "pytest", "python -m pytest", "python3", "ls", "mkdir"])],
     deny: ["Edit", ...b(["rm", "rmdir", "mv", "cp", "git add", "git commit"])],
-    permission: "dontAsk", turns: 80, minutes: 15,
+    permission: "dontAsk", turns: 80, minutes: 40, wrap: 5,
   },
 };
 const PASS = ["PATH", "HOME", "USER", "LANG", "TMPDIR", "RUNNER_TEMP", "VIRTUAL_ENV", "CLAUDE_CODE_OAUTH_TOKEN", "PLAYWRIGHT_BROWSERS_PATH", "CI"];
 
 export function args(mode, resume) {
   const m = MODES[mode];
-  return ["-p", "--output-format", "stream-json", "--verbose", "--model", MODEL, "--max-turns", String(m.turns), "--permission-mode", m.permission,
+  return ["-p", "--output-format", "stream-json", "--verbose", "--model", model() ?? "sonnet", "--max-turns", String(m.turns), "--permission-mode", m.permission,
     "--tools", [...new Set(m.allow.map((x) => x.split("(")[0]))].join(","),   // 못 쓰는 도구는 보여 주지도 않는다
     "--allowedTools", m.allow.join(","), "--disallowedTools", m.deny.join(","), ...(resume ? ["--resume", resume] : [])];
 }
@@ -71,6 +72,25 @@ export function claude(mode, prompt, { resume, minutes = MODES[mode].minutes, cw
     p.stdin.on("error", () => {});
     p.stdin.end(prompt);
   });
+}
+/**
+ * 낼 파일이 나올 때까지 같은 대화를 잇는다. 시간이 다 되어 가면 본 데까지 적게 한다. → { cost, tokens, until, auth, session, cut, missing }
+ * 턴이 다 됐는지, 시간이 다 됐는지는 여기서만 다룬다.
+ */
+export async function talk(mode, prompt, file, { resume, minutes = MODES[mode].minutes, wrap = "", run = claude } = {}) {
+  const end = Date.now() + minutes * 60_000, left = () => (end - Date.now()) / 60_000, sum = { cost: 0, tokens: 0 }, last = MODES[mode].wrap;
+  let r = null, say = prompt;
+  while (left() > (r ? last : 0)) {
+    r = await run(mode, say, { resume: r?.session ?? resume, minutes: left() - last });
+    sum.cost += r.cost; sum.tokens += r.tokens;
+    if (r.until || r.auth || !r.session || fs.existsSync(file)) return { ...r, ...sum, missing: !fs.existsSync(file) };
+    say = "아직 다 안 됐다. 하던 데서 이어서 마친다.";
+  }
+  if (last && r?.session) {
+    r = await run(mode, wrap, { resume: r.session, minutes: last });
+    sum.cost += r.cost; sum.tokens += r.tokens;
+  }
+  return { ...r, ...sum, missing: !fs.existsSync(file) };
 }
 /** 진행을 로그에: 도구 이름만(내용은 공개 로그에 찍지 않는다). 1분 넘게 걸린 명령만 앞머리를 적는다. */
 const began = new Map();

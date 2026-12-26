@@ -1,8 +1,10 @@
 // AI에게 주는 글. 기준 한 장(scope.mjs)과 카드가 전부이고, 여기서는 맡은 일과 낼 모양만 말한다.
+import { fileURLToPath } from "node:url";
 import { SHEET, REASONS, route, QUESTIONS } from "./scope.mjs";
 
 const base = (card) => `## 기준\n${SHEET}\n\n## 할 일 카드: ${card.title}\n${card.text}`;
 const ASKS = QUESTIONS.map((q) => `${q.key}=${q.name}(${q.ask})`).join(", ");
+const TESTS = `node ${fileURLToPath(new URL("tests.mjs", import.meta.url))}`;
 const list = (l) => l.map((x) => `- ${x}`).join("\n");
 
 export function makePrompt(card, { answers = card.answers, findings = [], ci = "", said = "", more = [], conflict = false, started = false } = {}) {
@@ -18,7 +20,7 @@ export function makePrompt(card, { answers = card.answers, findings = [], ci = "
     ci && `## 자동 검사에서 실패한 곳\n\`\`\`\n${ci}\n\`\`\``,
     `## 일하는 방법
 - 바꿔도 되는 곳: ${card.paths.map((p) => `\`${p}\``).join(", ")}${r.maxTests ? `와 테스트(새 테스트는 많아야 ${r.maxTests}개)` : ""}.
-- 필요한 곳을 한꺼번에 읽고, 바꾼 코드와 이어진 테스트만 나눠 돌린다(파이썬은 -n auto). 전체 테스트는 자동 검사가 돌린다.
+- 필요한 곳을 한꺼번에 읽고, 테스트는 늘 \`${TESTS}\`로 돌린다(바꾼 것과 이어진 것만, 뒤에 파일을 적으면 그것만). 전체 테스트는 자동 검사가 돌린다.
 ${answers.see ? "- 보이는 것이 바뀌니, 바꾼 화면을 열어 사진을 찍고 직접 본다(크롬이 깔려 있다. 화면 서버는 확인 프로그램 안에서 띄우고 끈다. 이 저장소로 화면을 띄울 수 없으면 건너뛴다. 임시 파일은 `.orch/`에).\n" : ""}- 커밋·푸시·PR은 프로그램이 한다. \`.github/\`와 \`.claude/\`는 고칠 수 없다.
 
 ## 낼 것
@@ -34,7 +36,10 @@ ${answers.see ? "- 보이는 것이 바뀌니, 바꾼 화면을 열어 사진을
 
 export const againPrompt = (problems) => `프로그램이 걸러 낸 것이 있다. 모두 고치고 \`.orch/done.json\`도 맞게 고친다.\n${list(problems)}`;
 
-export function reviewPrompt(card, who, { base: from, done, findings = [] }) {
+/** 시간이 다 되어 갈 때: 본 데까지 적는다. */
+export const wrapPrompt = (file, how = "지금까지 확인한 것만") => `시간이 다 되어 간다. 더 확인하지 말고, 지금 \`${file}\`을 앞서 말한 모양으로 쓴다. ${how} 적는다.`;
+
+export function reviewPrompt(card, who, { base: from, done, findings = [], unseen = [] }) {
   const look = who === 1
     ? "카드의 예가 정말 되는지 본다. 예마다 실제로 들어올 값을 직접 넣어 돌려 본다. 사실을 말하는 글이면 문장마다 코드나 자료와 맞는지 본다."
     : "되던 것이 망가졌는지 본다. 바뀐 값·규칙·저장된 것을 같이 쓰는 다른 곳을 모두 찾아, 옛 코드와 새 코드에 같은 값을 넣어 견준다. '그대로 둘 것'이 지켜졌는지, 돈·삭제·비밀값과 네 답이 맞는지도 본다.";
@@ -44,10 +49,10 @@ ${base(card)}
 
 ## 맡은 것
 ${look}
-바뀐 것: \`git diff ${from}...HEAD\`. 확인은 \`.orch/check${who}.mjs\` 같은 짧은 프로그램으로 하고, 전체 테스트는 돌리지 않는다(자동 검사가 돌린다).
+바뀐 것: \`git diff ${from}...HEAD\`. 확인은 \`.orch/check${who}.mjs\` 같은 짧은 프로그램으로 하고, 테스트가 필요하면 \`${TESTS} 파일...\`로 돌린다. 전체 테스트는 자동 검사가 돌린다.
 만든 AI가 적은 결과(주장일 뿐 근거가 아니다):
 ${list((done?.examples ?? []).map((e) => `${e.kind}: ${e.example} — ${e.input} → ${e.result}`))}
-${findings.length ? `\n앞서 돌려보낸 까닭이 고쳐졌는지부터 본다:\n${list(findings)}\n` : ""}
+${findings.length ? `\n앞서 돌려보낸 까닭이 고쳐졌는지부터 본다:\n${list(findings)}\n` : ""}${unseen?.length ? `\n앞서 보다가 시간이 다 됐다. 남은 이것만 본다:\n${list(unseen)}\n` : ""}
 ## 낼 것
 \`.orch/verdict.json\`을 쓴다. findings에는 돌려 봤거나 코드 줄로 확실한 것만, 어떤 값에서 무엇이 나오고 무엇이어야 하는지 적는다.
 {"findings": [{"reason": 1~4, "where": "파일:줄", "what": "쉬운 말로"}], "notes": ["참고"]}

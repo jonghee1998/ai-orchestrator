@@ -48,6 +48,3 @@ export const ENGINE_FILE = /^\.(orch|screens)\//;
 
 /** 늘지 않게 막는 상한(engine/test/size.test.mjs가 지킨다). */
 export const LIMITS = { sheetChars: 1500, engineLines: 5500 };
-/** 되돌아오기를 이만큼 되풀이해도 안 되면 사용자에게 여쭌다. */
-export const MAX_ROUNDS = 3;
-export const MODEL = "claude-opus-5-6";
