@@ -35,6 +35,18 @@ async function badWorkLines(page) {
     return why ? [`${(el.textContent ?? "").trim().slice(0, 60)} (${why})`] : [];
   }));
 }
+/** 사진은 바뀐 것만 달라 보여야 한다: 찍는 동안만 시각('… KST')의 숫자를 0으로 바꾸고 움직임을 멈춘다. */
+async function shoot(page, opts) {
+  const clock = (undo) => {
+    if (undo) { for (const [n, t] of window.shotClock) n.data = t; return; }
+    window.shotClock = [];
+    const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) if (/\d KST/.test(n.data)) { window.shotClock.push([n, n.data]); n.data = n.data.replace(/\d/g, "0"); }
+  };
+  await page.evaluate(clock, false);
+  await page.screenshot({ ...opts, animations: "disabled" });
+  await page.evaluate(clock, true);
+}
 // 화면 글자 중 글자·숫자 덩어리(2~15글자, 문장부호에서 끊음)가 두 줄에 걸친 것을 찾는다. 긴 주소·파일 목록(break-all)은 제외.
 async function brokenWords(page) {
   return page.evaluate(() => {
@@ -505,7 +517,7 @@ try {
       }
       fs.mkdirSync(OUT, { recursive: true });
       const file = path.join(OUT, `${t.name}-${w}.png`);
-      await page.screenshot({ path: file, fullPage: true });
+      await shoot(page, { path: file, fullPage: true });
       shots.push(path.relative(ROOT, file));
     }
     await page.setViewportSize({ width: 390, height: 844 });
@@ -573,7 +585,7 @@ try {
         const cell = await sec2.locator("td").filter({ hasText: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd" }).evaluate((td) => ({ r: td.getBoundingClientRect().right, tr: td.closest("table").getBoundingClientRect().right, vw: document.documentElement.clientWidth, sw: td.scrollWidth, cw: td.clientWidth }));
         if (cell.r > cell.vw || cell.r > cell.tr + 0.5 || cell.sw > cell.cw + 1) problems.push(`[architecture-expanded] ${w}px 에서 긴 단일 문자열 칸이 넘침 (${JSON.stringify(cell)})`);
         const file = path.join(OUT, `architecture-expanded-${w}.png`);
-        await page.screenshot({ path: file, fullPage: true });
+        await shoot(page, { path: file, fullPage: true });
         shots.push(path.relative(ROOT, file));
       }
       await page.setViewportSize({ width: 390, height: 844 });
@@ -624,7 +636,7 @@ try {
         await page.waitForTimeout(150);
         if (await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) problems.push(`[projects-expanded] ${w}px 에서 가로 넘침`);
         const file = path.join(OUT, `projects-expanded-${w}.png`);
-        await page.screenshot({ path: file, fullPage: true });
+        await shoot(page, { path: file, fullPage: true });
         shots.push(path.relative(ROOT, file));
       }
       await page.setViewportSize({ width: 390, height: 844 });
@@ -739,7 +751,7 @@ try {
         await second.scrollIntoViewIfNeeded();
         await page.setViewportSize({ width: 360, height: 800 });
         const file = path.join(OUT, "projects-phases-360.png");
-        await second.screenshot({ path: file });
+        await shoot(second, { path: file });
         shots.push(path.relative(ROOT, file));
         await page.setViewportSize({ width: 390, height: 844 });
       }
@@ -778,7 +790,7 @@ try {
         await page.waitForTimeout(150);
         if (await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) problems.push(`[projects-collapsed] ${w}px 에서 가로 넘침`);
         const file = path.join(OUT, `projects-collapsed-${w}.png`);
-        await page.screenshot({ path: file, fullPage: true });
+        await shoot(page, { path: file, fullPage: true });
         shots.push(path.relative(ROOT, file));
       }
       await page.setViewportSize({ width: 390, height: 844 });
@@ -815,7 +827,7 @@ try {
         }
         const file = path.join(OUT, "agents-read-390.png");
         fs.mkdirSync(OUT, { recursive: true });
-        await rpage.screenshot({ path: file, fullPage: true });
+        await shoot(rpage, { path: file, fullPage: true });
         shots.push(path.relative(ROOT, file));
       } finally { page = main; }
     }
@@ -995,7 +1007,7 @@ try {
       await sc.sec.scrollIntoViewIfNeeded();
       fs.mkdirSync(OUT, { recursive: true });
       const file = path.join(OUT, `switch-${SWITCH}.png`);
-      await page.screenshot({ path: file, fullPage: true });
+      await shoot(page, { path: file, fullPage: true });
       shots.push(path.relative(ROOT, file));
     }
   }
@@ -1051,7 +1063,7 @@ try {
     if (kind === "long" && w === 390 && engine === "chrome") {
       fs.mkdirSync(OUT, { recursive: true });
       const file = path.join(OUT, "agents-codex-limited-390.png");
-      await pg.screenshot({ path: file, fullPage: true });
+      await shoot(pg, { path: file, fullPage: true });
       shots.push(path.relative(ROOT, file));
     }
   };
@@ -1169,7 +1181,7 @@ try {
     if (w === 390) {
       fs.mkdirSync(OUT, { recursive: true });
       const file = path.join(OUT, `briefing-unreadable-${scenario === "①" ? "1" : "2"}-390.png`);
-      await pg.screenshot({ path: file, fullPage: true });
+      await shoot(pg, { path: file, fullPage: true });
       shots.push(path.relative(ROOT, file));
     }
     // 프로젝트 탭: 같은 덮어쓰기 안에서 깨진 계획 줄과 머리 '확인 필요 N'
@@ -1242,7 +1254,7 @@ try {
           if (ap !== "none") problems.push(`[webkit] '주간 잠금' 선택 칸이 기본 모양(appearance ${ap})이라 아이폰에서 높이가 무시될 수 있음`);
           fs.mkdirSync(OUT, { recursive: true });
           const file = path.join(OUT, `agents-webkit-${w}.png`);
-          await wp.screenshot({ path: file, fullPage: true });
+          await shoot(wp, { path: file, fullPage: true });
           shots.push(path.relative(ROOT, file));
         }
         for (const kind of ["long", "short"]) await withCodexUsage(wp, kind, async () => { for (const w of [360, 390]) await checkCodexBadge(wp, w, kind, "webkit"); });
