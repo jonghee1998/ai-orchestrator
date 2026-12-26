@@ -83,6 +83,7 @@
       "role": "project",
       "public": true,
       "ui": true,
+      "engine": "next",
       "requiredChecks": [
         "test",
         "pii",
