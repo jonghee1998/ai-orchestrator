@@ -37,6 +37,13 @@ test("이어진 테스트만 돌리고, 실패하면 돌려준다", () => {
   assert.deepEqual(linked(["src/add.mjs"], r.cwd), ["test/add.test.mjs"]);
   assert.match(go(r, card(["src/add.mjs"], { do: true })).problems.join(), /테스트 실패: /);
 });
+test("이어진 시험은 그 코드를 부르거나 읽는 것뿐: 이름만 같은 낱말은 아니고, 시험 도우미를 바꾸면 그것을 쓰는 시험도", () => {
+  const r = repo();
+  r.put("tests/test_a.py", "from lab.track import run as TR\n"); r.put("tests/test_b.py", "# run it\nx = {'run': 1}\nsubprocess.run(x)\n"); r.put("tests/test_c.py", "p = 'lab/track/run.py'\n");
+  r.put("tests/test_d.py", "from lab.track import (book,\n  run)\n"); r.put("tests/test_e.py", "import helper\n"); r.put("tests/helper.py", "y = 1\n"); r.put("test/card.test.ts", 'import { a } from "./card";\n');
+  assert.deepEqual(linked(["lab/track/run.py"], r.cwd), ["tests/test_a.py", "tests/test_c.py", "tests/test_d.py"]);
+  assert.deepEqual([linked(["tests/helper.py"], r.cwd), linked(["test/card.ts"], r.cwd)], [["tests/test_e.py"], ["test/card.test.ts"]]);
+});
 test("카드 밖 파일·메모·보호된 곳은 걸러 되돌린다. 까닭을 적은 코드는 둔다", () => {
   const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => b + a;\n"); r.put("src/other.mjs", "export const x = 2;\n"); r.put("README.md", "새 글\n"); r.put(".github/workflows/x.yml", "a\n"); r.put("new.txt", "a");
   const done = { ...DONE, extra: [{ path: "src/other.mjs", why: "같이 써서" }, { path: "README.md", why: "메모" }, { path: ".github/workflows/x.yml", why: "필요" }] };

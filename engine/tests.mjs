@@ -7,7 +7,6 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { TEST_FILE } from "./scope.mjs";
 
 export const MINUTES = 8;
 const ONE_THREAD = { OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1", MKL_NUM_THREADS: "1" };   // 갈래끼리 CPU를 다투지 않게
@@ -29,13 +28,19 @@ const covers = (r, f) => (r.tool === "node"
   ? !f.endsWith(".py") && r.globs.some((g) => path.matchesGlob(f, g))
   : f.endsWith(".py") && (!r.dirs.length || r.dirs.some((d) => f === d || f.startsWith(d.replace(/\/?$/, "/")))));
 
-/** 바뀐 시험 파일과, 바뀐 코드의 이름이 나오는 시험 파일. 바뀐 시험이 먼저다. */
+const RUNS = /(^|\/)test_[^/]+\.py$|_test\.py$|\.(test|spec)\.[a-z]+$/;   // 시험 폴더의 도우미는 시험이 아니라 코드다
+const lit = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** 그 파일을 부르거나 읽는 글. 이름만 같은 낱말(run, kr 같은)은 아니다: 파이썬은 '폴더.이름'이나 import, 나머지는 '이름.확장자'나 확장자 없는 import. */
+const calls = (f) => {
+  const { name, base, dir } = path.parse(f), n = lit(name), up = lit(path.basename(dir));
+  return f.endsWith(".py") ? new RegExp(`\\b${up}[./]${n}\\b|\\b${up} import (\\([^)]*|[^\\n]*)\\b${n}\\b|^\\s*(import|from) ${n}\\b`, "m") : new RegExp(`(^|[^\\w])${lit(base)}($|[^\\w])|/${n}["'\`]`);
+};
+/** 바뀐 시험 파일과, 바뀐 코드를 부르거나 읽는 시험 파일. 바뀐 시험이 먼저다. */
 export function linked(files, cwd) {
   const all = execFileSync("git", ["ls-files", "-c", "-o", "--exclude-standard"], { cwd, encoding: "utf8", maxBuffer: 1 << 26 }).split("\n")
-    .filter((f) => TEST_FILE.test(f) && /\.(m?[jt]sx?|cjs|py)$/.test(f) && fs.existsSync(path.join(cwd, f)));
-  const names = files.filter((f) => !TEST_FILE.test(f) && /\.(m?[jt]sx?|cjs|py|css|sql)$/.test(f)).map((f) => path.basename(f).replace(/\.py$/, ""));
-  const words = names.map((n) => new RegExp(`(^|[^\\w])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^\\w])`));
-  const says = (t) => { const text = fs.readFileSync(path.join(cwd, t), "utf8"); return words.some((w) => w.test(text)); };
+    .filter((f) => RUNS.test(f) && /\.(m?[jt]sx?|cjs|py)$/.test(f) && fs.existsSync(path.join(cwd, f)));
+  const code = files.filter((f) => !RUNS.test(f) && /\.(m?[jt]sx?|py|css|sql)$/.test(f)).map(calls);
+  const says = (t) => { const text = fs.readFileSync(path.join(cwd, t), "utf8"); return code.some((c) => c.test(text)); };
   return [...all.filter((t) => files.includes(t)), ...all.filter((t) => !files.includes(t) && says(t))];
 }
 

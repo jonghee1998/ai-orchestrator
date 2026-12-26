@@ -30,7 +30,7 @@ export function match(what, engine, told) {
 const QUIET = {
   "단계 설명에 말로 적음": ["SHEET", "ACTS", "LOOK", "OUTSIDE", "TEST_FILE", "MEMO_FILE", "STORE_FILE", "FIGURE_FILE", "COMMAND_MS"],
   "보안: 무엇을 어떤 모양으로 거르는지 알리면 피해 가기 쉬움": ["PROTECTED", "SKIP", "PASS", "READ", "AUTH"],
-  "프로그램끼리 쓰는 이름과 모양이라 볼 것이 없음": ["LABEL", "PHASES", "MARK", "RE", "WORKFLOW", "BRANCH", "HUB", "API", "OUT", "STARTED", "OK", "ENGINE_FILE", "TESTS", "KINDS", "KIND_ORDER", "ONE_THREAD", "PNG_MAGIC", "CHANNELS", "SOURCE", "MADE", "NUMBER", "NAMED", "UNNAMED"],
+  "프로그램끼리 쓰는 이름과 모양이라 볼 것이 없음": ["LABEL", "PHASES", "MARK", "RE", "WORKFLOW", "BRANCH", "HUB", "API", "OUT", "STARTED", "OK", "ENGINE_FILE", "TESTS", "KINDS", "KIND_ORDER", "ONE_THREAD", "RUNS", "PNG_MAGIC", "CHANNELS", "SOURCE", "MADE", "NUMBER", "NAMED", "UNNAMED"],
   "잘못 읽은 값을 거르는 상한이라 평소에는 닿지 않음": ["WEEK", "MAX", "MAX_PIXELS", "UNSEEN", "ROOM"],
   "SEATS와 usable()로 이미 나옴": ["MODELS", "NEXT"],
   "엔진 글과 코드의 크기 상한. 작업에는 쓰지 않음": ["LIMITS"],
@@ -120,7 +120,7 @@ function steps() {
       rules: [`모델: ${uses("make")}`, "명세에 적힌 것만 변경. 명세에 없는 드문 경우는 다루지 않음", "명세의 '지금'이 실제와 같은지 먼저 확인", "사용자의 답이 명세와 다르면 답을 따름", `새 테스트는 ${TYPES.do.name} ${only("do").maxTests}개, ${TYPES.risk.name} ${only("risk").maxTests}개까지. ${TYPES.store.name}이면 ${only("store").maxTests}개 추가`, "화면 변경은 화면을 띄워 직접 확인", "문서는 문서 작업일 때만 수정", "확인하지 못한 값은 숫자 대신 '확인하지 못했어요'로 표시", `한 번에 최대 ${time(JOB.make)}. 넘으면 만든 데까지 저장하고 이어서 진행`],
       stuck: ["명세가 실제와 다르면 멈추고 질문", "필요한 프로그램을 설치하지 못하면 AI를 부르지 않고 다시 준비"] },
     gate: { who: "app", name: "사전 검사 · PR 생성", sub: "실패하면 같은 AI가 바로 수정", by: APP, asks: ["rise"], jobs: ["publish"],
-      rules: [`바꾼 코드와 관련된 테스트만 최대 ${time(MINUTES)} 실행. 못 끝낸 테스트는 CI가 확인`, "문제가 줄어드는 동안만 같은 AI가 반복 수정",
+      rules: [`관련된 테스트(바뀐 테스트와, 바뀐 코드를 부르거나 읽는 테스트)만 최대 ${time(MINUTES)} 실행. 못 끝낸 테스트는 CI가 확인`, "문제가 줄어드는 동안만 같은 AI가 반복 수정",
         "완료 조건마다 실제로 넣은 값과 나온 결과를 확인. 빠지면 돌려보냄", `지금 맞게 되는 경우 1개도 그대로인지 확인. ${TYPES.do.name} 변경이면 값이 없는 경우 1개도 확인`, "바뀐 파일이 없거나 새 테스트가 한도를 넘으면 돌려보냄", "한도 숫자, 예약, 저장하는 표, 화면이 바뀌었는데 그 프로젝트의 구조 그림에 설명이 없으면 돌려보냄. 그림의 숫자는 코드에서 다시 읽어 맞춤",
         "명세에 없는 파일 변경은 되돌림. 꼭 필요한 파일은 이유를 적으면 허용하고 완료 보고에 표시", "비밀값이나 개인정보가 있으면 올리지 않음", `찾는 것: ${[...new Set(RULES.map(([name]) => name))].join(", ")}`,
         "화면 작업인데 동작도 바뀌었으면 독립 검수 추가", "변경 유형은 추가만 가능. 구현 AI가 뺄 수는 없음", "PR을 올리기 전에 최신 main에 맞춰 새 컴퓨터에서 한 번 더 검사"],
