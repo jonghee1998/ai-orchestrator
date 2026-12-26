@@ -25,6 +25,8 @@ test("사람을 기다리는 것과 한도를 기다리는 것", () => {
   const ask = run(["orch:human"], { phase: "ask", ask: { kind: "card" } });
   assert.deepEqual([ask.status, ask.needsUser], ["blocked", true]);
   assert.equal(run(["orch:human"], { phase: "make" }).needsUser, true, "사람이 멈춘 카드");
+  const both = run(["orch:human", "orch:screen-review"], { phase: "ask", ask: { kind: "photo" } });
+  assert.deepEqual([both.status, both.screenWait, run(["orch:human"], null).status], ["blocked", null, "blocked"], "멈춤이 먼저");
   const wait = run(["orch:run"], { phase: "make", until: 2000 });
   assert.deepEqual([wait.held, wait.needsUser], ["Claude 사용량 한도", false]);
 });

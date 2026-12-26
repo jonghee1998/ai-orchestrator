@@ -26,11 +26,12 @@ export function parseCardRun(repo: string, issue: IssueLike, comments: CardComme
   if (issue.pull_request || !isCard(issue)) return null;
   const s = cardState(comments, repo.split("/")[0]);
   const labels = new Set((issue.labels ?? []).map((l) => l?.name));
-  const closed = issue.state === "closed", photo = s?.phase === "ask" && s.ask?.kind === "photo";
+  const closed = issue.state === "closed", held = personHeld(issue), photo = !held && s?.phase === "ask" && s.ask?.kind === "photo";
   const status: OrchStatus = closed ? (labels.has("orch:done") ? "done" : "cancelled")
+    : held ? "blocked"
     : !s ? "waiting"
     : photo ? "finalizing"
-    : s.phase === "ask" || personHeld(issue) ? "blocked"
+    : s.phase === "ask" ? "blocked"
     : s.phase === "check" ? "reviewing" : s.phase === "settle" ? "finalizing" : (s.round ?? 1) > 1 ? "fixing" : "implementing";
   const limited = !closed && typeof s?.until === "number" && s.until > nowMs && !photo && status !== "blocked";
   const screenWait = photo && !closed ? (labels.has("orch:screen-ok") ? "labeled" : "ask") : null;

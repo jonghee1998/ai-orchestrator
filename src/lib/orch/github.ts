@@ -80,7 +80,8 @@ async function readRuns(f: Fetch, token: string, repo: string, limit: ReturnType
   });
   const issues = merged.filter((i) => !i.pull_request) as IssueLike[];
   // 새 엔진 카드: 여쭙거나 사진을 기다릴 땐 orch:run이 없어 열린 목록에서 찾는다. 끝난 카드는 라벨로 알 수 있어 댓글을 읽지 않는다. 열린 목록을 못 읽으면 승인 대기 쪽에 오류가 보이므로 나머지 작업은 그대로 보여 준다.
-  const cards = [...((await openIssues.catch(() => [])) as IssueLike[]).filter((i) => !i.pull_request && isCard(i)), ...issues.filter((i) => i.state === "closed" && isCard(i))];
+  const listed = ((await openIssues.catch(() => [])) as IssueLike[]).filter((i) => !i.pull_request);
+  const cards = [...issues, ...listed.filter((i) => !seen.has(i.number))].filter(isCard);
   const cardRuns = await Promise.all(cards.map(async (i) => parseCardRun(repo, i, i.state === "closed" ? [] : await readComments<CardComment>(f, token, repo, i.number, limit))));
   return sortRuns([...issues.map((i) => parseRun(repo, i)), ...cardRuns].filter((r): r is OrchRun => r !== null));
 }
