@@ -13,6 +13,8 @@ import { ARCH_MAX_BYTES, USAGE_RETRY_MS, appFromEnv, parseAppLink, type RoadmapA
 import { isPlanCandidate, parseBrokenPlan, parsePendingPlan, type PlanComment, type PlanIssue } from "./plans";
 import { isCard, parseCardRun, type CardComment } from "./card";
 import { HUB_REPO, SANDBOX_REPO, WEEKLY_CAP_LABEL, WEEKLY_MEMO_LABEL, parseWeekMemo, weekMemo, type WeekReading } from "./weeklyLock";
+import { etagKey, limitedUntil, readJsonKeeping, savedAnswer } from "./githubHttp";
+import { formatKstShort } from "../time/kst";
 import { IDEA_PREFIX, MAX_MINE, isIdeaCandidate, parseIdea, type IdeaComment, type IdeaIssue } from "./ideas";
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -23,28 +25,35 @@ export const readToken = (env: Env) => env.ORCH_GITHUB_TOKEN?.trim() || env.GITH
 export const writeToken = (env: Env) => env.ORCH_GITHUB_TOKEN?.trim() || "";
 
 export class GitHubError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  /** limitedUntil: GitHub 한 시간 몫이 차서 난 오류면 풀리는 시각(ms). */
+  constructor(public status: number, message: string, public limitedUntil: number | null = null) { super(message); }
 }
 
 async function call(f: Fetch, token: string, method: string, path: string, body?: unknown): Promise<unknown> {
-  const r = await f(`${apiBase()}${path}`, {
+  const url = `${apiBase()}${path}`;
+  const key = method === "GET" ? etagKey(token, url) : null;
+  const had = key ? savedAnswer(key) : undefined;
+  const r = await f(url, {
     method,
     headers: {
       authorization: `Bearer ${token}`,
       accept: "application/vnd.github+json",
       "x-github-api-version": "2022-11-28",
       ...(body ? { "content-type": "application/json" } : {}),
+      ...(had ? { "if-none-match": had.etag } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
     cache: "no-store",
   });
-  if (!r.ok) throw new GitHubError(r.status, `${method} ${path.split("?")[0]} → ${r.status}`);
-  return r.status === 204 ? null : r.json();
+  if (!r.ok && !(r.status === 304 && had)) throw new GitHubError(r.status, `${method} ${path.split("?")[0]} → ${r.status}`, await limitedUntil(r));
+  if (r.status === 204) return null;
+  return key ? readJsonKeeping(key, r, had) : r.json();
 }
 
 const describe = (e: unknown) =>
   e instanceof GitHubError
-    ? e.status === 401 ? "토큰 인증 실패" : e.status === 403 || e.status === 404 ? "권한 없음 또는 저장소 없음" : `GitHub 오류 ${e.status}`
+    ? e.limitedUntil !== null ? `GitHub 사용량 제한 · ${formatKstShort(e.limitedUntil)}쯤 풀림`
+      : e.status === 401 ? "토큰 인증 실패" : e.status === 403 || e.status === 404 ? "권한 없음 또는 저장소 없음" : `GitHub 오류 ${e.status}`
     : "네트워크 오류";
 
 /** 형식 오류(RecordFormatError)는 메시지 그대로, 그 밖은 describe 결과. */
@@ -487,8 +496,17 @@ export async function readRepo(repo: string, env: Env, f: Fetch = fetch): Promis
  * readRepo plus complete: true only when every read succeeded (failures the view hides as errors or fallbacks make it
  * false). Normal 'missing' answers — patchnotes/roadmap 404, compare 404 ('direct') and the reads skipped for this
  * repo kind — still count as complete. The 60-second cache (repoCache.ts) stores complete results only.
+ * limitedUntil: 조회 하나라도 GitHub 몫이 차서 실패했으면 풀리는 시각(ms, 여럿이면 가장 늦은 것), 아니면 null.
  */
-export async function readRepoDetailed(repo: string, env: Env, f: Fetch = fetch): Promise<{ view: RepoView; complete: boolean }> {
+export async function readRepoDetailed(repo: string, env: Env, rawFetch: Fetch = fetch): Promise<{ view: RepoView; complete: boolean; limitedUntil: number | null }> {
+  // 오류를 글로 바꿔 삼키는 조회도 있어, 오류가 아니라 응답에서 모은다.
+  const limits: number[] = [];
+  const f: Fetch = async (...args) => {
+    const r = await rawFetch(...args);
+    const at = await limitedUntil(r);
+    if (at !== null) limits.push(at);
+    return r;
+  };
   const token = readToken(env);
   const self = isSelfRepo(repo, env);
   const limit = createLimiter(4);
@@ -547,8 +565,13 @@ export async function readRepoDetailed(repo: string, env: Env, f: Fetch = fetch)
       : notes.reason instanceof PatchNotesFormatError ? notes.reason.message : describe(notes.reason),
     isSelf,
   };
-  return { view, complete };
+  const until = limits.length ? Math.max(...limits) : null;
+  if (until !== null && view.usage) limitedUsage.set(view.usage, until);
+  return { view, complete, limitedUntil: until };
 }
+
+/** 몫이 찬 읽기에서 나온 사용량 기록 → 풀리는 시각. 그 결과를 다시 보여 주는 동안 낡은 사용량 때문에 GitHub에 묻지 않게 한다. */
+const limitedUsage = new WeakMap<UsageView, number>();
 
 /**
  * If the usage snapshot is stale, ask GitHub to run usage.yml now (best effort, throttled by the last run's start time).
@@ -556,6 +579,7 @@ export async function readRepoDetailed(repo: string, env: Env, f: Fetch = fetch)
  */
 export async function refreshUsageIfStale(repo: string, usage: UsageView | null | undefined, env: Env, nowMs = Date.now(), f: Fetch = fetch): Promise<UsageRefresh> {
   if (!usageStale(usage, nowMs)) return "fresh";
+  if (usage && nowMs < (limitedUsage.get(usage) ?? 0)) return "unavailable";
   return requestUsageRun(repo, env, nowMs, USAGE_RETRY_MS, f);
 }
 

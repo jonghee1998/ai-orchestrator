@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
 import Module from "node:module";
-import { ArchitectureFormatError, approvePlan, createIdea, GitHubError, createLimiter, readArchitecture, readRepo, readRepoDetailed } from "./github";
+import { ArchitectureFormatError, approvePlan, createIdea, GitHubError, createLimiter, readArchitecture, readRepo, readRepoDetailed, readVariable, refreshUsageIfStale, writeVariable } from "./github";
 import { resetRepoCacheForTest } from "./repoCache";
 import { ideaHash } from "./ideas";
 import { parsePlan, planHash, type PlanComment, type PlanIssue } from "./plans";
@@ -1891,4 +1891,66 @@ test("route GET Codex: codex-login-poll done → GET ?fresh=1 gives ok", async (
     assert.deepEqual(await r.json(), { ok: true, status: "done" });
     assert.equal((await get("?fresh=1")).codexLive?.ok, true);
   });
+});
+
+// ---------------------------------------------------------------- GitHub 한 시간 몫: etag 다시 쓰기, 몫이 찼을 때
+
+test("etag: 다시 읽을 때 if-none-match를 보내고 304면 앞서 받은 내용을 쓴다. etag 없는 응답·쓰기 요청에는 보내지 않는다", async () => {
+  const seen: string[] = [];
+  let value = "a";
+  const f = (async (url: string | URL, init?: RequestInit) => {
+    const name = new URL(String(url)).pathname.split("/").pop();
+    const had = new Headers(init?.headers).get("if-none-match");
+    seen.push(`${init?.method} ${name} ${had}`);
+    if (init?.method === "PATCH") return new Response(null, { status: 204 });
+    if (name === "PLAIN") return new Response(JSON.stringify({ value }), { status: 200 });
+    const etag = `W/"${value}"`;
+    return had === etag ? new Response(null, { status: 304, headers: { etag } }) : new Response(JSON.stringify({ value }), { status: 200, headers: { etag } });
+  }) as typeof fetch;
+  const read = (name: string, env = ENV) => readVariable("o/etag", name, env, f);
+  assert.deepEqual([await read("V"), await read("V")], ["a", "a"]);
+  value = "b";
+  assert.deepEqual([await read("V"), await read("V")], ["b", "b"], "바뀌면 새 내용");
+  await writeVariable("o/etag", "V", "c", ENV, f);
+  await read("PLAIN"); await read("PLAIN");
+  await read("V", { ORCH_GITHUB_TOKEN: "other-test-token" });
+  assert.deepEqual(seen, ["GET V null", 'GET V W/"a"', 'GET V W/"a"', 'GET V W/"b"', "PATCH V null", "GET PLAIN null", "GET PLAIN null", "GET V null"]);
+});
+
+test("몫이 차면 풀리는 시각을 보여 주고, 몫 표시가 없는 403·404·500·연결 오류는 지금 문구 그대로", async () => {
+  const at = Date.parse("2026-12-23T20:16:00Z");
+  const read = (answer: () => Response) => readRepoDetailed(REPO, ENV, (async () => answer()) as typeof fetch);
+  const headers = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(at / 1000) };
+  for (const status of [403, 429]) {
+    const d = await read(() => new Response(JSON.stringify({ message: "API rate limit exceeded" }), { status, headers }));
+    for (const e of [d.view.runsError, d.view.plansError, d.view.switchesError, d.view.aiJobsError]) assert.equal(e, "GitHub 사용량 제한 · 12/24(목) 05:16 KST쯤 풀림");
+    assert.deepEqual([d.complete, d.limitedUntil], [false, at]);
+  }
+  for (const [answer, text] of [
+    [() => new Response("{}", { status: 403 }), "권한 없음 또는 저장소 없음"], [() => new Response("{}", { status: 404 }), "권한 없음 또는 저장소 없음"],
+    [() => new Response("{}", { status: 500 }), "GitHub 오류 500"], [() => { throw new TypeError("down"); }, "네트워크 오류"],
+  ] as [() => Response, string][]) {
+    const d = await read(answer);
+    assert.deepEqual([d.view.runsError, d.limitedUntil], [text, null]);
+  }
+});
+
+test("읽는 도중 몫이 차면, 그 결과의 낡은 사용량 때문에 풀리는 시각까지 GitHub에 묻지 않는다", async () => {
+  const now = Date.now();
+  const until = Math.floor(now / 1000) * 1000 + 300_000;
+  const old = new Date(now - 5 * 3600_000).toISOString();
+  const record = `<!-- orch-usage:v1 ${JSON.stringify({ v: 1, updatedAt: old, claude: { status: "allowed" }, codex: {} })} -->`;
+  let calls = 0;
+  const f = (async (url: string | URL) => {
+    calls++;
+    return String(url).includes("orch:usage") ? new Response(JSON.stringify([{ body: record }]), { status: 200 })
+      : new Response("{}", { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(until / 1000) } });
+  }) as typeof fetch;
+  const { view } = await readRepoDetailed(REPO, ENV, f);
+  assert.ok(view.usage);
+  calls = 0;
+  assert.equal(await refreshUsageIfStale(REPO, view.usage, ENV, until - 1, f), "unavailable");
+  assert.equal(calls, 0);
+  await refreshUsageIfStale(REPO, view.usage, ENV, until, f);
+  assert.equal(calls, 1, "풀리는 시각부터는 다시 묻는다");
 });
