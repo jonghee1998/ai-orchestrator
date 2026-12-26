@@ -36,7 +36,8 @@ async function badWorkLines(page) {
   }));
 }
 /** 사진은 바뀐 것만 달라 보여야 한다: 찍는 동안만 시각('… KST')의 숫자를 0으로 바꾸고 움직임을 멈춘다. */
-async function shoot(page, opts) {
+async function shoot(target, opts) {
+  const page = target.page?.() ?? target;   // 화면 전체 또는 한 칸(Locator)
   const clock = (undo) => {
     if (undo) { for (const [n, t] of window.shotClock) n.data = t; return; }
     window.shotClock = [];
@@ -44,7 +45,7 @@ async function shoot(page, opts) {
     for (let n = w.nextNode(); n; n = w.nextNode()) if (/\d KST/.test(n.data)) { window.shotClock.push([n, n.data]); n.data = n.data.replace(/\d/g, "0"); }
   };
   await page.evaluate(clock, false);
-  await page.screenshot({ ...opts, animations: "disabled" });
+  await target.screenshot({ ...opts, animations: "disabled" });
   await page.evaluate(clock, true);
 }
 // 화면 글자 중 글자·숫자 덩어리(2~15글자, 문장부호에서 끊음)가 두 줄에 걸친 것을 찾는다. 긴 주소·파일 목록(break-all)은 제외.
