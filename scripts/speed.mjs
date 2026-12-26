@@ -8,7 +8,7 @@ import { client } from "./orch/github.mjs";
 import { isActionsBot } from "./orch/core.mjs";
 import { writeMarker, readMarker } from "./orch/markers.mjs";
 import { kstDay, kstHour, KST_DAY_START_HOUR } from "./orch/iso-time.mjs";
-import { doneCards, engineState } from "./cards.mjs";
+import { closedCards, engineState } from "./cards.mjs";
 
 export const SPEED_LABEL = "orch:speed";
 export const SPEED_MARK = "<!-- orch-speed:v1 ";
@@ -30,16 +30,17 @@ export const SITUATIONS = [
   ["waited", "기다림", (c) => c.waited >= 1],
 ];
 
-/** 끝난 카드 표: 저장소마다 한 줄, 상황마다 한 줄, 그 아래 카드 목록. */
-export function cardTable(cards) {
-  if (!cards.length) return "- 이 기간에 끝난 카드 없음";
+/** 끝난 카드 표: 저장소마다 한 줄, 상황마다 한 줄, 그 아래 카드 목록. 취소한 카드는 쓴 돈만 목록에 적는다. */
+export function cardTable(all) {
+  const cards = all.filter((c) => c.done), dropped = all.filter((c) => !c.done).map((c) => `- ${short(c.repo)} #${c.number} ${c.title}: 취소 · $${c.cost}`);
+  if (!cards.length) return ["- 이 기간에 끝난 카드 없음", ...dropped].join("\n");
   const mid = (l, k) => `${quantile(l.map((c) => c[k]), 0.5)} / ${Math.max(...l.map((c) => c[k]))}`;
   const row = (name, l) => `| ${name} | ${l.length} | ${mid(l, "minutes")} | ${mid(l, "cost")} | ${l.filter((c) => c.round === 1).length} |`;
   const head = "| | 카드 | 걸린 분 (중간값 / 가장 큼) | 비용 $ (중간값 / 가장 큼) | 한 번에 끝남 |\n|---|---|---|---|---|";
   const by = [...new Set(cards.map((c) => c.repo))].map((r) => row(short(r), cards.filter((c) => c.repo === r)));
   const sit = SITUATIONS.map(([, name, is]) => [name, cards.filter(is)]).filter(([, l]) => l.length).map(([name, l]) => row(`상황: ${name}`, l));
   const list = cards.map((c) => `- ${short(c.repo)} #${c.number} ${c.title}: ${c.minutes}분 · $${c.cost} · ${c.round}번 만듦${c.waited >= 1 ? ` · 기다림 ${c.waited}분` : ""}`);
-  return [head, ...by, ...sit, "", ...list].join("\n");
+  return [head, ...by, ...sit, "", ...list, ...dropped].join("\n");
 }
 
 // ---- 토큰. 예약된 AI 실행이 올리는 작은 아티팩트의 이름(엔진 meter.mjs)만 읽는다. 로그는 받지 않는다. 카드의 비용은 카드에 적혀 있어 여기 없다.
@@ -138,7 +139,7 @@ export function dailyComment(cards, range, tokens = null, warn = null, missed = 
   const data = {
     v: 4, ...range,
     tokens: tokens ? { total: tokens.total, runs: tokens.runs, ...(tokens.partial ? { partial: true } : {}), rows: tokens.rows.map((r) => [r.repo, r.role, r.fam, r.n, r.cost]) } : null,
-    cards: cards.map((c) => [short(c.repo), c.number, c.minutes, c.waited, c.round, c.cost]),
+    cards: cards.map((c) => [short(c.repo), c.number, c.minutes, c.waited, c.round, c.cost, c.done]),
   };
   const gap = missed.length ? `⚠️ 못 읽은 저장소가 있어 실제보다 적어요: ${missed.map(short).join(", ")}\n\n` : "";
   return `${writeMarker("speed", data)}\n### ⏱ 단계별 시간 ${speedTitleDay(range.until)}\n\n${gap}기간: ${range.since} ~ ${range.until} (UTC, 끝난 카드)\n\n${cardTable(cards)}\n\n#### 토큰\n${tokens ? tokenTable(tokens, warn) : "- 읽지 못함"}`;
@@ -221,7 +222,7 @@ async function main() {
 export async function recordWindow({ gh, hubRepo, repos, E, dry = false, day, since, until }) {
   const cards = [], recs = [], missed = [];
   for (const r of repos) {
-    try { cards.push(...await doneCards(gh, r, since, until, E)); recs.push(...await collectTokens(gh, r, since, until)); }
+    try { cards.push(...await closedCards(gh, r, since, until, E)); recs.push(...await collectTokens(gh, r, since, until)); }
     catch (e) { missed.push(r); console.log(`::warning::speed: ${r} 읽기 실패 (${e.status ?? e.message})`); }
   }
   const tokens = missed.length < repos.length ? tokenSummary(recs, cards) : null;

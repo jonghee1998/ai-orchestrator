@@ -9,8 +9,8 @@ import { artifactName } from "./orch/tokens.mjs";
 
 const rules = fs.readFileSync("docs/pm/rules.md", "utf8");
 const CARDS = [
-  { repo: "o/a", number: 1, title: "가", minutes: 6, waited: 0, round: 1, cost: 0.5 }, { repo: "o/a", number: 2, title: "나", minutes: 20, waited: 0, round: 2, cost: 2 },
-  { repo: "o/b", number: 3, title: "다", minutes: 9, waited: 30, round: 1, cost: 1.25 },
+  { repo: "o/a", number: 1, title: "가", done: true, minutes: 6, waited: 0, round: 1, cost: 0.5 }, { repo: "o/a", number: 2, title: "나", done: true, minutes: 20, waited: 0, round: 2, cost: 2 },
+  { repo: "o/b", number: 3, title: "다", done: true, minutes: 9, waited: 30, round: 1, cost: 1.25 },
 ];
 
 const rec = (o) => ({ repo: "o/Quant", role: "step-impl", fam: "opus", input: 0, output: 0, cacheRead: 0, cacheWrite: 0, turns: 1, seconds: 1, ...o });
@@ -47,19 +47,20 @@ test("하루 합: 카드 비용과 예약 실행을 더하고, 많이 쓴 예약
   assert.match(body, /\| a \| 카드 \| - \| 2 \| 2\.5 \| - \|/);
 });
 
-test("하루 기록: 새 엔진이 카드에 적은 값을 그대로 쓰고, 옛 계획·기간 밖은 빼며, 못 읽은 저장소를 적는다", async () => {
-  const E = { LABEL: { done: "orch:done" }, readState: (cs) => cs[0]?.state ?? null, spent: (s, end) => (end - s.t0 - s.waited) / 60_000 };
+test("하루 기록: 새 엔진이 카드에 적은 값을 그대로 쓰고, 옛 계획·기간 밖은 빼며, 취소한 카드가 쓴 돈도 넣고, 못 읽은 저장소를 적는다", async () => {
+  const E = { readState: (cs) => cs[0]?.state ?? null, spent: (s, end) => (end - s.t0 - s.waited) / 60_000 };
   const since = Date.parse("2026-12-26T23:00:00Z"), until = since + 86400_000, closed_at = "2026-12-27T01:00:00Z", logs = [], log = console.log;
-  const issues = [{ number: 7, title: "[카드] 검색", html_url: "u", closed_at }, { number: 8, title: "[plan] 옛것", closed_at }, { number: 9, title: "[카드] 앞날", closed_at: "2026-12-26T22:59:59Z" }];
+  const issues = [{ number: 7, title: "[카드] 검색", html_url: "u", closed_at }, { number: 8, title: "[plan] 옛것", closed_at }, { number: 9, title: "[카드] 앞날", closed_at: "2026-12-26T22:59:59Z" }, { number: 10, title: "[카드] 그만둔 일", closed_at }];
   const run = async (bad) => {
     const gh = { get: async () => ({ artifacts: [] }), post: async () => assert.fail("dry면 쓰지 않음"),
-      all: async (p) => { if (p.startsWith(`/repos/o/${bad}/`)) throw Object.assign(new Error("x"), { status: 502 }); return p.startsWith("/repos/o/a/issues?") ? issues : p === "/repos/o/a/issues/7/comments" ? [{ state: { t0: since, waited: 5 * 60_000, end: since + 17 * 60_000, round: 1, cost: 1.234 } }] : []; } };
+      all: async (p) => { if (p.startsWith(`/repos/o/${bad}/`)) throw Object.assign(new Error("x"), { status: 502 }); return p.startsWith("/repos/o/a/issues?") ? issues : p === "/repos/o/a/issues/7/comments" ? [{ state: { t0: since, waited: 5 * 60_000, end: since + 17 * 60_000, round: 1, cost: 1.234, phase: "done" } }] : p === "/repos/o/a/issues/10/comments" ? [{ state: { t0: since, waited: 0, end: since + 60_000, cost: 4, phase: "cancelled" } }] : []; } };
     console.log = (x) => logs.push(String(x));
     try { await recordWindow({ gh, hubRepo: "o/h", repos: ["o/a", "o/b"], E, dry: true, day: "2026-12-28", since, until }); } finally { console.log = log; }
     return logs.filter((x) => x.includes("단계별 시간")).at(-1);
   };
   const ok = await run(null);
   assert.match(ok, /- a #7 검색: 12분 · \$1\.23 · 1번 만듦 · 기다림 5분/); assert.doesNotMatch(ok, /#8|#9|못 읽은/);
+  assert.match(ok, /- a #10 그만둔 일: 취소 · \$4/); assert.match(ok, /합계 환산 \$5\.23 /); assert.match(ok, /\| a \| 1 \| 12 \/ 12 \|/, "취소한 것은 비용에만");
   const part = await run("b");
   assert.match(part, /못 읽은 저장소가 있어 실제보다 적어요: b/); assert.match(part, /"partial":true/);
 });

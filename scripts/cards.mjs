@@ -23,13 +23,13 @@ export async function askingCards(gh, repo, open, E) {
   return out;
 }
 
-/** 기간 안에 끝난 카드: 걸린 분(기다린 시간 뺌), 기다린 분, 몇 번 만들었나, 쓴 달러(API 값으로 바꾼 값). 옛 엔진의 계획은 카드 상태가 없어 빠진다. */
-export async function doneCards(gh, repo, sinceMs, untilMs, E) {
-  const issues = await gh.all(`/repos/${repo}/issues?labels=${encodeURIComponent(E.LABEL.done)}&state=closed&sort=updated&direction=desc&since=${encodeURIComponent(new Date(sinceMs).toISOString())}`);
+/** 기간 안에 닫힌 카드. done = 끝까지 감(아니면 취소). 걸린 분(기다린 시간 뺌), 기다린 분, 몇 번 만들었나, 쓴 달러(API 값으로 바꾼 값). 옛 엔진의 계획은 카드 상태가 없어 빠진다. */
+export async function closedCards(gh, repo, sinceMs, untilMs, E) {
+  const issues = await gh.all(`/repos/${repo}/issues?state=closed&sort=updated&direction=desc&since=${encodeURIComponent(new Date(sinceMs).toISOString())}`);
   const out = [];
   for (const i of issues.filter((x) => !x.pull_request && Date.parse(x.closed_at) >= sinceMs && Date.parse(x.closed_at) < untilMs)) {
     const s = await stateOf(gh, repo, i, E);
-    if (s) out.push({ repo, ...about(i), minutes: E.spent(s, s.end), waited: Math.round((s.waited ?? 0) / 6000) / 10, round: s.round ?? 1, cost: Math.round((s.cost ?? 0) * 100) / 100 });
+    if (s?.end) out.push({ repo, ...about(i), done: s.phase === "done", minutes: E.spent(s, s.end), waited: Math.round((s.waited ?? 0) / 6000) / 10, round: s.round ?? 1, cost: Math.round((s.cost ?? 0) * 100) / 100 });
   }
   return out;
 }
