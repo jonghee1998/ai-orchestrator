@@ -7,12 +7,12 @@ import { github } from "./gh.mjs";
 import { parseCard } from "./card.mjs";
 import { REASONS, route, reviewersOf } from "./scope.mjs";
 import { claude, left, startClock, talk } from "./claude.mjs";
-import { OUT, pay } from "./meter.mjs";
+import { OUT, pay, spentOf } from "./meter.mjs";
 import { cutFirst, few, goOn, passed, track } from "./next.mjs";
 import { againPrompt, cardCheckPrompt, makePrompt, reviewPrompt, wrapPrompt } from "./prompts.mjs";
 import { OUTSIDE, gate, git, lay, raise, readJson, restore } from "./gate.mjs";
 import { MINUTES, failures, tail } from "./tests.mjs";
-import { paused } from "./switches.mjs";
+import { allow, paused, remember } from "./switches.mjs";
 import { hide, scan } from "./secrets.mjs";
 import { compare, publish as publishPhotos } from "./photos.mjs";
 import { desk, wake } from "./desk.mjs";
@@ -45,6 +45,17 @@ const FIX = 10;   // 시간이 다 됐을 때, 올리면 안 되는 값을 고�
 
 const steps = {
   desk: () => desk(github(), { owner }),
+
+  /** 카드 밖에서 AI를 부르는 워크플로가 부르기 전에 묻고(MODEL), 부른 뒤에 적는다(ROLE, FILE). 주간 메모는 쓰기 토큰을 준 곳만 적는다. */
+  allow: async () => out(await allow(github(), env.MODEL)),
+  async spent() {
+    const { text, artifact, week } = spentOf(env.ROLE, fs.existsSync(env.FILE) ? fs.readFileSync(env.FILE, "utf8") : "");
+    console.log(text || "실행 기록 없음");
+    if (text && env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${text}\n`);
+    if (env.BOT_PAT) await remember(github(), week);
+    fs.writeFileSync(path.join(env.RUNNER_TEMP, "spent.txt"), text);
+    out({ artifact });
+  },
 
   /** 만들 자리를 준비할지, 무엇을 깔지. */
   async prep() {
@@ -108,7 +119,7 @@ const steps = {
     const gh = github(), { card, state: s, stopped } = await load(gh), stop = () => out({ go: false, who: "[]" });
     if (stopped || !s) return stop();
     if (env.PHASE === "check") return out({ go: true, who: JSON.stringify(reviewers(card, s).filter((w) => s.verdicts?.[w]?.unseen.length !== 0)) });
-    const r = readJson(path.join(OUT, "result.json")); pay(s);
+    const r = readJson(path.join(OUT, "result.json")); await remember(gh, pay(s));
     if (!r) { await goOn(gh, n, s, { phase: "make", where: "lost", why: "만드는 자리가 결과를 못 남기고 끝남" }); return stop(); }
     if (r.more) s.more = r.more;
     if (!r.reused) delete s.reuse;   // AI가 손댔으면 이미 본 코드가 아니다
@@ -176,7 +187,7 @@ const steps = {
     const gh = github(), first = await load(gh), s = first.state, card = first.card;
     if (first.stopped || !s?.sha) return;
     const a = answersOf(card, s), r = route(a), need = reviewers(card, s);
-    s.verdicts ??= {}; pay(s);
+    s.verdicts ??= {}; await remember(gh, pay(s));
     let until = 0;
     for (const w of need) {
       const v = readJson(path.join(OUT, `verdict-${w}.json`));

@@ -1,11 +1,15 @@
 // 상황판의 스위치와 주간 사용량 잠금. 새 일을 시작해도 되는지와 어느 모델로 할지를 여기서만 읽는다. 하던 일은 끝까지 간다.
-export const MODELS = { opus: "claude-opus-5-6", sonnet: "sonnet" };   // sonnet은 별명 그대로(옛 엔진과 같음)
+// 카드(desk)도, 카드 밖에서 AI를 부르는 워크플로(`run: allow`)도 여기에 묻는다.
+export const MODELS = { fable: "claude-fable-5-2", opus: "claude-opus-5-6", sonnet: "sonnet" };   // sonnet은 별명 그대로(옛 엔진과 같음)
+/** 바라는 모델이 꺼져 있으면 차례로 다음 것. */
+const NEXT = { fable: ["fable", "opus", "sonnet"], opus: ["opus", "sonnet"], sonnet: ["sonnet", "opus"] };
 const HUB = "/repos/jonghee1998/ai-orchestrator", WEEK = 8 * 864e5;
 const on = (v, d = true) => (v == null || String(v).trim() === "" ? d : ["on", "true", "1"].includes(String(v).trim().toLowerCase()));
 
 export const paused = (env = process.env) => on(env.ORCH_PAUSED, false);
-/** Opus로 만들고 검수한다. 상황판에서 껐으면 Sonnet, 둘 다 껐으면 없음. */
-export const model = (env = process.env) => (on(env.ORCH_OPUS) ? MODELS.opus : on(env.ORCH_SONNET) ? MODELS.sonnet : null);
+const usable = (want, env) => NEXT[want].filter((m) => on(env[`ORCH_${m.toUpperCase()}`])).map((m) => MODELS[m]);
+/** 카드는 Opus로 만들고 검수한다. 상황판에서 껐으면 Sonnet, 둘 다 껐으면 없음. */
+export const model = (env = process.env, want = "opus") => usable(want, env)[0] ?? null;
 
 /** 잠금 %(허브 라벨 "60@초기화 시각", 지난 주 것이면 50)와 저장소마다 적힌 사용량 가운데 가장 새것. */
 export function weekly(cap, memos, now = Date.now()) {
@@ -16,12 +20,30 @@ export function weekly(cap, memos, now = Date.now()) {
   return { limit, used: used ? Number(used[1]) : null, shut: !!used && Number(used[1]) >= limit };
 }
 
+/** 사용량 메모(위가 읽는 글)를 이 저장소에 적는다. 못 적어도 하던 일은 그대로 간다. */
+export async function remember(gh, week, now = Date.now()) {
+  if (!week) return;
+  const name = "orch:claude-week", description = `7일 ${week.pct}% · 초기화 ${new Date(week.resetsAt).toISOString()} · 확인 ${new Date(now).toISOString()}`;
+  await gh.patch(`/labels/${encodeURIComponent(name)}`, { description }).catch((e) => (e.status === 404 ? gh.post("/labels", { name, color: "ededed", description }) : Promise.reject(e)))
+    .catch((e) => console.log(`사용량 메모를 못 적음: ${e.message}`));
+}
+
 /** 새 일을 시작하면 안 되는 까닭. 없으면 null. 사용량을 못 읽으면 막지 않는다(진짜 한도는 Claude가 알려 준다). */
-export async function closed(gh, env = process.env, now = Date.now()) {
-  if (!model(env)) return "상황판에서 Opus와 Sonnet을 모두 껐어요";
+export async function closed(gh, env = process.env, now = Date.now(), want = "opus") {
+  if (paused(env)) return "전체 멈춤이 켜져 있어요";
+  if (!model(env, want)) return "상황판에서 쓸 모델을 모두 껐어요";
   const label = (repo, name) => gh.get(`${repo}/labels/${encodeURIComponent(name)}`).then((l) => l.description, () => null);
   const list = await gh.get(`${HUB}/contents/docs/projects.json?ref=main`).then((f) => JSON.parse(Buffer.from(f.content, "base64")).projects.map((p) => `/repos/${p.repo}`), () => []);
   const [cap, ...memos] = await Promise.all([label(HUB, "orch:claude-cap"), ...[HUB, ...list].map((r) => label(r, "orch:claude-week"))]);
   const w = weekly(cap, memos, now);
+  console.log(w.used === null ? "이번 주 사용량을 못 읽어 잠그지 않음" : `이번 주 사용량 ${w.used}%, 잠금 ${w.limit}%`);
   return w.shut ? `이번 주 사용량 ${w.used}%가 잠금 ${w.limit}%에 닿아 새 일을 시작하지 않아요` : null;
+}
+
+/** 카드 밖에서 AI를 부르기 전에. → { run, args: Claude Code에 줄 모델, reason: 안 되는 까닭 } */
+export async function allow(gh, want, env = process.env, now = Date.now()) {
+  if (!NEXT[want]) throw new Error(`모르는 모델: ${want}`);
+  const reason = await closed(gh, env, now, want), [first, second] = usable(want, env);
+  if (reason) return { run: false, args: "", reason };
+  return { run: true, args: `--model ${first}${first === MODELS.fable && second ? ` --fallback-model ${second}` : ""}`, reason: "" };   // Fable이 붐비면 다음 것으로
 }

@@ -6,7 +6,8 @@ import path from "node:path";
 import { cutFirst, goOn, track } from "../next.mjs";
 import { talk } from "../claude.mjs";
 import { newState, readState } from "../state.mjs";
-import { closed, model, weekly } from "../switches.mjs";
+import { allow, closed, model, remember, weekly } from "../switches.mjs";
+import { decideGate } from "../../scripts/orch/gate.mjs";
 import { failures, runners } from "../tests.mjs";
 
 const NOW = Date.parse("2026-12-26T07:00:00Z"), WEEK = "초기화 2026-12-31T15:00:00.000Z";
@@ -71,4 +72,25 @@ test("시험을 어떻게 돌리는지는 그 저장소의 npm test에서 읽는
     [{ tool: "node", flags: ["--experimental-strip-types"], globs: ["tests/*.test.mjs"] }, { tool: "pytest", flags: ["-n", "auto"], dirs: ["tests"] }]);
   assert.deepEqual(runners({ scripts: { test: "tsc && node --test $(find . -name '*.test.js')" } }), []);
   assert.equal(readState([], "me"), null);
+});
+test("카드 밖에서 AI를 불러도 되나: 스위치 48가지에서 옛 관문과 답이 같다", async () => {
+  const gh = { get: async () => { throw new Error("못 읽음"); } }, both = ["on", "off"];
+  for (const want of ["fable", "opus", "sonnet"]) for (const ORCH_FABLE of both) for (const ORCH_OPUS of both) for (const ORCH_SONNET of both) for (const ORCH_PAUSED of both) {
+    const env = { ORCH_FABLE, ORCH_OPUS, ORCH_SONNET, ORCH_PAUSED }, a = await allow(gh, want, env, NOW), b = decideGate(want, env, NOW), key = JSON.stringify({ want, ...env });
+    assert.equal(a.run, b.run, key);
+    // 다른 것 하나: 옛 관문은 Fable이 붐빌 때 꺼 둔 모델로도 넘겼다
+    if (!(want === "fable" && ORCH_FABLE === "on" && ORCH_OPUS === "off" && ORCH_SONNET === "off")) assert.equal(a.args, b.args, key);
+  }
+  await assert.rejects(allow(gh, "gpt", {}), /모르는 모델/);
+});
+test("주간 잠금에 닿으면 카드 밖에서도 안 부르고, 적은 메모는 읽는 쪽이 그대로 읽는다", async () => {
+  const labels = { "orch:claude-cap": { description: `60@${new Date(NOW + 5 * 864e5).toISOString()}` } };
+  const gh = {
+    get: async (p) => labels[decodeURIComponent(p.split("/").at(-1))] ?? Promise.reject(new Error("없음")),
+    patch: async (p, b) => { const n = decodeURIComponent(p.split("/").at(-1)); if (!labels[n]) throw Object.assign(new Error("없음"), { status: 404 }); Object.assign(labels[n], b); },
+    post: async (_, b) => { labels[b.name] = b; },
+  };
+  await remember(gh, { pct: 59.9, resetsAt: NOW + 5 * 864e5 }, NOW); assert.equal((await allow(gh, "fable", {}, NOW)).run, true);
+  await remember(gh, { pct: 60, resetsAt: NOW + 5 * 864e5 }, NOW + 1); assert.match((await allow(gh, "fable", {}, NOW)).reason, /60%가 잠금 60%/);
+  await remember(gh, null); await remember({ patch: async () => { throw new Error("거절"); } }, { pct: 1, resetsAt: NOW });   // 못 적어도 멈추지 않는다
 });
