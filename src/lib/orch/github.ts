@@ -11,7 +11,7 @@
 import type { PatchNote } from "@/lib/patchnotes";
 import { FigureFormatError, parseFigure, type Figure } from "./figure";
 import { ARCH_MAX_BYTES, SELF_REPO, USAGE_RETRY_MS, appFromEnv, parseAppLink, type RoadmapApp, type DeployMode, parseArchitecture, type Architecture, deployEveryFromVars, isSelfRepo, parseRoadmap, parseUsage, parseRetro, type RetroView, sortRuns, switchesFromVars, usageStale, type Idea, type OrchRun, type RepoView, type Roadmap, type UsageRefresh, type UsageView, parsePatchNotes, parseAiJobs, plannerRuns, plannerAgentOf, PLANNER_JOBS, type AiJob, type IssueLike } from "./model";
-import { isCard, parseCardRun, pastRun, type CardComment } from "./card";
+import { isCard, parseCardRun, type CardComment } from "./card";
 import { HUB_REPO, SANDBOX_REPO, WEEKLY_CAP_LABEL, WEEKLY_MEMO_LABEL, parseWeekMemo, weekMemo, type WeekReading } from "./weeklyLock";
 import { etagKey, limitedUntil, readJsonKeeping, savedAnswer } from "./githubHttp";
 import { formatKstShort } from "../time/kst";
@@ -64,7 +64,7 @@ async function readRuns(f: Fetch, token: string, repo: string, limit: ReturnType
   if (!Array.isArray(done)) throw new GitHubError(500, "orch:done: 목록이 배열이 아님");   // '최근 20개'가 의도라 꽉 차도 정상이다
   const issues = uniqueByNumber([...open, ...(done as IssueLike[])]).filter((i) => !i.pull_request);
   // 끝난 카드는 라벨로 알 수 있어 댓글을 읽지 않는다.
-  const runs = await Promise.all(issues.map(async (i) => !isCard(i) ? pastRun(repo, i)
+  const runs = await Promise.all(issues.map(async (i) => !isCard(i) ? null
     : parseCardRun(repo, i, i.state === "closed" || i.comments === 0 ? [] : await readComments<CardComment>(f, token, repo, i.number, limit))));
   return sortRuns(runs.filter((r): r is OrchRun => r !== null));
 }

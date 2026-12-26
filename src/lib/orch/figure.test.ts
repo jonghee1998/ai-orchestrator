@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
 import path from "node:path";
-import { FigureFormatError, keepFigure, layout, parseFigure, pathOf, rowSteps, type Figure } from "./figure";
+import { FigureFormatError, barOf, cellOf, keepFigure, layout, parseFigure, pathOf, rowSteps, stepName, typeName, type Figure } from "./figure";
 
 const read = (name: string) => fs.readFileSync(path.join(process.cwd(), "scripts/screens", name), "utf8");
 
@@ -61,4 +61,17 @@ test("구조 그림: 그릴 수 없는 자료는 까닭을 적어 막고, 다시
   const ok = { figure: sample(), error: null }, failed = { figure: null, error: "GitHub 오류 500" };
   assert.deepEqual(keepFigure(ok, failed), { figure: ok.figure, error: "GitHub 오류 500" });
   assert.deepEqual(keepFigure(failed, ok), ok);
+});
+
+test("작업 막대: 유형(화면·동작)이면 칸 7개, 하는 일만이면 6개, 같은 번호의 단계는 한 칸, 길이 없으면 null", () => {
+  const f = sample();
+  const names = (kinds: string[]) => barOf(f, kinds)?.map((c) => c.name);
+  assert.deepEqual(names(["see", "do"]), ["착수 조건 확인", "구현", "사전 검사 · PR 생성", "독립 검수 · 자동 검사 (CI)", "병합 승인", "병합", "배포 · 완료 보고"]);
+  assert.equal(names(["do"])?.length, 6);
+  assert.equal(names(["see"])?.[3], "자동 검사 (CI)", "화면만이면 검수 없이 자동 검사만");
+  assert.equal(barOf(f, []), null, "길에 num이 없으면 막대가 없다");
+  const bar = barOf(f, ["see", "do"])!;
+  assert.deepEqual([cellOf(bar, "make"), cellOf(bar, "ci"), cellOf(bar, "final"), cellOf(bar, "before"), cellOf(bar, null)], [1, 3, 4, -1, -1]);
+  assert.equal(cellOf(barOf(f, ["see"])!, "review"), 3, "검수가 길에 없으면 자동 검사 칸");
+  assert.deepEqual([stepName(f, "final"), typeName(f, "see"), typeName(f, "zzz")], ["병합 승인", "화면", "zzz"]);
 });

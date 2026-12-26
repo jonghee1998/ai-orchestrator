@@ -18,13 +18,13 @@ export const contentsBody = (json) => ({ type: "file", encoding: "base64", conte
 const OWNER = { login: "example" }; // REPO owner — the engine and the dashboard only accept owner-authored cards
 const ACTIONS_BOT = { login: "github-actions[bot]", id: 41898282, type: "Bot" };
 
-/** 카드의 라벨과 상태 댓글은 엔진이 실제로 쓴 것(scripts/card-samples.json)을 시각만 옮겨 쓴다. at = 그 상태의 이름, minAgo = 몇 분 전 일인가. */
+/** 카드의 라벨과 상태 댓글은 엔진이 실제로 쓴 것(scripts/card-samples.json)을 시각만 옮겨 쓴다. at = 그 상태의 이름, minAgo = 몇 분 전 일인가, cost = 든 비용($, 없으면 샘플 그대로 0). */
 const SAMPLES = JSON.parse(fs.readFileSync(new URL("../card-samples.json", import.meta.url), "utf8"));
 const cardsOf = (repo, now, list) => {
   const comments = {};
-  const issues = list.map(([number, name, at, minAgo = 5]) => {
+  const issues = list.map(([number, name, at, minAgo = 5, cost]) => {
     const s = SAMPLES[at], move = now.getTime() - minAgo * 60_000 - s.now;
-    comments[number] = s.comments.map((c, i) => ({ id: number * 100 + i, user: OWNER, body: c.body.replace(/\b1\d{12}\b/g, (t) => String(Number(t) + move)) }));
+    comments[number] = s.comments.map((c, i) => ({ id: number * 100 + i, user: OWNER, body: c.body.replace(/\b1\d{12}\b/g, (t) => String(Number(t) + move)).replace('"cost":0', `"cost":${cost ?? 0}`) }));
     return { number, title: `[카드] ${name}`, body: s.issue.body, html_url: `https://github.com/${repo}/issues/${number}`, state: s.issue.state, labels: s.issue.labels, user: OWNER };
   });
   return { issues, comments };
@@ -53,7 +53,7 @@ export const waitingCards = (now) => cardsOf(REPO, now, [[14, "한도 기다리�
 export function githubFixtures(now) {
   const iso = (minAgo) => new Date(now.getTime() - minAgo * 60_000).toISOString();
   // #13 은 승인 대기. 끝난 #10·#9 는 프로젝트 탭에 나오지 않는다(끝난 일은 패치노트 탭). 남은 할 일·4칸 셈에서도 빠진다.
-  const { issues: [pending, make, photo, ...runsDone], comments } = cardsOf(REPO, now, [[13, "승인 기다리는 시험 카드", "시작 안 함"], [11, "상황판 시험 작업", "만드는 중", 3], [12, "사진 기다리는 시험 작업", "물음 final 사진", 10],
+  const { issues: [pending, make, photo, ...runsDone], comments } = cardsOf(REPO, now, [[13, "승인 기다리는 시험 카드", "시작 안 함"], [11, "상황판 시험 작업", "만드는 중", 1.7, 1.1], [12, "사진 기다리는 시험 작업", "물음 final 사진", 10],
     [10, "끝난 시험 작업", "끝남", 120], [9, "배포된 시험 작업", "끝남", 1560]]);
   const runsOpen = [make, photo], openUnlabeled = [pending, ...runsOpen];
 

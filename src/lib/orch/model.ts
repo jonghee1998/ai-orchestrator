@@ -17,6 +17,9 @@ export const STATUS_LABEL: Record<OrchStatus, string> = {
   cancelled: "취소",
 };
 
+/** 프로젝트 탭의 작업 칸 모양: work 일하는 중, ask 답이 필요, got 답을 받음, limit 한도 기다림, stop 사용자가 멈춤, approve 승인 대기, queue 차례 기다림, unknown 상황판이 모르는 상태. */
+export type ShowKind = "work" | "ask" | "got" | "limit" | "stop" | "approve" | "queue" | "unknown";
+
 export type StepState = "passed" | "current" | "pending";
 export interface RunStep {
   id: number;
@@ -49,8 +52,18 @@ export interface OrchRun {
   updatedAt: string | null;
   needsUser: boolean;
   next: string;
-  /** 로드맵 단계(phases[].id). 옛 계획에만 있다(past-plans.json). */
-  phase: string | null;
+  /** 프로젝트 탭이 어떻게 보이는가(ShowKind). */
+  show: ShowKind;
+  /** 엔진 그림(구조 탭)의 단계 id: 지금 어느 단계인가. 모르면 null. 시작 전이면 'check'지만 막대는 칠하지 않는다(show). */
+  at: string | null;
+  /** 일의 유형(see·do·store·risk 가운데 '예'인 것). 읽을 수 없으면 null. */
+  kinds: string[] | null;
+  /** 일한 시간(분, 소수). 시작 전이거나 시작 때를 모르면 null. */
+  minutes: number | null;
+  /** 지금까지 든 비용($). 시작 전이거나 모르면 null. */
+  cost: number | null;
+  /** 진행 기록의 마지막 5줄. */
+  log: string[];
   /** 시작을 기다리는 카드에만: 승인할 때 카드가 그새 바뀌지 않았는지 보는 값. */
   approve?: string;
 }
@@ -405,6 +418,9 @@ export interface Idea {
   } | null;
 }
 
+/** 아이디어의 지금 상태 글(프로젝트 탭의 아이디어 목록). */
+export const IDEA_STATUS_TEXT: Record<Idea["status"], string> = { collecting: "의견 수집 중", codex_pending: "Codex 대기", done: "의견 완료", stale: "다시 분석 필요" };
+
 export type DeployMode = "batch" | "direct" | "unknown";
 
 /** Card header deploy text: everything merged is deployed ('direct', or 'batch' with 0 pending) → '배포 완료'; pending → '배포 대기 N'; unknown/unreadable → '배포 대기 ?'. */
@@ -725,6 +741,17 @@ export function roadmapCount(items: RoadmapItem[]): { done: number; doing: numbe
   return { ...c, total, text: `${c.done}/${total}` };
 }
 
+/**
+ * 프로젝트 탭 '로드맵' 줄의 글. 진행 단계가 있으면 'N단계 중 k단계'(k는 끝나지 않은 첫 단계의 차례), 다 끝났으면 'N단계 모두 완료',
+ * 진행 단계가 없으면 '인프라 a/b · 확장 c/d'. 해당 없음(na)은 끝난 것으로 본다.
+ */
+export function roadmapLine(rm: Pick<Roadmap, "setup" | "expansion" | "phases">, runs: OrchRun[]): string {
+  const phases = phaseStatus(rm.phases, runs);
+  if (!phases.length) return `인프라 ${roadmapCount(rm.setup).text} · 확장 ${roadmapCount(rm.expansion).text}`;
+  const k = phases.findIndex((p) => p.status === "doing" || p.status === "todo");
+  return k < 0 ? `${phases.length}단계 모두 완료` : `${phases.length}단계 중 ${k + 1}단계`;
+}
+
 // ---------------------------------------------------------------- architecture (docs/architecture.json: 구조 탭)
 
 export type ArchTone = "plain" | "accent" | "deep";
@@ -833,11 +860,6 @@ export function parseArchitecture(text: string | null | undefined): Architecture
 export function deployEveryFromVars(vars: { name: string; value: string }[]): number {
   const v = (vars.find((x) => x.name === "ORCH_DEPLOY_EVERY")?.value ?? "").trim();
   return /^\d+$/.test(v) && Number(v) > 0 ? Number(v) : 10;
-}
-
-/** 'Step 2/3', 스텝 수를 모르면(total 0) 'Step 2'. */
-export function stepRef(step: number | string, total: number): string {
-  return total > 0 ? `Step ${step}/${total}` : `Step ${step}`;
 }
 
 /** 작업 줄의 스텝 글. */
