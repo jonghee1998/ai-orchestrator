@@ -28,7 +28,7 @@ test("defaultIdeaRepo: filter if valid, else first repo", () => {
   assert.equal(defaultIdeaRepo([], null), "");
 });
 
-// scripts/screens/fixtures.mjs 의 아이디어 Issue 2개가 실제 파서에서 의도한 상태로 읽히는지 (화면 테스트 기대 문구의 근거).
+// scripts/screens/fixtures.mjs 의 아이디어 Issue 3개가 실제 파서에서 의도한 상태로 읽히는지 (화면 테스트 기대 문구의 근거).
 test("screens fixtures: idea Issues parse as done + collecting", async () => {
   const { pathToFileURL } = await import("node:url");
   const path = await import("node:path");
@@ -44,7 +44,7 @@ test("screens fixtures: idea Issues parse as done + collecting", async () => {
   const view = await readRepo(mod.REPO, { ORCH_GITHUB_TOKEN: "fixture-token" }, f);
   assert.equal(view.ideasError, null);
   const byNo = Object.fromEntries(view.ideas.map((i) => [i.number, i]));
-  assert.equal(view.ideas.length, 2);
+  assert.equal(view.ideas.length, 3);
   assert.equal(byNo[21].status, "done");
   assert.equal(byNo[21].review?.summary, "묻고 답하는 흐름을 먼저 붙이면 효과가 큽니다");
   assert.equal(byNo[22].status, "collecting");
