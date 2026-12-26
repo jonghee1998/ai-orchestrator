@@ -53,7 +53,7 @@ const steps = {
     console.log(text || "실행 기록 없음");
     if (text && env.GITHUB_STEP_SUMMARY) fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${text}\n`);
     if (env.BOT_PAT) await remember(github(), week);
-    fs.writeFileSync(path.join(env.RUNNER_TEMP, "spent.txt"), text);
+    if (artifact) fs.writeFileSync(path.join(env.RUNNER_TEMP, "spent.txt"), text);
     out({ artifact });
   },
 

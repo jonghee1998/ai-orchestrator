@@ -63,7 +63,7 @@ export function spentOf(role, raw, env = process.env) {
   const u = r.usage, turns = r.num_turns ?? 0, sec = Math.round((r.duration_ms ?? 0) / 1000);
   return {
     text: `${role}: ${main} · $${sum(price).toFixed(2)} · 토큰 ${Math.round(sum((_, x) => size(x)) / 1000)}천 · ${turns}번 · ${sec}초`,
-    artifact: ["orch-tokens", role, main, ...KIND_ORDER.map((k) => u[k] ?? 0), turns, sec, env.GITHUB_JOB ?? "job", env.GITHUB_RUN_ATTEMPT ?? 1, `w1h${u.cache_creation?.ephemeral_1h_input_tokens ?? 0}`].join("_"),
+    artifact: !role ? "" : ["orch-tokens", role, main, ...KIND_ORDER.map((k) => u[k] ?? 0), turns, sec, env.GITHUB_JOB ?? "job", env.GITHUB_RUN_ATTEMPT ?? 1, `w1h${u.cache_creation?.ephemeral_1h_input_tokens ?? 0}`].join("_"),
     week,
   };
 }
