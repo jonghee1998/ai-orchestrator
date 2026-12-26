@@ -259,7 +259,7 @@ test("2.103.0 Claude를 돌리고 토큰을 세는 워크플로는 모두 주간
     if (tok > rec) missing.push(`${f} (토큰 ${tok}, 메모 ${rec})`);
   }
   assert.deepEqual(missing, []);
-  assert.match(fs.readFileSync(path.join(dir, "usage.yml"), "utf8"), /weekly-record\.mjs" ?"\$RUNNER_TEMP\/usage\.jsonl"|weekly-record\.mjs "\$RUNNER_TEMP\/usage\.jsonl"/, "3시간마다 확인도 메모를 고침(잠긴 동안에도 값이 새로워지게)");
+  assert.match(fs.readFileSync(path.join(dir, "usage.yml"), "utf8"), /BOT_PAT: \$\{\{ secrets\.BOT_PAT \}\}\n\s+uses: jonghee1998\/ai-orchestrator\/engine@engine-live\n\s+with: \{ run: spent, file: "\$\{\{ runner\.temp \}\}\/usage\.jsonl" \}/, "3시간마다 확인도 메모를 고침(잠긴 동안에도 값이 새로워지게)");
 });
 
 test("2.103.0 결과 올리기 단계(사용량 메모 뒤)는 잠금 관문으로 결과를 버리지 않는다 — gateReason은 finishGate로만", () => {

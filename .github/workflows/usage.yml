@@ -66,7 +66,8 @@ jobs:
         continue-on-error: true
         env:
           BOT_PAT: ${{ secrets.BOT_PAT }}
-        run: node scripts/orch/weekly-record.mjs "$RUNNER_TEMP/usage.jsonl"
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
+        with: { run: spent, file: "${{ runner.temp }}/usage.jsonl" }
       - name: Codex quota schedule (every 3h)
         id: codex
         env:
