@@ -8,7 +8,7 @@ import { ChevronIcon } from "@/components/icons";
 import { BottomSheet, SHEET_GAP, SheetHead } from "@/components/workspace/BottomSheet";
 import { useEngineFigure } from "@/components/workspace/EngineFigure";
 import { barOf, cellOf, lit, nowText, stepName, typeName, usageText, type BarCell, type Figure } from "@/lib/orch/figure";
-import { IDEA_STATUS_TEXT, deployLabel, phaseStatus, roadmapLine, type OrchRun, type RepoView, type RoadmapItem } from "@/lib/orch/model";
+import { deployLabel, phaseStatus, roadmapLine, type OrchRun, type RepoView, type RoadmapItem } from "@/lib/orch/model";
 
 const short = (repo: string) => repo.split("/")[1] ?? repo;
 
@@ -31,7 +31,7 @@ function rowsOf(v: RepoView): Row[] {
     rows.push({ key: "road", title: "로드맵", small: roadmapLine(rm, v.runs), lines });
   }
   if (v.ideasError) rows.push({ key: "idea", title: "아이디어", small: "확인 불가", tone: "danger", lines: [], error: `아이디어 불러오기 실패 · ${v.ideasError}` });
-  else if (v.ideas.some((i) => !i.closed)) rows.push({ key: "idea", title: "아이디어", small: `${v.ideas.filter((i) => !i.closed).length}개`, lines: v.ideas.filter((i) => !i.closed).map((i) => ({ text: i.title, small: IDEA_STATUS_TEXT[i.status] })) });
+  else if (v.ideas.some((i) => !i.closed)) rows.push({ key: "idea", title: "아이디어", small: `${v.ideas.filter((i) => !i.closed).length}개`, lines: v.ideas.filter((i) => !i.closed).map((i) => ({ text: i.title })) });
   return rows;
 }
 

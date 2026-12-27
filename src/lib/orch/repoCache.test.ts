@@ -7,7 +7,7 @@ const ENV = { ORCH_GITHUB_TOKEN: "fake-token" };
 const view = (repo: string, tag: string, extra: Partial<RepoView> = {}): RepoView => ({
   repo, runs: [], runsError: null, switches: null, switchesError: null, ideas: [], ideasError: null,
   roadmap: null, roadmapError: null, deployPending: null, deployMode: "direct", app: null, deployEvery: 10, patchNotes: null,
-  patchNotesError: null, isSelf: false, aiJobs: [], usage: null, retro: null, ...({ tag } as object), ...extra,
+  patchNotesError: null, isSelf: false, aiJobs: [], usage: null, ...({ tag } as object), ...extra,
 } as RepoView);
 const tagOf = (v: RepoView) => (v as unknown as { tag: string }).tag;
 

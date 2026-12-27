@@ -107,14 +107,14 @@ test("Actions AI jobs: lab-fable·lab-idea → Fable (OFF면 Opus), brief → Op
   assert.deepEqual(parseAiJobs({}), []);
 });
 
-// ---- 단계를 읽는 실행(아이디어 검토) 줄
+// ---- AI 브리프 실행 줄
 
 test("activeAgents: codex 단계면 codex 줄, Claude 작업은 꺼진 모델 대신 다음 모델 줄", () => {
-  const base = { repo: "o/a", workflow: "idea-review.yml", title: "t", url: "u", activity: "아이디어 검토 중", startedAt: "" };
-  const rows = activeAgents([], { "o/a": sw({ codex: false }) }, [{ ...base, agent: "codex", engine: true }]);
+  const base = { repo: "o/a", workflow: "brief.yml", title: "t", url: "u", activity: "AI 브리프 작성 중", startedAt: "" };
+  const rows = activeAgents([], { "o/a": sw({ codex: false }) }, [{ ...base, agent: "codex" }]);
   assert.equal(row(rows, "codex").items.length, 1, "스위치와 상관없이 codex 줄");
   const next = activeAgents([], { "o/a": sw({ opus: false }) }, [{ ...base, agent: "opus" }]);
   assert.equal(row(next, "sonnet").items.length, 1, "Opus를 껐으면 Sonnet이 한다");
-  const unread = activeAgents([], {}, [{ ...base, agent: "sonnet", engine: true }]);
+  const unread = activeAgents([], {}, [{ ...base, agent: "sonnet" }]);
   assert.equal(row(unread, "sonnet").items.length, 1, "스위치를 못 읽으면 모두 ON으로 계산");
 });

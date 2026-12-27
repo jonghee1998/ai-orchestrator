@@ -1,6 +1,6 @@
 // GitHub REST I/O for the orchestrator dashboard. Server-only.
 //   reads : 카드(열린 Issue와 최근에 끝난 orch:done)와 그 상태 댓글, repository variables (ORCH_*),
-//           recent '[idea]' Issues + their idea-review comments,
+//           recent '[idea]' Issues,
 //           docs/roadmap.json · docs/patchnotes.json · docs/figure.json, the hub's engine/figure.json on engine-live (contents API) and first-parent commits since tag prod-deployed (compare API; Contents: Read)
 //   writes: one repository variable per switch change, then wakes the engine (orch.yml dispatch);
 //           'orch:go' label on card approval; one '[idea]' Issue per idea
@@ -10,12 +10,12 @@
 // Reads fall back to GITHUB_READ_TOKEN / GITHUB_TOKEN; writes never do.
 import type { PatchNote } from "@/lib/patchnotes";
 import { FigureFormatError, parseFigure, type Figure } from "./figure";
-import { FIGURE_MAX_BYTES, SELF_REPO, USAGE_RETRY_MS, appFromEnv, parseAppLink, type RoadmapApp, type DeployMode, deployEveryFromVars, isSelfRepo, parseRoadmap, parseUsage, parseRetro, type RetroView, sortRuns, switchesFromVars, usageStale, type Idea, type OrchRun, type RepoView, type Roadmap, type UsageRefresh, type UsageView, parsePatchNotes, parseAiJobs, plannerRuns, plannerAgentOf, PLANNER_JOBS, type AiJob, type IssueLike } from "./model";
+import { FIGURE_MAX_BYTES, SELF_REPO, USAGE_RETRY_MS, appFromEnv, parseAppLink, type RoadmapApp, type DeployMode, deployEveryFromVars, isSelfRepo, parseRoadmap, parseUsage, sortRuns, switchesFromVars, usageStale, type Idea, type OrchRun, type RepoView, type Roadmap, type UsageRefresh, type UsageView, parsePatchNotes, parseAiJobs, type AiJob, type IssueLike } from "./model";
 import { isCard, parseCardRun, type CardComment } from "./card";
 import { HUB_REPO, SANDBOX_REPO, WEEKLY_CAP_LABEL, WEEKLY_MEMO_LABEL, parseWeekMemo, weekMemo, type WeekReading } from "./weeklyLock";
 import { etagKey, limitedUntil, readJsonKeeping, savedAnswer } from "./githubHttp";
 import { formatKstShort } from "../time/kst";
-import { IDEA_PREFIX, MAX_MINE, isIdeaCandidate, parseIdea, type IdeaComment, type IdeaIssue } from "./ideas";
+import { IDEA_PREFIX, MAX_MINE, isIdeaCandidate, parseIdea, type IdeaIssue } from "./ideas";
 
 type Env = Readonly<Record<string, string | undefined>>;
 type Fetch = typeof fetch;
@@ -306,7 +306,7 @@ const readOpenIssues = async (f: Fetch, token: string, repo: string) =>
 const readComments = <T>(f: Fetch, token: string, repo: string, number: number, limit: ReturnType<typeof createLimiter>) =>
   readAllPages<T>(f, token, `/repos/${repo}/issues/${number}/comments?per_page=${LIST_PER_PAGE}`, COMMENTS_MAX_PAGES, limit);
 
-/** Ideas read per repo; each costs at least one comments request (GitHub hourly limit), so this is not raised. */
+/** Ideas read per repo. */
 export const MAX_IDEAS = 15;
 
 /**
@@ -314,7 +314,7 @@ export const MAX_IDEAS = 15;
  * 한 번만, 그 뒤 MAX_IDEAS로 자른다(닫힌 것이 열린 것을 밀어내지 않음). 닫힌 아이디어는 최근 Issue·PR 50개 안의 것만 보인다.
  * state=all 응답이 배열이 아니면 '닫힌 아이디어 없음'으로 치지 않고 던진다.
  */
-export async function readIdeas(f: Fetch, token: string, repo: string, limit: ReturnType<typeof createLimiter> = createLimiter(4), open: Promise<IdeaIssue[]> = readOpenIssues(f, token, repo)): Promise<Idea[]> {
+export async function readIdeas(f: Fetch, token: string, repo: string, open: Promise<IdeaIssue[]> = readOpenIssues(f, token, repo)): Promise<Idea[]> {
   const [openIssues, all] = await Promise.all([
     open,
     call(f, token, "GET", `/repos/${repo}/issues?state=all&sort=created&direction=desc&per_page=50`),
@@ -327,10 +327,7 @@ export async function readIdeas(f: Fetch, token: string, repo: string, limit: Re
     ...fromAll.filter((i) => i.state !== "closed"),
     ...fromAll.filter((i) => i.state === "closed"),
   ]).slice(0, MAX_IDEAS);
-  const list = await Promise.all(picked.map(async (i) => {
-    if (i.comments === 0) return parseIdea(repo, i, []);
-    return parseIdea(repo, i, await readComments<IdeaComment>(f, token, repo, i.number, limit));
-  }));
+  const list = picked.map((i) => parseIdea(repo, i));
   return list.filter((x): x is Idea => x !== null);
 }
 
@@ -340,25 +337,11 @@ async function readHomepage(f: Fetch, token: string, repo: string): Promise<Road
   return parseAppLink(j?.homepage, null);
 }
 
-/** Latest weekly retro ([retro] Issue, label orch:retro) of the hub. */
-async function readRetro(f: Fetch, token: string, repo: string): Promise<RetroView | null> {
-  const list = await call(f, token, "GET", `/repos/${repo}/issues?labels=orch:retro&state=all&sort=created&direction=desc&per_page=1`);
-  if (!Array.isArray(list)) throw new GitHubError(500, "orch:retro: 목록이 배열이 아님");
-  const i = (list as { body?: string; html_url?: string; pull_request?: unknown }[]).find((x) => !x?.pull_request);
-  if (!i) return null; // 빈 배열이거나 PR뿐: 아직 회고가 없음(정상)
-  const retro = parseRetro(i.body, String(i.html_url ?? ""));
-  if (!retro) throw new RecordFormatError("회고 기록 형식 오류");
-  return retro;
-}
-
 /** 진행 중·대기 중인 Actions 실행 목록 한 쪽 크기. 이만큼 꽉 찬 쪽 뒤에는 다음 쪽을 한 번 더 읽는다. */
 const AI_JOBS_PER_PAGE = 100;
 /** 한 상태당 쪽 상한: 500개. 이 쪽까지 읽고도 다음 쪽이 더 필요하면 잘림으로 본다. */
 const AI_JOBS_MAX_PAGES = 5;
 const AI_JOBS_TRUNCATED = "목록이 잘려 일부만 읽음";
-/** planner 실행 중 단계(jobs)를 읽는 실행 수 상한. 넘으면 앞 10개만 읽고 잘림으로 본다. */
-const AI_RUN_DETAIL_MAX = 10;
-
 /**
  * 한 상태의 실행 목록을 1쪽부터 최대 5쪽까지 이어 읽는다(1쪽 주소에는 page를 붙이지 않음).
  * 한 쪽을 받은 뒤 그 쪽이 100개 이상이거나 total_count(유한한 숫자일 때)가 지금까지 받은 수보다 크면 다음 쪽을 읽는다.
@@ -395,7 +378,7 @@ async function readRunList(f: Fetch, token: string, repo: string, status: string
  * 한쪽만 실패했거나(2쪽 이후 실패 포함) 잘렸으면 읽은 작업은 그대로 돌려주고 complete=false와 error를 채운다(실패가 있으면 describe 결과, 잘리기만 했으면 안내 글).
  * 둘 다 1쪽부터 실패하면 던진다.
  */
-async function readAiJobs(f: Fetch, token: string, repo: string, limit: ReturnType<typeof createLimiter>): Promise<{ jobs: AiJob[]; complete: boolean; error: string | null }> {
+async function readAiJobs(f: Fetch, token: string, repo: string): Promise<{ jobs: AiJob[]; complete: boolean; error: string | null }> {
   const res = await Promise.allSettled(["in_progress", "queued"].map((s) => readRunList(f, token, repo, s)));
   const rejected = res.find((r): r is PromiseRejectedResult => r.status === "rejected");
   if (rejected && res.every((r) => r.status === "rejected")) throw rejected.reason;
@@ -415,43 +398,8 @@ async function readAiJobs(f: Fetch, token: string, repo: string, limit: ReturnTy
       out.push(j);
     }
   }
-  // planner 실행(계획 쓰기·감사 등): 진행 중인 실행마다 지금 단계를 읽어 Claude·Codex 중 누가 일하는지 정한다.
-  const planners: ReturnType<typeof plannerRuns> = [];
-  const plannerIds = new Set<number>();
-  for (const r of res) {
-    if (r.status !== "fulfilled") continue;
-    for (const p of plannerRuns(r.value.body)) {
-      if (p.id !== null) {
-        if (plannerIds.has(p.id)) continue;
-        plannerIds.add(p.id);
-      }
-      planners.push(p);
-    }
-  }
-  const asked = planners.slice(0, AI_RUN_DETAIL_MAX);
-  const detail = await Promise.all(asked.map(async (p) => {
-    try {
-      if (p.id === null) throw new GitHubError(500, "actions/runs: 실행 id가 없음");
-      const id = p.id;
-      const r = plannerAgentOf(await limit(() => call(f, token, "GET", `/repos/${repo}/actions/runs/${id}/jobs?per_page=100`)));
-      if (!r.ok) throw new GitHubError(500, `actions/runs/${id}/jobs: 응답을 읽을 수 없음`);
-      return { agent: r.agent, error: null as string | null };
-    } catch (e) {
-      return { agent: null, error: describe(e) };
-    }
-  }));
-  let detailError: string | null = null;
-  detail.forEach((d, i) => {
-    if (d.error !== null) { detailError ??= d.error; return; }
-    if (d.agent === null) return;
-    const p = asked[i];
-    const spec = PLANNER_JOBS[p.workflow];
-    out.push({ workflow: p.workflow, title: p.title, url: p.url, agent: d.agent === "codex" ? "codex" : spec.claude, activity: spec.activity, startedAt: p.startedAt, engine: true });
-  });
-  const overflow = planners.length > AI_RUN_DETAIL_MAX;
-  const truncatedAll = truncated || overflow;
-  const error = failedText ?? detailError ?? (truncatedAll ? AI_JOBS_TRUNCATED : null);
-  return { jobs: out, complete: !failed && detailError === null && !truncatedAll, error };
+  const error = failedText ?? (truncated ? AI_JOBS_TRUNCATED : null);
+  return { jobs: out, complete: !failed && !truncated, error };
 }
 
 export async function readRepo(repo: string, env: Env, f: Fetch = fetch): Promise<RepoView> {
@@ -479,10 +427,9 @@ export async function readRepoDetailed(repo: string, env: Env, rawFetch: Fetch =
   // 열린 목록은 한 번만 읽어 카드와 아이디어가 같이 쓴다. 둘 다 await하지만, 먼저 catch를 달아 두어 처리 안 된 거절 경고가 나지 않게 한다.
   const openIssues = readOpenIssues(f, token, repo);
   openIssues.catch(() => undefined);
-  const [runs, sw, usage, ideas, roadmap, pending, notes, jobs, retro, homepage] = await Promise.allSettled([
-    readRuns(f, token, repo, limit, openIssues), readVars(f, token, repo), readUsageIssue(f, token, repo), readIdeas(f, token, repo, limit, openIssues),
-    readRoadmap(f, token, repo), readDeployPending(f, token, repo), readPatchNotes(f, token, repo), readAiJobs(f, token, repo, limit),
-    self ? readRetro(f, token, repo) : Promise.resolve(null),
+  const [runs, sw, usage, ideas, roadmap, pending, notes, jobs, homepage] = await Promise.allSettled([
+    readRuns(f, token, repo, limit, openIssues), readVars(f, token, repo), readUsageIssue(f, token, repo), readIdeas(f, token, repo, openIssues),
+    readRoadmap(f, token, repo), readDeployPending(f, token, repo), readPatchNotes(f, token, repo), readAiJobs(f, token, repo),
     self ? Promise.resolve(null) : readHomepage(f, token, repo),
   ]);
   const notesMissing = notes.status === "rejected" && notes.reason instanceof GitHubError && notes.reason.status === 404;
@@ -490,7 +437,7 @@ export async function readRepoDetailed(repo: string, env: Env, rawFetch: Fetch =
   const roadmapMissing = roadmap.status === "rejected" && roadmap.reason instanceof GitHubError && roadmap.reason.status === 404;
   const isSelf = isSelfRepo(repo, env);
   const complete =
-    [runs, sw, usage, ideas, pending, jobs, retro, homepage].every((r) => r.status === "fulfilled")
+    [runs, sw, usage, ideas, pending, jobs, homepage].every((r) => r.status === "fulfilled")
     && (roadmap.status === "fulfilled" || roadmapMissing)
     && (notes.status === "fulfilled" || notesMissing)
     && (pending.status === "fulfilled" && pending.value.complete)
@@ -501,8 +448,6 @@ export async function readRepoDetailed(repo: string, env: Env, rawFetch: Fetch =
     aiJobsError: jobs.status === "fulfilled" ? jobs.value.error : describe(jobs.reason),
     usage: usage.status === "fulfilled" ? usage.value : null,
     usageError: usage.status === "fulfilled" ? null : errorText(usage.reason),
-    retro: retro.status === "fulfilled" ? retro.value : null,
-    retroError: retro.status === "fulfilled" ? null : errorText(retro.reason),
     runs: runs.status === "fulfilled" ? runs.value : [],
     runsError: runs.status === "rejected" ? describe(runs.reason) : null,
     switches: sw.status === "fulfilled" ? sw.value.switches : null,

@@ -3,12 +3,12 @@ import test from "node:test";
 import fs from "node:fs";
 import path from "node:path";
 import { AGENT_ORDER, activeAgents, agentMeta, projectWorks, type AgentItem, type AgentRow } from "./agents";
-import { parseAiJobs, plannerRuns } from "./model";
+import { parseAiJobs } from "./model";
 import { idleGroups, idleProjectText } from "./readNotes";
 import { NAME_LINE_MAX, issueName, jobName, plainOf, workName } from "./workName";
 
 const REPO = "o/r";
-const GOAL = "PLANNER_JOBS의 slice를 고친다";
+const GOAL = "AI 브리프의 slice를 고친다";
 const PLAIN = "작업 이름이 끝까지 보여요";
 
 test("plainOf: 글자가 아니거나 비었거나 200자를 넘으면 null, 아니면 빈칸만 정리", () => {
@@ -53,14 +53,14 @@ test("jobName: 한글이 한 글자라도 있으면 실행 이름, 없으면 활
 test("activeAgents: 100자 한글 실행 이름은 자르지 않고 name은 활동, 온전한 글은 goal에", () => {
   const long = "한".repeat(100);
   const json = (file: string) => ({ workflow_runs: [{ id: 1, path: `.github/workflows/${file}`, display_title: long, html_url: "u", status: "in_progress" }] });
-  const jobs = [...parseAiJobs(json("brief.yml")), ...plannerRuns(json("idea-review.yml")).map((p) => ({ ...p, agent: "opus" as const, activity: "계획 감사 중", engine: true as const }))];
+  const jobs = [...parseAiJobs(json("brief.yml")), ...parseAiJobs(json("lab-idea.yml"))];
   assert.equal(jobs.length, 2);
   const items = activeAgents([], {}, jobs.map((j) => ({ ...j, repo: REPO }))).flatMap((x) => x.items);
   assert.deepEqual(items.map((i) => i.goal), [long, long]);
   assert.deepEqual(items.map((i) => i.name), items.map((i) => i.activity));
   // 200자까지만 읽는 상한은 남아 있다
   assert.equal(parseAiJobs({ workflow_runs: [{ path: "brief.yml", display_title: "한".repeat(300), status: "queued" }] })[0].title.length, 200);
-  assert.equal(plannerRuns({ workflow_runs: [{ path: "idea-review.yml", display_title: "한".repeat(300), status: "in_progress" }] })[0].title.length, 200);
+  assert.equal(parseAiJobs({ workflow_runs: [{ path: "lab-idea.yml", display_title: "한".repeat(300), status: "in_progress" }] })[0].title.length, 200);
 });
 
 test("agentMeta: '누가 · 활동 단계 · #번호' 한 줄, 사용자 차례에는 단계가 없고 계획 밖 작업은 번호가 없다", () => {
@@ -69,7 +69,7 @@ test("agentMeta: '누가 · 활동 단계 · #번호' 한 줄, 사용자 차례�
   assert.equal(agentMeta(it({ step: null }), "Opus"), "Opus · 검수 중 · #758");
   for (const activity of ["사진 확인 대기", "답을 기다림"]) assert.equal(agentMeta(it({ activity }), "나"), `나 · ${activity} · #758`);
   const job = (title: string) => {
-    const j = { repo: "o/orch-second", workflow: "idea-review.yml", title, url: "u", agent: "opus" as const, activity: "계획 감사 중", startedAt: "", engine: true as const };
+    const j = { repo: "o/orch-second", workflow: "brief.yml", title, url: "u", agent: "opus" as const, activity: "계획 감사 중", startedAt: "" };
     const i = activeAgents([], {}, [j]).flatMap((r) => r.items)[0];
     return [i.name, agentMeta(i, "Opus"), i.goal];
   };

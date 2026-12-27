@@ -6,7 +6,6 @@ import Module from "node:module";
 import { createIdea, GitHubError, createLimiter, readRepo, readRepoDetailed, readVariable, refreshUsageIfStale, writeVariable } from "./github";
 import { parseFigure } from "./figure";
 import { resetRepoCacheForTest } from "./repoCache";
-import { ideaHash } from "./ideas";
 import { parseCardRun, type CardComment } from "./card";
 import { FIGURE_MAX_BYTES, SELF_REPO, mergedSwitches, type IssueLike } from "./model";
 import { cookieName, csrfToken, issueSession } from "../session/session";
@@ -71,7 +70,7 @@ function fakeGitHub(i: IssueLike, comments: CardComment[] = [], opts: FakeOpts =
 // ---------------------------------------------------------------- readRepo: 모르는 값을 오류 필드로 (Step 2)
 
 type Ans = { status?: number; body?: unknown } | "throw";
-type Over = { inProgress?: Ans | Ans[]; queued?: Ans | Ans[]; usage?: Ans; retro?: Ans; open?: Ans; done?: Ans; vars?: Ans; jobs?: Record<number, Ans> };
+type Over = { inProgress?: Ans | Ans[]; queued?: Ans | Ans[]; usage?: Ans; open?: Ans; done?: Ans; vars?: Ans; jobs?: Record<number, Ans> };
 /** 정상 기본값 위에 칸마다 응답을 바꿔 끼우는 가짜 GitHub. 나머지는 모두 정상(또는 정상 '없음')이라 complete가 false면 바꾼 칸 때문임. */
 function fakeRepoReads(over: Over = {}) {
   const calls: string[] = [];
@@ -87,7 +86,6 @@ function fakeRepoReads(over: Over = {}) {
       if (label === null && u.searchParams.get("state") === "open") return answer(over.open, []);
       if (label === "orch:done") return answer(over.done, []);
       if (label === "orch:usage") return answer(over.usage, []);
-      if (label === "orch:retro") return answer(over.retro, []);
       return answer(undefined, []);
     }
     if (u.pathname === `/repos/${REPO}/actions/variables`) return answer(over.vars, { total_count: 0, variables: [] });
@@ -127,12 +125,12 @@ const urlsOf = (v: { aiJobs?: { url?: string | null }[] }) => (v.aiJobs ?? []).m
 
 test("readRepo: aiJobs 읽기 실패·잘림은 aiJobsError로 드러난다(읽은 쪽 작업은 남김)", async () => {
   const one = { body: { total_count: 1, workflow_runs: [aiRun(1)] } };
-  const other = { body: { total_count: 1, workflow_runs: [aiRun(2, "retro.yml")] } };
+  const other = { body: { total_count: 1, workflow_runs: [aiRun(2, "lab-idea.yml")] } };
   // 한쪽만 문제: 두 방향 모두 다른 쪽 작업이 남는다.
   for (const [name, bad] of [["500", { status: 500, body: {} }], ["네트워크 예외", "throw"], ["workflow_runs 없음", { body: { total_count: 0 } }], ["배열 아님", { body: { workflow_runs: {} } }]] as [string, Ans][]) {
     const a = await expectFailure({ inProgress: bad, queued: other });
     assert.notEqual(a.aiJobsError, null, `in_progress ${name}`);
-    assert.deepEqual(a.aiJobs?.map((j) => j.workflow), ["retro.yml"], `in_progress ${name}: queued 쪽 작업 유지`);
+    assert.deepEqual(a.aiJobs?.map((j) => j.workflow), ["lab-idea.yml"], `in_progress ${name}: queued 쪽 작업 유지`);
     const b = await expectFailure({ inProgress: one, queued: bad });
     assert.notEqual(b.aiJobsError, null, `queued ${name}`);
     assert.deepEqual(b.aiJobs?.map((j) => j.workflow), ["brief.yml"], `queued ${name}: in_progress 쪽 작업 유지`);
@@ -199,35 +197,12 @@ test("readRepo: 사용량 읽기 실패·형식 오류는 usageError로 드러�
 
 const SELF_ENV = { ...ENV, ORCH_SELF_REPO: REPO };
 
-test("readRepo: 회고 읽기 실패·형식 오류는 retroError로 드러난다", async () => {
-  for (const [name, r] of [["500", { status: 500, body: {} }], ["네트워크 예외", "throw"], ["객체 응답", { body: { message: "x" } }]] as [string, Ans][]) {
-    const v = await expectFailure({ retro: r }, SELF_ENV);
-    assert.equal(v.retro, null, name);
-    assert.notEqual(v.retroError, null, name);
-  }
-  const noMark = await expectFailure({ retro: { body: [{ body: "표식 없는 글", html_url: "https://example.invalid/1" }] } }, SELF_ENV);
-  assert.equal(noMark.retro, null);
-  assert.equal(noMark.retroError, "회고 기록 형식 오류");
-  // 정상: 빈 배열, PR뿐, 읽을 수 있는 회고
-  for (const body of [[], [{ pull_request: {}, body: "x" }]]) {
-    resetRepoCacheForTest();
-    const d = await readRepoDetailed(REPO, SELF_ENV, fakeRepoReads({ retro: { body } }).f);
-    assert.equal(d.view.retro, null);
-    assert.equal(d.view.retroError, null);
-    assert.equal(d.complete, true);
-  }
+test("readRepo: 허브 저장소도 주간 회고 Issue를 읽지 않고 view에 회고 칸이 없다", async () => {
   resetRepoCacheForTest();
-  const ok = await readRepoDetailed(REPO, SELF_ENV, fakeRepoReads({ retro: { body: [{ body: '<!-- orch-retro:v1 {"week":"2026-12-20"} -->', html_url: "https://example.invalid/1" }] } }).f);
-  assert.equal(ok.view.retro?.week, "2026-12-20");
-  assert.equal(ok.view.retroError, null);
-});
-
-test("readRepo: 자기 저장소가 아니면 회고를 묻지 않는다", async () => {
-  resetRepoCacheForTest();
-  const g = fakeRepoReads({ retro: { status: 500, body: {} } });
-  const d = await readRepoDetailed(REPO, { ...ENV, ORCH_SELF_REPO: "o/self" }, g.f);
+  const g = fakeRepoReads({});
+  const d = await readRepoDetailed(REPO, SELF_ENV, g.f);
   assert.equal(g.calls.filter((c) => c.includes("orch:retro")).length, 0);
-  assert.equal(d.view.retroError, null);
+  assert.equal("retro" in d.view || "retroError" in d.view, false);
   assert.equal(d.complete, true);
 });
 
@@ -348,7 +323,7 @@ test("readRepo: aiJobs 5쪽 모두 꽉 차면 잘림", async () => {
 
 test("readRepo: aiJobs 2쪽 실패는 1쪽 작업을 남기고 오류", async () => {
   const page1: Ans = { body: { total_count: 130, workflow_runs: aiRuns(1, 100) } };
-  const other: Ans = { body: { total_count: 1, workflow_runs: [aiRun(900, "retro.yml")] } };
+  const other: Ans = { body: { total_count: 1, workflow_runs: [aiRun(900, "lab-idea.yml")] } };
   for (const [name, bad, text] of [
     ["500", { status: 500, body: {} }, "GitHub 오류 500"], ["네트워크 예외", "throw", null],
     ["workflow_runs 없음", { body: { total_count: 130 } }, null], ["배열 아님", { body: { workflow_runs: {} } }, null],
@@ -374,131 +349,17 @@ test("readRepo: aiJobs 1쪽이 total_count 5에 빈 목록이면 모름으로 �
   assert.equal(both.complete, false);
 });
 
-// ---------------------------------------------------------------- readRepo: 단계를 읽는 실행(아이디어 검토)
+// ---------------------------------------------------------------- readRepo: 아이디어 검토·회고 실행은 보지 않는다
 
-const pRun = (id: number | undefined, file = "idea-review.yml", status = "in_progress") => ({ id, ...aiRun(id ?? 0, file), status });
-const jobsAt = (stepName: string): Ans => ({ body: { total_count: 1, jobs: [{ status: "in_progress", steps: [{ name: "Set up job", status: "completed" }, { name: stepName, status: "in_progress" }] }] } });
-const jobCalls = (calls: string[]) => calls.filter((c) => /\/actions\/runs\/\d+\/jobs/.test(c));
-
-test("readRepo: planner 실행의 지금 단계에 따라 aiJobs가 정해진다", async () => {
-  const read = async (stepName: string) => {
-    resetRepoCacheForTest();
-    const g = fakeRepoReads({ inProgress: { body: { total_count: 1, workflow_runs: [pRun(101)] } }, jobs: { 101: jobsAt(stepName) } });
-    const d = await readRepoDetailed(REPO, ENV, g.f);
-    assert.equal(d.view.aiJobsError, null, stepName);
-    assert.equal(d.complete, true, stepName);
-    assert.deepEqual(jobCalls(g.calls), [`/repos/${REPO}/actions/runs/101/jobs?per_page=100`]);
-    return d.view.aiJobs ?? [];
-  };
-  const claude = await read("Claude idea review");
-  assert.equal(claude.length, 1);
-  assert.deepEqual([claude[0].agent, claude[0].engine, claude[0].activity, claude[0].workflow], ["sonnet", true, "아이디어 검토 중", "idea-review.yml"]);
-  assert.equal((await read("Codex pre-analysis"))[0].agent, "codex");
-  assert.deepEqual(await read("Codex login lock"), []);
-});
-
-test("readRepo: planner 실행 하나의 jobs 조회 실패는 그 실행만 빼고 오류·complete false", async () => {
-  const brief = aiRun(1);
-  const good = jobsAt("Claude idea review");
-  const bads: [string, Ans | "idless"][] = [["500", { status: 500, body: {} }], ["네트워크 예외", "throw"], ["jobs 배열 아님", { body: { jobs: {} } }], ["id 없음", "idless"]];
-  for (const [name, bad] of bads) {
-    for (const badFirst of [true, false]) {
-      resetRepoCacheForTest();
-      const first = pRun(bad === "idless" && badFirst ? undefined : 101);
-      const second = pRun(bad === "idless" && !badFirst ? undefined : 102, "idea-review.yml");
-      const jobs: Record<number, Ans> = { 101: badFirst && bad !== "idless" ? (bad as Ans) : good, 102: !badFirst && bad !== "idless" ? (bad as Ans) : jobsAt("Claude idea review") };
-      const d = await readRepoDetailed(REPO, ENV, fakeRepoReads({ inProgress: { body: { workflow_runs: [brief, first, second] } }, jobs }).f);
-      const label = `${name} ${badFirst ? "첫째" : "둘째"}`;
-      assert.notEqual(d.view.aiJobsError, null, label);
-      assert.equal(d.complete, false, label);
-      const kept = d.view.aiJobs?.map((j) => j.workflow);
-      assert.deepEqual(kept, ["brief.yml", "idea-review.yml"], label);
-      if (name === "500") assert.equal(d.view.aiJobsError, "GitHub 오류 500", label);
-      if (name === "id 없음" || name === "jobs 배열 아님") assert.equal(d.view.aiJobsError, "GitHub 오류 500", label);
-    }
-  }
-});
-
-test("readRepo: planner 실행 개수와 /jobs 요청 수", async () => {
-  const many = (n: number) => Array.from({ length: n }, (_, k) => pRun(200 + k));
-  const jobs = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, k) => [200 + k, jobsAt("Claude idea review")]));
+test("readRepo: 도는 아이디어 검토·회고 실행은 aiJobs에 없고 실행 단계(jobs)도 읽지 않는다", async () => {
   resetRepoCacheForTest();
-  const ten = fakeRepoReads({ inProgress: { body: { workflow_runs: many(10) } }, jobs: jobs(10) });
-  const d10 = await readRepoDetailed(REPO, ENV, ten.f);
-  assert.equal(jobCalls(ten.calls).length, 10);
-  assert.equal(d10.view.aiJobsError, null);
-  assert.equal(d10.complete, true);
-  assert.equal(d10.view.aiJobs?.length, 10);
-  resetRepoCacheForTest();
-  const eleven = fakeRepoReads({ inProgress: { body: { workflow_runs: many(11) } }, jobs: jobs(11) });
-  const d11 = await readRepoDetailed(REPO, ENV, eleven.f);
-  assert.equal(jobCalls(eleven.calls).length, 10, "앞 10개만 읽음");
-  assert.equal(d11.view.aiJobsError, "목록이 잘려 일부만 읽음");
-  assert.equal(d11.complete, false);
-  assert.equal(d11.view.aiJobs?.length, 10);
-  assert.ok(!jobCalls(eleven.calls).some((c) => c.includes("/runs/210/")), "11번째는 읽지 않음");
-  // queued planner와 planner가 아닌 실행만: 요청 0번
-  resetRepoCacheForTest();
-  const none = fakeRepoReads({ inProgress: { body: { workflow_runs: [aiRun(1), aiRun(2, "retro.yml")] } }, queued: { body: { workflow_runs: [pRun(300, "idea-review.yml", "queued")] } } });
-  const dn = await readRepoDetailed(REPO, ENV, none.f);
-  assert.equal(jobCalls(none.calls).length, 0);
-  assert.equal(dn.view.aiJobsError, null);
-  assert.equal(dn.complete, true);
-  // 같은 id가 두 목록에 모두 오면 한 번
-  resetRepoCacheForTest();
-  const dup = fakeRepoReads({ inProgress: { body: { workflow_runs: [pRun(400)] } }, queued: { body: { workflow_runs: [pRun(400)] } }, jobs: { 400: jobsAt("Claude idea review") } });
-  const dd = await readRepoDetailed(REPO, ENV, dup.f);
-  assert.equal(jobCalls(dup.calls).length, 1);
-  assert.equal(dd.view.aiJobs?.length, 1);
-});
-
-test("readRepo: aiJobs 오류 문구 우선순위", async () => {
-  const many = Array.from({ length: 11 }, (_, k) => pRun(500 + k));
-  // 실행 하나 조회 실패가 잘림보다 앞
-  resetRepoCacheForTest();
-  const a = await readRepoDetailed(REPO, ENV, fakeRepoReads({ inProgress: { body: { workflow_runs: many } }, jobs: { 500: { status: 502, body: {} } } }).f);
-  assert.equal(a.view.aiJobsError, "GitHub 오류 502");
-  // 목록 읽기 실패(2쪽)가 실행 하나 조회 실패보다 앞
-  resetRepoCacheForTest();
-  const b = await readRepoDetailed(REPO, ENV, fakeRepoReads({ inProgress: [{ body: { total_count: 101, workflow_runs: [...many.slice(0, 1), ...aiRuns(900, 99)] } }, { status: 503, body: {} }], jobs: { 500: { status: 502, body: {} } } }).f);
-  assert.equal(b.view.aiJobsError, "GitHub 오류 503");
-});
-
-test("readRepo: 댓글 조회와 jobs 조회는 같은 동시 제한(4)을 나눠 쓴다", async () => {
-  resetRepoCacheForTest();
-  const ideas = Array.from({ length: 12 }, (_, k) => ({
-    number: 700 + k, title: "[idea] 아이디어", body: "b", html_url: `https://github.com/${REPO}/issues/${700 + k}`, state: "open", labels: [], user: { login: "o" }, comments: 1,
-  }));
-  const g = fakeRepoReads({ inProgress: { body: { workflow_runs: Array.from({ length: 10 }, (_, k) => pRun(800 + k)) } } });
-  let active = 0, peak = 0;
-  const f = (async (url: string | URL, init?: RequestInit) => {
-    const u = new URL(String(url));
-    if (u.pathname === `/repos/${REPO}/issues` && u.searchParams.get("state") === "open" && !u.searchParams.has("labels")) return new Response(JSON.stringify(ideas), { status: 200 });
-    const gated = /\/comments$/.test(u.pathname) || /\/jobs$/.test(u.pathname);
-    if (!gated) return g.f(url, init);
-    active++; peak = Math.max(peak, active);
-    await new Promise((r) => setTimeout(r, 5));
-    active--;
-    return /\/comments$/.test(u.pathname) ? new Response("[]", { status: 200 }) : g.f(url, init);
-  }) as typeof fetch;
-  await readRepoDetailed(REPO, ENV, f);
-  assert.equal(peak, 4, "댓글·jobs를 합쳐 한 번에 4개까지");
-});
-
-test("readRepo: planner 실행 둘 다 실패하면 온 순서의 첫 오류를 쓴다(응답 순서와 무관)", async () => {
-  const runs = [pRun(601), pRun(602, "idea-review.yml")];
-  for (const [a, b, want] of [[502, 503, "GitHub 오류 502"], [503, 502, "GitHub 오류 503"]] as const) {
-    resetRepoCacheForTest();
-    const g = fakeRepoReads({ inProgress: { body: { workflow_runs: runs } }, jobs: { 601: { status: a, body: {} }, 602: { status: b, body: {} } } });
-    // 첫째 실행의 응답을 둘째보다 늦게 보낸다.
-    const f = (async (url: string | URL, init?: RequestInit) => {
-      if (new URL(String(url)).pathname.endsWith("/runs/601/jobs")) await new Promise((r) => setTimeout(r, 30));
-      return g.f(url, init);
-    }) as typeof fetch;
-    const d = await readRepoDetailed(REPO, ENV, f);
-    assert.equal(d.view.aiJobsError, want, `${a}/${b}`);
-    assert.equal(d.complete, false);
-  }
+  const run = (id: number, file: string) => ({ id, ...aiRun(id, file) });
+  const g = fakeRepoReads({ inProgress: { body: { workflow_runs: [run(1, "brief.yml"), run(2, "idea-review.yml"), run(3, "retro.yml")] } } });
+  const d = await readRepoDetailed(REPO, ENV, g.f);
+  assert.deepEqual(d.view.aiJobs?.map((j) => j.workflow), ["brief.yml"]);
+  assert.equal(d.view.aiJobsError, null);
+  assert.equal(d.complete, true);
+  assert.equal(g.calls.filter((c) => /\/actions\/runs\/\d+\/jobs/.test(c)).length, 0);
 });
 
 test("readRepo: 변수 2쪽이 비었거나 variables가 없으면 1쪽만으로 기본값을 채우지 않는다", async () => {
@@ -1255,35 +1116,36 @@ function commentsRepo(cards: Record<string, unknown>[], ideas: Record<string, un
 const cardIss = (n: number, extra: Record<string, unknown> = {}) => ({ ...issue({ number: n }), ...extra });
 const ideaIss = (n: number, extra: Record<string, unknown> = {}) => ({ number: n, title: "[idea] 아이디어 " + n, body: "내용", state: "open", user: { login: "o" }, ...extra });
 
-test("readRepo: comments 0 → no comments request; 2 or missing → one request each (cards and ideas)", async () => {
+test("readRepo: comments 0 → no comments request; 2 or missing → one request each (cards only; ideas never)", async () => {
   const g = commentsRepo(
     [cardIss(1, { comments: 0 }), cardIss(2, { comments: 2 }), cardIss(3)],
     [ideaIss(11, { comments: 0 }), ideaIss(12, { comments: 2 }), ideaIss(13)],
   );
   const r = await readRepo(REPO, ENV, g.f);
   const hits = (n: number) => g.urls.filter((p) => p === `/repos/o/r/issues/${n}/comments`).length;
-  assert.deepEqual([1, 2, 3, 11, 12, 13].map(hits), [0, 1, 1, 0, 1, 1]);
+  assert.deepEqual([1, 2, 3, 11, 12, 13].map(hits), [0, 1, 1, 0, 0, 0], "아이디어 댓글은 읽지 않음");
   assert.equal(r.runsError, null);
   assert.equal(r.ideasError, null);
 });
 
-test("readRepo: comment requests run at most 4 at a time per read (cards 5 + ideas 15) and reach 4", async () => {
+test("readRepo: comment requests run at most 4 at a time per read (cards 5; ideas read none) and reach 4", async () => {
   const cards = [1, 2, 3, 4, 5].map((n) => cardIss(n, { comments: 1 }));
   const ideas = Array.from({ length: 15 }, (_, k) => ideaIss(100 + k, { comments: 1 }));
   const g = commentsRepo(cards, ideas);
   const r = await readRepo(REPO, ENV, g.f);
-  assert.equal(g.urls.length, 20);
+  assert.equal(g.urls.length, 5);
   assert.equal(g.max(), 4);
   assert.deepEqual(r.ideas.map((i) => i.number), ideas.map((i) => i.number), "candidate order kept");
 });
 
-test("readRepo: one failing comments request fills runsError / ideasError", async () => {
+test("readRepo: one failing comments request fills runsError; ideas do not read comments", async () => {
   const p = commentsRepo([cardIss(1, { comments: 1 })], [], { failNumber: 1 });
   const rp = await readRepo(REPO, ENV, p.f);
   assert.ok(rp.runsError);
   const i = commentsRepo([], [ideaIss(11, { comments: 1 })], { failNumber: 11 });
   const ri = await readRepo(REPO, ENV, i.f);
-  assert.ok(ri.ideasError);
+  assert.equal(ri.ideasError, null);
+  assert.equal(ri.ideas.length, 1);
 });
 
 // ---------------------------------------------------------------- 쪽 읽기: 열린 목록·댓글을 끝까지
@@ -1400,36 +1262,33 @@ test("readRepoDetailed: state=all 조회만 실패하거나 배열이 아니면 
 
 const CARD_MARK = (state: object) => ({ user: { login: "o" }, created_at: "2026-11-20T00:00:00Z", body: `<!-- orch-card ${JSON.stringify(state)} -->` });
 const chatter = (k: number) => ({ user: { login: "o" }, created_at: "2026-11-20T00:00:00Z", body: "의견 " + k });
-const IDEA_OP = { value: "high", effort: "S", risk: "low", steps: 2, recommend: "now", reasons: "좋음" };
-const IDEA_MARK = (title: string, body: string) => ({ user: { id: 41898282, type: "Bot", login: "github-actions[bot]" }, created_at: "2026-11-21T00:00:00Z",
-  body: `<!-- orch-idea:v1 ${JSON.stringify({ hash: ideaHash(title, body), recommend: "now", summary: "s", agree: "a", disagree: "", claude: IDEA_OP, codex: IDEA_OP, codexPending: false })} -->\n### 💡 종합 의견` });
 const pageOf = <T,>(all: T[], page: number) => all.slice((page - 1) * 100, page * 100);
 
-test("readRepo: 댓글 101개의 마지막 카드 상태와 아이디어 의견 표식을 읽는다", async () => {
+test("readRepo: 댓글 101개의 마지막 카드 상태를 읽고 아이디어 댓글은 읽지 않는다", async () => {
   const cardComments = [...Array.from({ length: 100 }, (_, k) => chatter(k)), CARD_MARK({ phase: "check", round: 2, pr: 12 })]; // 101번째가 상태
   const idea = ideaIss(8, { comments: 101 });
-  const ideaComments = [...Array.from({ length: 100 }, (_, k) => chatter(k)), IDEA_MARK(String(idea.title), String(idea.body))];
   const g = pagedRepo({
     open: () => ({ body: [cardIss(7, { comments: 101, labels: [{ name: "orch:run" }] }), idea] }),
-    comments: (n, p) => ({ body: pageOf(n === 7 ? cardComments : ideaComments, p) }),
+    comments: (_n, p) => ({ body: pageOf(cardComments, p) }),
   });
   const r = await readRepo(REPO, ENV, g.f);
   assert.deepEqual([r.runsError, r.ideasError], [null, null]);
   assert.deepEqual([r.runs[0].status, r.runs[0].pr, r.runs[0].retries], ["reviewing", 12, 1]);
-  assert.equal(r.ideas[0].status, "done");
+  assert.equal(r.ideas[0].number, 8);
+  assert.equal(g.urls.filter((u) => u.startsWith("/repos/o/r/issues/8/comments")).length, 0);
   assert.ok(g.urls.includes("/repos/o/r/issues/7/comments?per_page=100&page=2"));
   assert.ok(g.urls.includes("/repos/o/r/issues/7/comments?per_page=100"), "page 1 has no page param");
 });
 
-test("readRepo: 댓글 2쪽이 500이면 카드는 runsError, 아이디어는 ideasError가 채워진다", async () => {
+test("readRepo: 댓글 2쪽이 500이면 카드는 runsError가 채워지고 아이디어는 영향이 없다", async () => {
   const full = Array.from({ length: 100 }, (_, k) => chatter(k));
   const mk = (open: unknown[]) => pagedRepo({ open: () => ({ body: open }), comments: (_n, p) => (p === 1 ? { body: full } : { status: 500, body: {} }) });
   const rp = await readRepo(REPO, ENV, mk([cardIss(7, { comments: 101 })]).f);
   assert.ok(rp.runsError);
   assert.deepEqual(rp.runs, []);
   const ri = await readRepo(REPO, ENV, mk([ideaIss(8, { comments: 101 })]).f);
-  assert.ok(ri.ideasError);
-  assert.deepEqual(ri.ideas, []);
+  assert.equal(ri.ideasError, null);
+  assert.deepEqual(ri.ideas.map((i) => i.number), [8]);
 });
 
 test("readRepo: 댓글 10쪽이 모두 100개면 오류다", async () => {
@@ -1437,17 +1296,17 @@ test("readRepo: 댓글 10쪽이 모두 100개면 오류다", async () => {
   const g = pagedRepo({ open: () => ({ body: [cardIss(7, { comments: 1000 }), ideaIss(8, { comments: 1000 })] }), comments: () => ({ body: full }) });
   const r = await readRepo(REPO, ENV, g.f);
   assert.ok(r.runsError);
-  assert.ok(r.ideasError);
+  assert.equal(r.ideasError, null);
   assert.equal(g.urls.filter((u) => u.startsWith("/repos/o/r/issues/7/comments")).length, 10, "stops at the 10-page limit");
 });
 
-test("readRepo: 여러 쪽 댓글을 읽어도 댓글 동시 조회는 4개를 넘지 않는다", async () => {
+test("readRepo: 여러 쪽 카드 댓글을 읽어도 댓글 동시 조회는 4개를 넘지 않는다", async () => {
   const cards = [1, 2, 3, 4, 5].map((n) => cardIss(n, { comments: 250 }));
   const ideas = Array.from({ length: 15 }, (_, k) => ideaIss(100 + k, { comments: 250 }));
   const g = pagedRepo({ open: () => ({ body: [...cards, ...ideas] }), comments: (_n, p) => ({ body: p < 3 ? Array.from({ length: 100 }, (_x, k) => chatter(k)) : [chatter(0)] }) });
   const r = await readRepo(REPO, ENV, g.f);
   assert.deepEqual([r.runsError, r.ideasError], [null, null]);
-  assert.equal(g.urls.filter((u) => u.includes("/comments")).length, 20 * 3);
+  assert.equal(g.urls.filter((u) => u.includes("/comments")).length, 5 * 3);
   assert.equal(g.max(), 4);
 });
 
