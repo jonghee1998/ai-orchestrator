@@ -253,7 +253,7 @@ try {
   const TABS = [
     { name: "projects", path: "/projects", nav: "프로젝트", expect: ["배포 대기 4", "완료 기록", "답 필요 · 병합 승인", "진행 중인 작업 없음", "직접 할 일", "로드맵", "아이디어"], forbid: ["설정되지 않았습니다", "로드맵 없음", "로드맵 읽기 실패", "흐름 보기", "5 완료", "다음 배포까지", "끝난 시험 작업", "배포된 시험 작업", "Vercel에 배포", "바로 배포", "전체 39과정", "남은 할 일", "추가 검토", "대시보드 열기"] },
     { name: "agents", path: "/agents", nav: "AI 팀", expect: ["AI 사용량", "42% 사용", "AI ON/OFF"], forbid: ["확인 불가"] },
-    { name: "briefing", path: "/briefing", nav: "PM 브리핑", expect: ["결정 필요", "사진 기다리는 시험 작업", "orch-screens #12", "승인 대기 계획", "승인 기다리는 시험 카드", "아이디어함", "상황판 채팅", "알림 모아보기", "묻고 답하는 흐름을 먼저 붙이면 효과가 큽니다", "의견 수집 중", "아이디어 적기"], forbid: ["승인 대기 계획 없음"] },
+    { name: "briefing", path: "/briefing", nav: "PM 브리핑", expect: ["결정 필요", "사진 기다리는 시험 작업", "orch-screens #12", "승인 대기 계획", "승인 기다리는 시험 카드", "아이디어함", "상황판 채팅", "알림 모아보기", "아이디어 적기"], forbid: ["승인 대기 계획 없음", "주간 회고", "의견 수집 중", "의견 완료", "Claude·Codex 의견 표", "묻고 답하는 흐름을 먼저 붙이면 효과가 큽니다"] },
     { name: "architecture", path: "/architecture", nav: "구조", expect: ["단계를 누르면 규칙, 변경 유형을 누르면 분류 기준 표시", "변경 유형을 누르면 분류 기준과 해당 경로 표시", "모든 단계 공통", ...FIGURE.sections[0].steps.map((s) => s.name), PROJECT_FIGURE.hint, "구조 문서 없음", "구조 읽기 실패"], forbid: ["엔진 구조 읽기 실패", "지금은 못 읽음", "보조 도구", "20분마다"] },
     { name: "patch-notes", path: "/patch-notes", nav: "패치노트", expect: [`v${CURRENT_VERSION}`, "ai-orchestrator", "v3.x", "v2.x", "v1.x", "엔진을 처음부터 새로 짰어요"], forbid: [] },
   ];
@@ -426,7 +426,7 @@ try {
       // 작업마다 [이름, 작은 글]. 프로젝트 이름은 줄이지 않은 저장소 이름.
       for (const [name, works] of [
         ["orch-screens", [["상황판 시험 작업", "Opus · 구현 중 1/1 · #11"], ["사진 기다리는 시험 작업", "나 · 사진 확인 대기 · #12"]]],
-        ["orch-second", [["의견 보내기 멈춤 고치기", "Opus · 구현 중 1/1 · #31"], ["둘째저장소 검수 작업", "Opus · 검수 중 1/1 · #32"], ["구조 탭 설명 글 고치기", "나 · 사진 확인 대기 · #33"], ["아이디어 검토 중", "Codex · Actions"]]],
+        ["orch-second", [["의견 보내기 멈춤 고치기", "Opus · 구현 중 1/1 · #31"], ["둘째저장소 검수 작업", "Opus · 검수 중 1/1 · #32"], ["구조 탭 설명 글 고치기", "나 · 사진 확인 대기 · #33"]]],
         ["orch-third", [["셋째저장소 카드 작업", "Opus · 검수 중 1/1 · #41"]]],
       ]) {
         const row = page.getByTestId(`orch-agents-project-${name}`);
@@ -437,9 +437,9 @@ try {
       }
       // 일이 없는 프로젝트도 일하는 프로젝트 아래에 '쉬는 중'으로(사용자 12-24 "보이게 하고 쉬는중 이렇게")
       const heads = await page.locator('[data-testid^="orch-agents-project-"] > div').evaluateAll((els) => els.map((e) => (e.textContent ?? "").replace(/\s+/g, " ").trim()));
-      if (heads.join(" / ") !== "orch-screens 2개 / orch-second 4개 / orch-third 1개 / orch-fourth 쉬는 중") problems.push(`[agents] '지금 일하는 AI' 프로젝트 줄이 넷(일하는 셋, 쉬는 하나) 차례가 아님 (${heads.join(" / ")})`);
+      if (heads.join(" / ") !== "orch-screens 2개 / orch-second 3개 / orch-third 1개 / orch-fourth 쉬는 중") problems.push(`[agents] '지금 일하는 AI' 프로젝트 줄이 넷(일하는 셋, 쉬는 하나) 차례가 아님 (${heads.join(" / ")})`);
       const idle = await page.getByTestId("orch-agents-idle").locator("p").evaluateAll((els) => els.map((e) => (e.textContent ?? "").replace(/\s+/g, " ").trim()));
-      if (idle.join(" / ") !== "쉬는 AI Sonnet / OFF Fable") problems.push(`[agents] 쉬는 AI 줄이 '쉬는 AI Sonnet / OFF Fable' 이 아님 (${idle.join(" / ")})`);
+      if (idle.join(" / ") !== "쉬는 AI Sonnet · Codex / OFF Fable") problems.push(`[agents] 쉬는 AI 줄이 '쉬는 AI Sonnet · Codex / OFF Fable' 이 아님 (${idle.join(" / ")})`);
       // 원문 링크는 눌렀을 때만
       const work = page.getByTestId("orch-agents-project-orch-second").getByTestId("orch-agent-work").nth(2);
       const issueLink = work.locator('a[href$="/issues/33"][target="_blank"]');
@@ -741,7 +741,8 @@ try {
       }
       if (await open(card.getByTestId("orch-row-idea"), "'아이디어' 줄")) {
         const info = await flat(sheet.getByTestId("orch-list"));
-        for (const want of ["알림 모아보기", "의견 수집 중", "상황판 채팅", "의견 완료", "빈 값에서 멈춤 고치기"]) if (!info.includes(want)) problems.push(`[projects] 아이디어 판에 '${want}' 이 없음`);
+        for (const want of ["알림 모아보기", "상황판 채팅", "빈 값에서 멈춤 고치기"]) if (!info.includes(want)) problems.push(`[projects] 아이디어 판에 '${want}' 이 없음`);
+        for (const no of ["의견 수집 중", "의견 완료"]) if (info.includes(no)) problems.push(`[projects] 아이디어 판에 '${no}' 이 남아 있음`);
         await page.keyboard.press("Escape");
       }
 

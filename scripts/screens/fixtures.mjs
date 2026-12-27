@@ -1,7 +1,6 @@
 // 가짜 GitHub API 응답 (결과 화면 테스트용). 작업은 새 엔진의 카드(Issue 본문의 「지금 → 바뀐 뒤」 칸 + 소유자 댓글의 상태 한 줄)다.
 // 토큰·개인정보 없음. 저장소 이름도 가짜(example/orch-screens).
 import fs from "node:fs";
-import { ideaHash } from "../idea-review.mjs";
 import { writeMarker } from "../lib/markers.mjs";   // 2.159.0 표식은 엔진과 같은 쓰기로
 
 export const REPO = "example/orch-screens";
@@ -57,11 +56,8 @@ export function githubFixtures(now) {
     [10, "끝난 시험 작업", "끝남", 120], [9, "배포된 시험 작업", "끝남", 1560]]);
   const runsOpen = [make, photo], openUnlabeled = [pending, ...runsOpen];
 
-  // 아이디어함: 소유자가 쓴 '[idea]' Issue(라벨 없음). 의견 완료 1개(Actions 봇 마커, 실제 hash) + 수집 중 1개(댓글 없음).
+  // 아이디어함: 소유자가 쓴 '[idea]' Issue(라벨 없음) 둘 + 자동 모드가 찾은 일 하나. 댓글은 읽지 않는다.
   const ideaDone = issue(21, "[idea] 상황판 채팅", "폰에서 바로 물어보고 싶음", { created_at: iso(90) });
-  const op = (recommend, steps) => ({ value: "high", effort: "M", risk: "low", steps, recommend, reasons: "자주 쓰는 흐름이라 효과가 큼" });
-  const ideaMarker = { hash: ideaHash(ideaDone.title, ideaDone.body), recommend: "now", summary: "묻고 답하는 흐름을 먼저 붙이면 효과가 큽니다", agree: "폰에서 쓰는 가치가 큼", disagree: "규모 추정이 다름", claude: op("now", 3), codex: op("later", 4), codexPending: false };
-  comments[21] = [{ id: 2101, user: ACTIONS_BOT, created_at: iso(80), body: `### 💡 종합 의견: 지금 하자\n\n${writeMarker("idea", ideaMarker)}` }];
   const ideaCollecting = issue(22, "[idea] 알림 모아보기", "중요한 알림만 한곳에서 보고 싶음", { created_at: iso(5) });
   // 자동 모드가 찾은 일: 라벨 orch:found, 본문은 옛 엔진이 쓴 모양 그대로
   const ideaFound = issue(23, "[idea] 빈 값에서 멈춤 고치기", `자동 모드가 찾은 일입니다. **아직 시작하지 않았고, 저절로 시작하지 않습니다.**\n\n**왜**\n시험용 까닭: 값이 비면 멈춥니다\n\n**어떻게**\n빈 값이면 건너뜁니다\n\n${writeMarker("found", { from: null })}`, { created_at: iso(3), labels: [{ name: "orch:found" }] });
@@ -131,7 +127,7 @@ export function githubFixtures(now) {
   };
 }
 
-// 두 번째 저장소(example/orch-second): 구현 중 #31 · 검수 중 #32 · 사진 확인 대기(사용자) #33. 진행 중 idea-review 실행 하나(Codex 단계 → Codex 줄).
+// 두 번째 저장소(example/orch-second): 구현 중 #31 · 검수 중 #32 · 사진 확인 대기(사용자) #33. 진행·대기 중인 AI 작업 없음.
 // 끝난 #30 (orch:done 에만) + roadmap phases 6개 → 카드 머리 '단계 2/6 완료'.
 function secondRepoFixtures(iso, now, usage) {
   const mk = (number, title, body) => ({ number, title, body, html_url: `https://github.com/${REPO2}/issues/${number}`, state: "open", user: OWNER });
@@ -173,9 +169,7 @@ function secondRepoFixtures(iso, now, usage) {
     if (p === `/repos/${REPO2}/contents/docs/roadmap.json`) return { status: 200, body: roadmapContent };
     if (p === `/repos/${REPO2}/compare/prod-deployed...main`) return { status: 200, body: { status: "identical", commits: [] } };
     if (p === `/repos/${REPO2}/actions/workflows/usage.yml/runs`) return { status: 200, body: { workflow_runs: [{ created_at: iso(5) }] } };
-    // 진행 중인 실행은 idea-review 하나(Codex 단계 → '지금 일하는 AI' Codex 줄에 '아이디어 검토 중'), 대기 중은 없음.
-    if (p === `/repos/${REPO2}/actions/runs` && q.has("status")) return q.get("status") === "in_progress" ? { status: 200, body: { total_count: 1, workflow_runs: [IDEA_REVIEW_RUN(iso)] } } : NO_RUNS;
-    if (p === `/repos/${REPO2}/actions/runs/${IDEA_REVIEW_RUN_ID}/jobs`) return { status: 200, body: IDEA_REVIEW_JOBS };
+    if (p === `/repos/${REPO2}/actions/runs` && q.has("status")) return NO_RUNS;
     if (p === `/repos/${REPO2}`) return NO_HOMEPAGE;
     return null;
   };
@@ -210,12 +204,7 @@ function archOnlyFixtures(iso, now) {
 }
 
 // readRepo 가 complete(=60초 캐시 저장) 가 되도록 넣은 정상 응답. 404 였을 때와 화면 결과가 같다(aiJobs [], 카드 링크 대체 없음).
-const IDEA_REVIEW_RUN_ID = 901;
-/** 둘째 저장소의 진행 중 idea-review 실행. */
-const IDEA_REVIEW_RUN = (iso) => ({ id: IDEA_REVIEW_RUN_ID, path: ".github/workflows/idea-review.yml", display_title: "idea-review", status: "in_progress", html_url: `https://github.com/${REPO2}/actions/runs/${IDEA_REVIEW_RUN_ID}`, run_started_at: iso(1) });
-/** GET /repos/example/orch-second/actions/runs/901/jobs — 'Codex opinion' 단계가 진행 중. */
-const IDEA_REVIEW_JOBS = { total_count: 1, jobs: [{ status: "in_progress", steps: [{ name: "Codex login lock", status: "completed" }, { name: "Codex opinion", status: "in_progress" }] }] };
-/** GET /repos/{repo}/actions/runs?status=in_progress|queued&per_page=100 — 진행·대기 중 AI 작업 없음(둘째 저장소의 in_progress 만 idea-review 하나). */
+/** GET /repos/{repo}/actions/runs?status=in_progress|queued&per_page=100 — 진행·대기 중 AI 작업 없음. */
 const NO_RUNS = { status: 200, body: { total_count: 0, workflow_runs: [] } };
 /** GET /repos/{repo} (자기 저장소가 아닌 저장소의 Website) — 비어 있음. */
 const NO_HOMEPAGE = { status: 200, body: { homepage: null } };

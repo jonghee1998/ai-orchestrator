@@ -6,7 +6,7 @@ import { AGENT_ORDER } from "./agents";
 import type { UsageView } from "./model";
 import { PATCH_NOTES } from "../patchnotes";
 import {
-  agentsReadLines, decisionsCountText, decisionsEmptyText, idleText, retroEmptyText, runsReadLines, usageEmptyText, usageReadLines,
+  agentsReadLines, decisionsCountText, decisionsEmptyText, idleText, runsReadLines, usageEmptyText, usageReadLines,
 } from "./readNotes";
 
 const panels = fs.readFileSync(path.join(process.cwd(), "src/components/orch/OrchPanels.tsx"), "utf8");
@@ -29,7 +29,7 @@ test("readNotes: idleText 다섯 행 × 네 경우", () => {
 });
 
 test("readNotes: 저장소 둘 중 두 번째만 오류", () => {
-  const second = { repo: "o/b", runsError: "HTTP 500", aiJobsError: "잘림", switchesError: "HTTP 403", usageError: "깨짐", retroError: "배열 아님" };
+  const second = { repo: "o/b", runsError: "HTTP 500", aiJobsError: "잘림", switchesError: "HTTP 403", usageError: "깨짐" };
   const repos = [{ repo: "o/a" }, second];
   assert.deepEqual(agentsReadLines(repos), [
     "b 작업 불러오기 실패 · HTTP 500",
@@ -40,7 +40,6 @@ test("readNotes: 저장소 둘 중 두 번째만 오류", () => {
   assert.equal(decisionsEmptyText(repos), "확인 불가 — 작업을 읽지 못한 프로젝트가 있습니다.");
   assert.deepEqual(usageReadLines(repos), ["b 사용량 기록 불러오기 실패 · 깨짐"]);
   assert.equal(usageEmptyText(repos), "사용량 기록을 확인할 수 없습니다.");
-  assert.equal(retroEmptyText(repos), "회고 불러오기 실패 · 배열 아님");
   // 다른 저장소에 사용량 기록이 있으면 오류 줄 없음
   const withUsage = [{ repo: "o/a", usage }, second];
   assert.deepEqual(usageReadLines(withUsage), []);
@@ -53,7 +52,6 @@ test("readNotes: 빈 저장소 목록", () => {
   assert.deepEqual(usageReadLines([]), []);
   assert.equal(decisionsEmptyText([]), "없음 — 모든 작업이 자동으로 진행 중입니다.");
   assert.equal(usageEmptyText([]), "아직 사용량 기록이 없습니다. 엔진의 usage 작업이 처음 돌면 표시됩니다.");
-  assert.equal(retroEmptyText([]), "아직 회고가 없습니다. 매주 일요일 01:00에 지난 7일을 돌아봅니다.");
   assert.equal(decisionsCountText(2, []), "2");
   assert.equal(idleText("sonnet", []), "쉬는 중");
 });
@@ -65,14 +63,13 @@ test("readNotes: decisionsCountText", () => {
 });
 
 test("readNotes: 오류가 없으면 기존 화면 문구 그대로", () => {
-  const repos = [{ repo: "o/a", usageError: null, retroError: null, runsError: null }, { repo: "o/b" }];
+  const repos = [{ repo: "o/a", usageError: null, runsError: null }, { repo: "o/b" }];
   assert.equal(decisionsEmptyText(repos), "없음 — 모든 작업이 자동으로 진행 중입니다.");
   assert.equal(usageEmptyText(repos), "아직 사용량 기록이 없습니다. 엔진의 usage 작업이 처음 돌면 표시됩니다.");
-  assert.equal(retroEmptyText(repos), "아직 회고가 없습니다. 매주 일요일 01:00에 지난 7일을 돌아봅니다.");
 });
 
 test("readNotes: 소스 — OrchPanels가 함수를 쓴다", () => {
-  for (const f of ["agentsReadLines(", "idleGroups(", "runsReadLines(", "decisionsEmptyText(", "decisionsCountText(", "usageReadLines(", "usageEmptyText(", "retroEmptyText(", "decisionRuns("])
+  for (const f of ["agentsReadLines(", "idleGroups(", "runsReadLines(", "decisionsEmptyText(", "decisionsCountText(", "usageReadLines(", "usageEmptyText(", "decisionRuns("])
     assert.ok(panels.includes(f), f);
   for (const t of ["모든 작업이 자동으로 진행 중입니다", "아직 회고가 없습니다", "아직 사용량 기록이 없습니다"]) assert.ok(!panels.includes(t), t);
   assert.match(panels, /key=\{`[^`]*\$\{it\.step\}[^`]*`\}/);

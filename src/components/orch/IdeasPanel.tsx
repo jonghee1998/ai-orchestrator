@@ -1,11 +1,11 @@
 "use client";
 import { ChevronIcon } from "@/components/icons";
-// PM 브리핑 탭: 아이디어함. 일자·항목·내 의견·종합 의견(Claude+Codex)을 보여 주고, 관리자는 새 아이디어를 적을 수 있다.
+// PM 브리핑 탭: 아이디어함. 일자·항목·내 의견·원문 링크를 보여 주고, 관리자는 새 아이디어를 적을 수 있다.
 // Data: GET /api/orch (repo.ideas). 등록: POST /api/orch {action:'idea'} (admin session + CSRF) → '[idea] 항목' Issue.
 import { useState } from "react";
 import { csrfHeaders, useSession } from "@/components/live/session";
 import { formatKstShort } from "@/lib/time/kst";
-import { defaultIdeaRepo, filterIdeas, ideaFilterChips, type Idea, type Opinion } from "@/lib/orch/model";
+import { defaultIdeaRepo, filterIdeas, ideaFilterChips, type Idea } from "@/lib/orch/model";
 import { BUTTON, CARD_TITLE, Card, FIELD, ROW } from "@/components/ui";
 import { useOrch } from "./OrchPanels";
 
@@ -13,15 +13,6 @@ const short = (repo: string) => repo.split("/")[1] ?? repo;
 const MAX_TITLE = 80;
 const MAX_MINE = 4000;
 
-const REC_TEXT = { now: "지금 하자", later: "나중에", hold: "보류" } as const;
-const REC_TONE = { now: "bg-ok/10 text-ok", later: "bg-warn/10 text-warn", hold: "bg-unknown/10 text-text-muted" } as const;
-const LEVEL_TEXT = { high: "높음", medium: "보통", low: "낮음" } as const;
-const STATUS_NOTE: Record<Idea["status"], string | null> = {
-  collecting: "의견 수집 중",
-  codex_pending: "Codex 의견 대기",
-  stale: "수정됨 · 의견 다시 받는 중",
-  done: null,
-};
 /** 본문 앞 이름: 내가 쓰지 않은 아이디어를 누가 올렸는지. */
 const BY_TEXT = { found: "자동 모드가 찾은 일", retro: "주간 회고 제안" } as const;
 
@@ -39,39 +30,8 @@ function createErrorText(status: number, body: { error?: string; detail?: string
   return `등록 실패 · ${body?.detail ?? e ?? status}`;
 }
 
-function OpinionTable({ claude, codex }: { claude: Opinion | null; codex: Opinion | null }) {
-  const rows: { name: string; o: Opinion | null }[] = [{ name: "Claude", o: claude }, { name: "Codex", o: codex }];
-  return (
-    <div className="space-y-2">
-      <div className="overflow-x-auto">
-        <table className="w-full text-left text-xs">
-          <thead className="text-text-muted">
-            <tr><th className="py-1 pr-2 font-medium">모델</th><th className="py-1 pr-2 font-medium">가치</th><th className="py-1 pr-2 font-medium">규모</th><th className="py-1 pr-2 font-medium">위험</th><th className="py-1 font-medium">추천</th></tr>
-          </thead>
-          <tbody>
-            {rows.map(({ name, o }) => (
-              <tr key={name} className="border-t border-border align-top">
-                <th scope="row" className="py-1 pr-2 font-medium">{name}</th>
-                {o ? <>
-                  <td className="py-1 pr-2">{LEVEL_TEXT[o.value]}</td>
-                  <td className="py-1 pr-2">{o.effort}{o.steps ? ` · ${o.steps}스텝` : ""}</td>
-                  <td className="py-1 pr-2">{LEVEL_TEXT[o.risk]}</td>
-                  <td className="py-1">{REC_TEXT[o.recommend]}</td>
-                </> : <td colSpan={4} className="py-1 text-text-muted">의견 없음</td>}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      {rows.map(({ name, o }) => o?.reasons ? <p key={name} className="break-words text-xs text-text-muted"><span className="font-medium text-text">{name}</span> · {o.reasons}</p> : null)}
-    </div>
-  );
-}
-
-/** 아이디어 한 줄 (시안 '아이디어함'): 제목 · '날짜 · 상태' 한 줄 · 오른쪽 '#번호'(원문 링크), 그 아래 의견. */
+/** 아이디어 한 줄 (시안 '아이디어함'): 제목 · '날짜 · 프로젝트' 한 줄 · 오른쪽 '#번호'(원문 링크), 그 아래 내 의견. */
 function IdeaCard({ i }: { i: Idea }) {
-  const note = STATUS_NOTE[i.status];
-  const r = i.review;
   const by = i.by ? BY_TEXT[i.by] : "내 의견";
   return (
     <article className={`${ROW} ${i.closed ? "opacity-60" : ""}`} data-testid={`orch-idea-${short(i.repo)}-${i.number}`}>
@@ -80,7 +40,6 @@ function IdeaCard({ i }: { i: Idea }) {
           <p className="break-words text-sm font-bold">{i.title}</p>
           <p className="mt-[3px] text-xs tabular-nums text-text-muted">
             {formatKstShort(i.createdAt)} · {short(i.repo)}
-            {note && <> · <span className={i.status === "stale" ? "text-warn" : ""}>{note}</span></>}
             {i.closed && " · 정리됨"}
           </p>
         </div>
@@ -97,21 +56,6 @@ function IdeaCard({ i }: { i: Idea }) {
             </details>
           ) : <p className="whitespace-pre-wrap break-words"><span className="text-xs text-text-muted">{by} · </span>{i.mine}</p>}
       </div>
-
-      {r && (
-        <div className="mt-2 space-y-2">
-          <div className="flex flex-wrap items-start gap-2">
-            <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${REC_TONE[r.recommend]}`}>{REC_TEXT[r.recommend]}</span>
-            <p className="min-w-0 flex-1 break-words text-sm">{r.summary || "종합 의견 없음"}</p>
-          </div>
-          {r.agree && <p className="break-words text-xs"><span className="text-text-muted">같은 점 · </span>{r.agree}</p>}
-          {r.disagree && <p className="break-words text-xs"><span className="text-text-muted">다른 점 · </span>{r.disagree}</p>}
-          <details>
-            <summary className="flex min-h-11 cursor-pointer items-center text-xs font-semibold text-accent">Claude·Codex 의견 표<ChevronIcon className="ml-0.5 h-3.5 w-3.5 text-accent" /></summary>
-            <OpinionTable claude={r.claude} codex={r.codex} />
-          </details>
-        </div>
-      )}
     </article>
   );
 }
@@ -146,7 +90,7 @@ export function OrchIdeasPanel() {
       const j = (await r.json().catch(() => null)) as { ok?: boolean; error?: string; detail?: string } | null;
       if (r.ok && j?.ok) {
         setTitle(""); setMine("");
-        setMsg({ ok: true, text: "등록됨 · 1~3분 뒤 의견이 붙습니다" });
+        setMsg({ ok: true, text: "등록됨" });
         await reload({ fresh: true });
       } else setMsg({ ok: false, text: createErrorText(r.status, j) });
     } catch { setMsg({ ok: false, text: "등록 실패 · 네트워크 오류" }); }

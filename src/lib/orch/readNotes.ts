@@ -3,7 +3,7 @@ import type { OrchRun, RepoView } from "./model";
 
 // '모름'(읽기 실패·형식 깨짐·잘린 목록)을 '쉬는 중'·'없음'으로 보여 주지 않기 위한 순수 문구 함수. I/O 없음.
 
-type R = Partial<Pick<RepoView, "runs" | "runsError" | "switchesError" | "aiJobsError" | "usage" | "usageError" | "retroError">> & { repo: string };
+type R = Partial<Pick<RepoView, "runs" | "runsError" | "switchesError" | "aiJobsError" | "usage" | "usageError">> & { repo: string };
 
 const short = (repo: string) => repo.split("/")[1] ?? repo;
 const UNKNOWN = "확인 불가";
@@ -77,9 +77,4 @@ export function usageEmptyText(repos: R[]): string {
   return usageReadLines(repos).length
     ? "사용량 기록을 확인할 수 없습니다."
     : "아직 사용량 기록이 없습니다. 엔진의 usage 작업이 처음 돌면 표시됩니다.";
-}
-
-export function retroEmptyText(repos: R[]): string {
-  const err = repos.find((v) => v.retroError)?.retroError;
-  return err ? `회고 불러오기 실패 · ${err}` : "아직 회고가 없습니다. 매주 일요일 01:00에 지난 7일을 돌아봅니다.";
 }

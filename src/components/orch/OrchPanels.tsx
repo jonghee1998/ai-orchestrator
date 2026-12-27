@@ -11,7 +11,7 @@ import { ProjectCards } from "@/components/orch/ProjectCards";
 import { ArrowRightIcon, KeyIcon, PauseIcon, RefreshIcon, StopIcon } from "@/components/icons";
 import { FLAG_KEYS, runStepText, approveMessage, latestUsage, mergedSwitches, type SwitchKey, type OrchRun, type RepoView, type UsageWindow, type ClaudeLiveView, withClaudeLive, expireClaude, type CodexLiveView, withCodexLive } from "@/lib/orch/model";
 import { activeAgents, agentMeta, projectWorks, type AgentId, type AgentItem } from "@/lib/orch/agents";
-import { agentsReadLines, decisionRuns, decisionsCountText, decisionsEmptyText, idleGroups, idleProjectText, retroEmptyText, runsReadLines, usageEmptyText, usageReadLines } from "@/lib/orch/readNotes";
+import { agentsReadLines, decisionRuns, decisionsCountText, decisionsEmptyText, idleGroups, idleProjectText, runsReadLines, usageEmptyText, usageReadLines } from "@/lib/orch/readNotes";
 import { WRITE_UNCONFIGURED_TEXT, alignResultMessage, alignSwitches, differsText, switchHintLines, switchResultMessage, SWITCH_LABEL, type SwitchAllResponse, type SwitchMessage } from "@/lib/orch/switchUi";
 import { mergeOrchRepos } from "@/lib/orch/mergeRepos";
 import { WEEKLY_CAP_STEPS, weeklyCapSaveText, weeklyLockLines, type WeeklyLockView } from "@/lib/orch/weeklyLock";
@@ -250,36 +250,6 @@ export function OrchDecisionsPanel() {
         {runsReadLines(repos).map((t) => <p key={t} className="mt-2 text-xs text-danger">{t}</p>)}
         {runs.length > 0 && <div className="mt-2 -mb-3">{runs.map((r) => <RunCard key={`${r.repo}#${r.number}`} r={r} />)}</div>}
         {!runs.length && <p className="mt-2 text-sm text-text-muted">{decisionsEmptyText(repos)}</p>}
-      </section>
-    </Card>
-  );
-}
-
-/** PM 브리핑 탭: 최근 주간 회고([retro], 매주 일요일 01:00). 요약·개선안·아이디어함 등록 번호와 원문 링크. */
-export function OrchRetroPanel() {
-  const { state } = useOrch();
-  if (state.kind !== "ok") return null;
-  const r = state.data.repos.map((v) => v.retro).find((x) => x) ?? null;
-  const emptyText = retroEmptyText(state.data.repos);
-  const retroFailed = state.data.repos.some((v) => v.retroError);
-  return (
-    <Card>
-      <section aria-label="주간 회고" data-testid="orch-retro">
-        <div className="flex items-start justify-between gap-2">
-          <h2 className={CARD_TITLE}>주간 회고{r ? <span className="font-medium tabular-nums text-text-muted"> · {r.week}</span> : null}</h2>
-          {r?.url && <a href={r.url} target="_blank" rel="noreferrer" className="shrink-0 text-xs font-medium text-accent">원문 보기</a>}
-        </div>
-        {!r ? <p className={`mt-2 text-sm ${retroFailed ? "text-danger" : "text-text-muted"}`}>{emptyText}</p> : <>
-          {r.pending && <p className="mt-2 text-sm text-text-muted">작성 대기 중 (한도·일시정지가 풀리면 자동으로 씁니다)</p>}
-          {r.summary && <p className="mt-2 whitespace-pre-line text-sm">{r.summary}</p>}
-          {!r.dataEnough && <p className="mt-1.5 text-xs text-text-muted">데이터 부족 — 개선안은 참고만 합니다</p>}
-          {r.proposals.length > 0 ? (
-            <ol className="mt-2.5 space-y-1.5 text-sm" data-testid="orch-retro-proposals">
-              {r.proposals.map((p, i) => <li key={i} className="flex gap-2"><span className="tabular-nums text-text-muted">{i + 1}.</span><span className="min-w-0">{p.title} <span className="text-xs text-text-muted">· {p.role}{p.priority === "now" ? " · 지금" : ""}</span></span></li>)}
-            </ol>
-          ) : !r.pending && <p className="mt-2 text-sm text-text-muted">이번 주는 개선할 병목이 없습니다.</p>}
-          {r.ideas.length > 0 && <p className="mt-2 text-xs text-text-muted">아이디어함 등록: {r.ideas.map((n) => `#${n}`).join(", ")}</p>}
-        </>}
       </section>
     </Card>
   );

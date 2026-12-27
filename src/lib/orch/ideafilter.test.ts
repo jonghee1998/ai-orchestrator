@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { defaultIdeaRepo, filterIdeas, ideaFilterChips, type Idea } from "./model";
 
-const mk = (repo: string, number: number, createdAt: string | null): Idea => ({ repo, number, url: "u", title: `t${number}`, mine: "", createdAt, closed: false, status: "collecting", review: null });
+const mk = (repo: string, number: number, createdAt: string | null): Idea => ({ repo, number, url: "u", title: `t${number}`, mine: "", createdAt, closed: false });
 const repos = [
   { repo: "o/alpha", ideas: [mk("o/alpha", 1, "2026-11-01T00:00:00Z"), mk("o/alpha", 2, "2026-11-03T00:00:00Z")] },
   { repo: "o/beta", ideas: [mk("o/beta", 3, "2026-11-02T00:00:00Z")] },
@@ -28,8 +28,8 @@ test("defaultIdeaRepo: filter if valid, else first repo", () => {
   assert.equal(defaultIdeaRepo([], null), "");
 });
 
-// scripts/screens/fixtures.mjs 의 아이디어 Issue 3개가 실제 파서에서 의도한 상태로 읽히는지 (화면 테스트 기대 문구의 근거).
-test("screens fixtures: idea Issues parse as done + collecting", async () => {
+// scripts/screens/fixtures.mjs 의 아이디어 Issue 3개가 실제 파서에서 제목·내 의견만 갖고 읽히는지 (화면 테스트 기대 문구의 근거).
+test("screens fixtures: idea Issues parse as title + mine only", async () => {
   const { pathToFileURL } = await import("node:url");
   const path = await import("node:path");
   const { readRepo } = await import("./github");
@@ -45,9 +45,8 @@ test("screens fixtures: idea Issues parse as done + collecting", async () => {
   assert.equal(view.ideasError, null);
   const byNo = Object.fromEntries(view.ideas.map((i) => [i.number, i]));
   assert.equal(view.ideas.length, 3);
-  assert.equal(byNo[21].status, "done");
-  assert.equal(byNo[21].review?.summary, "묻고 답하는 흐름을 먼저 붙이면 효과가 큽니다");
-  assert.equal(byNo[22].status, "collecting");
+  assert.deepEqual([byNo[21].title, byNo[22].title], ["상황판 채팅", "알림 모아보기"]);
+  for (const n of [21, 22, 23]) assert.deepEqual(Object.keys(byNo[n]).filter((k) => k === "status" || k === "review"), [], `#${n}`);
 });
 
 // 화면 테스트 픽스처 두 저장소가 '지금 일하는 AI' 예시(구현 중·검수 중·사진 확인 대기·쉬는 중)로 읽히는지.

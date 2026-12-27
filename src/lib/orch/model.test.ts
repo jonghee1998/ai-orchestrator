@@ -228,85 +228,14 @@ test("changes 기록 파일: engine false이고 제목이 지정한 글", () => 
   assert.match(f.docs, /^none - /);
 });
 
-// ---------------------------------------------------------------- planner 실행 (지금 일하는 AI)
-import { PLANNER_JOBS, plannerAgentOf, plannerRuns, plannerStepAgent } from "./model";
+// ---------------------------------------------------------------- 계획 밖 AI 작업 (지금 일하는 AI)
+import { parseAiJobs } from "./model";
 
-test("plannerRuns: in_progress이고 PLANNER_JOBS 파일만, queued·다른 워크플로·배열 아님은 뺀다", () => {
-  const r = (file: string, status: string, id: unknown = 1) => ({ id, path: `.github/workflows/${file}`, display_title: `t-${file}`, html_url: `https://x/${file}`, run_started_at: "2026-12-23T00:00:00Z", status });
-  const got = plannerRuns({ workflow_runs: [r("idea-review.yml", "in_progress", 7), r("idea-review.yml", "queued", 8), r("brief.yml", "in_progress", 9), r("plan-next.yml", "in_progress", 10), r("idea-review.yml", "in_progress", "x"), r("idea-review.yml", "completed", 5), null] });
-  assert.deepEqual(got, [
-    { id: 7, workflow: "idea-review.yml", title: "t-idea-review.yml", url: "https://x/idea-review.yml", startedAt: "2026-12-23T00:00:00Z" },
-    { id: null, workflow: "idea-review.yml", title: "t-idea-review.yml", url: "https://x/idea-review.yml", startedAt: "2026-12-23T00:00:00Z" },
-  ]);
-  for (const id of [0, -3, 1.5, null]) assert.equal(plannerRuns({ workflow_runs: [r("idea-review.yml", "in_progress", id)] })[0].id, null, String(id));
-  for (const bad of [undefined, null, {}, { workflow_runs: {} }, []]) assert.deepEqual(plannerRuns(bad), []);
-  assert.deepEqual(Object.keys(PLANNER_JOBS).sort(), ["idea-review.yml"]);
-});
-
-test("plannerStepAgent: 모르는 단계 이름은 null", () => {
-  for (const n of ["Codex login lock", "Codex limit memo (x)", "Claude weekly usage memo (주간 잠금용, 2.103.0)", "codex CLI 0.177.1 (cache)",
-    "Remove Codex credentials from the runner", "Build Claude prompt (with Codex opinion if any)", "Post Claude result", "", "   ", "Claude", "Codex", undefined, null, 5]) {
-    assert.equal(plannerStepAgent(n), null, String(n));
-  }
-  assert.equal(plannerStepAgent("Claude writes the next plan"), "claude");
-  assert.equal(plannerStepAgent("Codex pre-analysis"), "codex");
-  assert.equal(plannerStepAgent("claude writes"), null, "대소문자 구분");
-});
-
-test("plannerStepAgent: 실제 워크플로 단계 이름", () => {
-  const dir = join(process.cwd(), ".github/workflows");
-  const files = ["engine-plan-next.yml", "engine-plan-review.yml", "engine-plan-revise.yml", "engine-pm-unblock.yml", "engine-pm-merge.yml", "idea-review.yml"];
-  const names = new Set<string>();
-  for (const f of files) {
-    const lines = readFileSync(join(dir, f), "utf8").split("\n");
-    let uses = 0;
-    lines.forEach((line, i) => {
-      if (!/uses:\s*anthropics\/claude-code-action/.test(line)) return;
-      uses++;
-      // 같은 단계의 name은 uses 위(또는 아래)의 가장 가까운 '- name:' 줄.
-      let k = i;
-      while (k >= 0 && !/^\s*- name:/.test(lines[k])) k--;
-      const m = /^\s*- name:\s*(.*)$/.exec(lines[k]);
-      assert.ok(m, `${f}: claude-code-action 단계 이름`);
-      assert.equal(plannerStepAgent(m![1].trim()), "claude", `${f}: ${m![1]}`);
-    });
-    assert.ok(uses >= 1, `${f}: claude-code-action 단계 1개 이상`);
-    for (const line of lines) { const m = /^\s*- name:\s*(.*)$/.exec(line); if (m) names.add(m[1].trim()); }
-  }
-  for (const n of ["Codex pre-analysis", "Codex PM fallback", "Codex plan audit", "Codex PM decides", "Codex opinion"]) {
-    assert.ok(names.has(n), `${n} 단계가 실제로 있음`);
-    assert.equal(plannerStepAgent(n), "codex", n);
-  }
-});
-
-test("plannerAgentOf: 읽을 수 없는 응답은 ok:false", () => {
-  const step = (name: string, status = "in_progress") => ({ name, status });
-  const cases: [string, unknown][] = [
-    ["jobs 키 없음", {}], ["jobs가 객체", { jobs: {} }], ["null 응답", null],
-    ["total_count가 jobs보다 큼", { total_count: 2, jobs: [{ status: "completed" }] }],
-    ["job이 null", { jobs: [null] }], ["job이 문자열", { jobs: ["x"] }],
-    ["in_progress job의 steps 없음", { jobs: [{ status: "in_progress" }] }],
-    ["steps가 배열 아님", { jobs: [{ status: "in_progress", steps: {} }] }],
-    ["steps 항목이 null", { jobs: [{ status: "in_progress", steps: [step("Claude a"), null] }] }],
-  ];
-  for (const [name, j] of cases) assert.deepEqual(plannerAgentOf(j), { ok: false }, name);
-  // total_count가 숫자가 아니거나 유한하지 않으면 비교하지 않는다.
-  assert.deepEqual(plannerAgentOf({ total_count: "5", jobs: [] }), { ok: true, agent: null });
-  assert.deepEqual(plannerAgentOf({ total_count: 1e308, jobs: [] }), { ok: false });
-});
-
-test("plannerAgentOf: 정상 응답이지만 일하는 AI 없음", () => {
-  const none = { ok: true, agent: null };
-  assert.deepEqual(plannerAgentOf({ total_count: 0, jobs: [] }), none);
-  assert.deepEqual(plannerAgentOf({ jobs: [{ status: "in_progress", steps: [] }] }), none);
-  assert.deepEqual(plannerAgentOf({ jobs: [{ status: "in_progress", steps: [{ name: "Claude a", status: "completed" }] }] }), none);
-  assert.deepEqual(plannerAgentOf({ jobs: [{ status: "in_progress", steps: [{ name: "Set up job", status: "in_progress" }, { name: "Claude a", status: "pending" }] }] }), none);
-  assert.deepEqual(plannerAgentOf({ jobs: [{ status: "queued" }, { status: "completed", name: "x" }] }), none, "in_progress가 아닌 job의 steps는 보지 않음");
-  assert.deepEqual(plannerAgentOf({ total_count: 2, jobs: [{ status: "queued" }, { status: "queued" }] }), none);
-  assert.deepEqual(plannerAgentOf({ jobs: [{ status: "in_progress", steps: [{ name: "Codex login lock", status: "in_progress" }] }] }), none);
-  // 첫 번째 in_progress 단계 중 분류되는 것
-  assert.deepEqual(plannerAgentOf({ jobs: [{ status: "in_progress", steps: [{ name: "Codex pre-analysis", status: "in_progress" }, { name: "Claude b", status: "in_progress" }] }] }), { ok: true, agent: "codex" });
-  assert.deepEqual(plannerAgentOf({ jobs: [{ status: "completed" }, { status: "in_progress", steps: [{ name: "Claude b", status: "in_progress" }] }] }), { ok: true, agent: "claude" });
+test("parseAiJobs: 아이디어 검토·주간 회고 실행은 빼고 AI 브리프·실험 실행은 남긴다", () => {
+  const r = (file: string, status = "in_progress") => ({ path: `.github/workflows/${file}`, display_title: `t-${file}`, html_url: `https://x/${file}`, run_started_at: "2026-12-23T00:00:00Z", status });
+  const got = parseAiJobs({ workflow_runs: [r("idea-review.yml"), r("retro.yml"), r("brief.yml"), r("lab-idea.yml", "queued"), r("lab-forecast.yml")] });
+  assert.deepEqual(got.map((j) => [j.workflow, j.agent, j.activity]), [["brief.yml", "opus", "AI 브리프 작성 중"], ["lab-idea.yml", "fable", "실험 아이디어 검토 중"]]);
+  assert.ok(got.every((j) => !("engine" in j)));
 });
 
 import { runStepText } from "./model";

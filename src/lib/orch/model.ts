@@ -325,39 +325,6 @@ export function withCodexLive(u: UsageView | null, live: CodexLiveView | null | 
   };
 }
 
-// ---------------------------------------------------------------- weekly retro ([retro] Issue, written by retro.yml)
-
-export interface RetroView {
-  week: string;
-  url: string;
-  summary: string | null;
-  proposals: { title: string; role: string; priority: "now" | "later" }[];
-  ideas: number[];
-  pending: boolean;
-  dataEnough: boolean;
-}
-const RETRO_STATE_RE = /<!-- orch-retro:v1 (\{[^<>\n]*\}) -->/;
-const RETRO_SAVE_RE = /<!-- orch-retro-save:v1 (\{[^\n]*\}) -->/;
-/** Latest [retro] Issue body → what the PM 브리핑 card shows. Unknown shapes → null, never invented text. */
-export function parseRetro(body: string | null | undefined, url: string): RetroView | null {
-  const st = parseJson(RETRO_STATE_RE.exec(body ?? "")?.[1]);
-  const week = st ? str(st.week) : null;
-  if (!st || !week) return null;
-  const save = parseJson(RETRO_SAVE_RE.exec(body ?? "")?.[1]);
-  const c = save ? obj(save.claude) : null;
-  const props = Array.isArray(c?.proposals) ? (c!.proposals as unknown[]) : [];
-  return {
-    week,
-    url,
-    summary: c ? str(c.summary) : null,
-    proposals: props.map((p) => obj(p)).filter((p): p is Record<string, unknown> => !!p && typeof p.title === "string")
-      .slice(0, 5).map((p) => ({ title: String(p.title).slice(0, 80), role: str(p.role) ?? "", priority: p.priority === "now" ? "now" as const : "later" as const })),
-    ideas: Array.isArray(st.ideas) ? (st.ideas as unknown[]).filter((n): n is number => typeof n === "number" && Number.isSafeInteger(n)) : [],
-    pending: st.claude !== "done",
-    dataEnough: c ? c.dataEnough !== false : true,
-  };
-}
-
 /** Snapshot older than this → the dashboard asks GitHub to run usage.yml (scheduled runs are often skipped). */
 export const USAGE_MAX_AGE_MS = 65 * 60_000;
 /** Do not ask again while a usage run started this recently (queued, running or just finished). */
@@ -382,17 +349,7 @@ export function approveMessage(status: number, body: { ok?: boolean; error?: str
   return { ok: false, text: `승인 실패 · ${body?.detail ?? e ?? status}` };
 }
 
-/** One model's opinion on an idea (scripts/idea-review.mjs clean()). */
-export interface Opinion {
-  value: "high" | "medium" | "low";
-  effort: "S" | "M" | "L";
-  risk: "high" | "medium" | "low";
-  steps: number | null;
-  recommend: "now" | "later" | "hold";
-  reasons: string;
-}
-
-/** Owner-authored '[idea] 항목' Issue + the latest Actions-bot review (orch-idea:v1 marker). */
+/** Owner-authored '[idea] 항목' Issue. */
 export interface Idea {
   repo: string;
   number: number;
@@ -405,21 +362,7 @@ export interface Idea {
   by?: "found" | "retro";
   createdAt: string | null;
   closed: boolean;
-  /** collecting = no review yet, stale = text changed after the review, codex_pending = Claude only so far. */
-  status: "collecting" | "codex_pending" | "done" | "stale";
-  review: {
-    recommend: "now" | "later" | "hold";
-    summary: string;
-    agree: string;
-    disagree: string;
-    at: string | null;
-    claude: Opinion | null;
-    codex: Opinion | null;
-  } | null;
 }
-
-/** 아이디어의 지금 상태 글(프로젝트 탭의 아이디어 목록). */
-export const IDEA_STATUS_TEXT: Record<Idea["status"], string> = { collecting: "의견 수집 중", codex_pending: "Codex 대기", done: "의견 완료", stale: "다시 분석 필요" };
 
 export type DeployMode = "batch" | "direct" | "unknown";
 
@@ -431,59 +374,8 @@ export function deployLabel(mode: DeployMode, pending: number | null): string {
   return "배포 대기 ?";
 }
 
-/** 오케스트레이터 계획 밖에서 AI가 도는 GitHub Actions 작업(실험실 설계·판정, 아이디어 검토, AI 브리프). */
+/** 오케스트레이터 계획 밖에서 AI가 도는 GitHub Actions 작업(실험실 설계·판정, AI 브리프). */
 export interface AiJob { workflow: string; title: string; url: string; agent: "fable" | "opus" | "sonnet" | "codex"; activity: string; startedAt: string; /** planner 실행(엔진 AI 작업)에만 붙음 */ engine?: true }
-
-/** 지금 어느 AI의 단계인지 읽어야 하는 실행: 워크플로 파일 이름 → Claude 모델 종류·활동 글. */
-export const PLANNER_JOBS: Record<string, { claude: "opus" | "sonnet"; activity: string }> = {
-  "idea-review.yml": { claude: "sonnet", activity: "아이디어 검토 중" },
-};
-
-/** 실행 목록 응답에서 진행 중(in_progress)인 planner 실행만. queued는 아직 일하는 AI가 없어 넣지 않는다. */
-export function plannerRuns(json: unknown): { id: number | null; workflow: string; title: string; url: string; startedAt: string }[] {
-  const runs = (json as { workflow_runs?: unknown[] } | null)?.workflow_runs;
-  if (!Array.isArray(runs)) return [];
-  const out: { id: number | null; workflow: string; title: string; url: string; startedAt: string }[] = [];
-  for (const r of runs as ({ id?: unknown; path?: string; display_title?: string; name?: string; html_url?: string; run_started_at?: string; status?: string } | null)[]) {
-    if (!r || typeof r !== "object" || r.status !== "in_progress") continue;
-    const file = (r.path ?? "").split("/").pop() ?? "";
-    if (!Object.prototype.hasOwnProperty.call(PLANNER_JOBS, file)) continue;
-    const id = typeof r.id === "number" && Number.isSafeInteger(r.id) && r.id > 0 ? r.id : null;
-    out.push({ id, workflow: file, title: (r.display_title ?? r.name ?? file).slice(0, 200), url: r.html_url ?? "", startedAt: r.run_started_at ?? "" });
-  }
-  return out;
-}
-
-/** 워크플로 단계 이름 → 그 단계가 도는 동안 일하는 AI. 대소문자를 구분한다. 준비·정리·메모 단계는 null. */
-export function plannerStepAgent(name: unknown): "claude" | "codex" | null {
-  if (typeof name !== "string") return null;
-  if (name.startsWith("Claude ") && !name.startsWith("Claude weekly usage memo")) return "claude";
-  if (name.startsWith("Codex ") && !name.startsWith("Codex login") && !name.startsWith("Codex limit")) return "codex";
-  return null;
-}
-
-/** GET /actions/runs/{id}/jobs 응답 → 지금 일하는 AI. 읽을 수 없거나 잘린 응답은 ok:false(모름). */
-export function plannerAgentOf(json: unknown): { ok: true; agent: "claude" | "codex" | null } | { ok: false } {
-  const j = json as { jobs?: unknown; total_count?: unknown } | null;
-  const jobs = j?.jobs;
-  if (!Array.isArray(jobs)) return { ok: false };
-  const total = j?.total_count;
-  if (typeof total === "number" && Number.isFinite(total) && total > jobs.length) return { ok: false };
-  let agent: "claude" | "codex" | null = null;
-  for (const job of jobs) {
-    if (!job || typeof job !== "object") return { ok: false };
-    const o = job as { status?: unknown; steps?: unknown };
-    if (o.status !== "in_progress") continue;
-    if (!Array.isArray(o.steps)) return { ok: false };
-    for (const s of o.steps) {
-      if (!s || typeof s !== "object") return { ok: false };
-      if (agent !== null) continue;
-      const st = s as { status?: unknown; name?: unknown };
-      if (st.status === "in_progress") agent = plannerStepAgent(st.name);
-    }
-  }
-  return { ok: true, agent };
-}
 
 /** 진행 중인 Actions 실행 → AI 작업. 알려진 AI 워크플로만(코드만 도는 실험 실행 lab-forecast 등은 뺀다). */
 export function parseAiJobs(json: unknown): AiJob[] {
@@ -498,7 +390,6 @@ export function parseAiJobs(json: unknown): AiJob[] {
     if (file === "lab-fable.yml") out.push({ ...base, agent: "fable", activity: /design/.test(title) ? "실험 설계 중" : "실험 판정 중" });
     else if (file === "lab-idea.yml") out.push({ ...base, agent: "fable", activity: "실험 아이디어 검토 중" });
     else if (file === "brief.yml") out.push({ ...base, agent: "opus", activity: "AI 브리프 작성 중" });
-    else if (file === "retro.yml") out.push({ ...base, agent: "opus", activity: "주간 회고 작성 중" });
   }
   return out;
 }
@@ -515,10 +406,6 @@ export interface RepoView {
   /** 사용량 기록(orch:usage Issue)을 못 읽었거나 형식이 깨졌을 때의 오류 글. 기록이 없는 저장소는 usage null에 null. */
   usageError?: string | null;
   usageRefresh?: UsageRefresh;
-  /** Hub only: latest weekly retro. */
-  retro?: RetroView | null;
-  /** 주간 회고(orch:retro Issue)를 못 읽었거나 형식이 깨졌을 때의 오류 글. 허브가 아니면 묻지 않아 null. */
-  retroError?: string | null;
   switches: Switches | null;
   switchesError: string | null;
   runs: OrchRun[];
