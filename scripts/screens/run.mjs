@@ -48,6 +48,27 @@ async function shoot(target, opts) {
   await target.screenshot({ ...opts, animations: "disabled" });
   await page.evaluate(clock, true);
 }
+/**
+ * 화면 스크롤 값과 판(sel)의 자리가 연속 10프레임 같을 때까지 기다린다. 판이 올라오는 움직임과 누른 칸을 올리는 부드러운 스크롤
+ * (BottomSheet의 scrollBy … smooth)은 사진을 찍을 때 멈추지 않아서, 시간을 정해 기다리는 대신 실제로 멈춘 것을 본다.
+ * 5초 안에 안 멈추면 false.
+ */
+async function settled(page, sel) {
+  return page.evaluate((sel) => new Promise((resolve) => {
+    const t0 = performance.now();
+    let last = "", same = 0;
+    const tick = () => {
+      const el = document.querySelector(sel), r = el && !el.hidden ? el.getBoundingClientRect() : null;
+      const now = `${window.scrollX},${window.scrollY},${r ? `${r.top},${r.height}` : "-"}`;
+      same = now === last ? same + 1 : 0;
+      last = now;
+      if (same >= 10) return resolve(true);
+      if (performance.now() - t0 > 5000) return resolve(false);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }), sel);
+}
 // 화면 글자 중 글자·숫자 덩어리(2~15글자, 문장부호에서 끊음)가 두 줄에 걸친 것을 찾는다. 긴 주소·파일 목록(break-all)은 제외.
 async function brokenWords(page) {
   return page.evaluate(() => {
@@ -201,13 +222,13 @@ try {
   await page.getByText("계정 · 로그인됨").first().waitFor({ timeout: 15000 });
 
   // [cache] 저장소별 60초 캐시(모든 시나리오 공통, 한 번): 같은 세션으로 GET 두 번 → 두 번째는 readRepo 용 GitHub 요청 0개,
-  // GET ?fresh=1 은 다시 요청. usage.yml runs·dispatch·Codex 변수처럼 캐시 밖 요청과 구조 탭(architecture.json·figure.json)은 세지 않는다.
+  // GET ?fresh=1 은 다시 요청. usage.yml runs·dispatch·Codex 변수처럼 캐시 밖 요청과 구조 탭(figure.json)은 세지 않는다.
   {
     const isRepoRead = (c) => {
       const [method, rest] = c.split(" ");
       if (method !== "GET") return false;
       const p = rest.split("?")[0];
-      if (p.includes("/actions/workflows/") || p.endsWith("/contents/docs/architecture.json") || p.endsWith("/contents/docs/figure.json")) return false;
+      if (p.includes("/actions/workflows/") || p.endsWith("/contents/docs/figure.json")) return false;
       return /^\/repos\/[^/]+\/[^/]+$/.test(p) || p.endsWith("/issues") || p.endsWith("/comments") || p.endsWith("/actions/variables")
         || p.includes("/contents/") || p.includes("/compare/") || rest.includes("/actions/runs?status=") || /\/actions\/runs\/\d+\/jobs$/.test(p);
     };
@@ -233,7 +254,7 @@ try {
     { name: "projects", path: "/projects", nav: "프로젝트", expect: ["배포 대기 4", "완료 기록", "답 필요 · 병합 승인", "진행 중인 작업 없음", "직접 할 일", "로드맵", "아이디어"], forbid: ["설정되지 않았습니다", "로드맵 없음", "로드맵 읽기 실패", "흐름 보기", "5 완료", "다음 배포까지", "끝난 시험 작업", "배포된 시험 작업", "Vercel에 배포", "바로 배포", "전체 39과정", "남은 할 일", "추가 검토", "대시보드 열기"] },
     { name: "agents", path: "/agents", nav: "AI 팀", expect: ["AI 사용량", "42% 사용", "AI ON/OFF"], forbid: ["확인 불가"] },
     { name: "briefing", path: "/briefing", nav: "PM 브리핑", expect: ["결정 필요", "사진 기다리는 시험 작업", "orch-screens #12", "승인 대기 계획", "승인 기다리는 시험 카드", "아이디어함", "상황판 채팅", "알림 모아보기", "묻고 답하는 흐름을 먼저 붙이면 효과가 큽니다", "의견 수집 중", "아이디어 적기"], forbid: ["승인 대기 계획 없음"] },
-    { name: "architecture", path: "/architecture", nav: "구조", expect: ["단계를 누르면 규칙, 변경 유형을 누르면 분류 기준 표시", "변경 유형을 누르면 분류 기준과 해당 경로 표시", "모든 단계 공통", ...FIGURE.steps.map((s) => s.name), "둘째 프로젝트의 시험용 구조 문서", "구조 문서 없음", "구조 읽기 실패"], forbid: ["엔진 구조 읽기 실패", "지금은 못 읽음", "보조 도구", "20분마다"] },
+    { name: "architecture", path: "/architecture", nav: "구조", expect: ["단계를 누르면 규칙, 변경 유형을 누르면 분류 기준 표시", "변경 유형을 누르면 분류 기준과 해당 경로 표시", "모든 단계 공통", ...FIGURE.sections[0].steps.map((s) => s.name), PROJECT_FIGURE.hint, "구조 문서 없음", "구조 읽기 실패"], forbid: ["엔진 구조 읽기 실패", "지금은 못 읽음", "보조 도구", "20분마다"] },
     { name: "patch-notes", path: "/patch-notes", nav: "패치노트", expect: [`v${CURRENT_VERSION}`, "ai-orchestrator", "v3.x", "v2.x", "v1.x", "엔진을 처음부터 새로 짰어요"], forbid: [] },
   ];
   const navLabels = (await page.getByRole("navigation", { name: "주 메뉴" }).getByRole("link").allInnerTexts()).map((t) => t.replace(/\s+/g, " ").trim());
@@ -305,7 +326,7 @@ try {
     const type = (key) => page.locator(`[data-testid="figure-type"][data-id="${key}"]`), step = (id) => page.locator(`[data-testid="figure-step"][data-id="${id}"]`);
     const ids = (l) => l.evaluateAll((els) => els.map((e) => e.dataset.id).join(" "));
     const photo = async (name) => {
-      await page.waitForTimeout(400);   // 판이 올라오고 누른 칸까지 따라 올라간 뒤
+      if (!(await settled(page, '[data-testid="figure-sheet"]'))) bad(`'${name}' 판과 화면이 5초 안에 멈추지 않음`);   // 판이 올라오고 누른 칸까지 따라 올라간 뒤
       const file = path.join(OUT, `architecture-${name}-390.png`);
       await shoot(page, { path: file });
       shots.push(path.relative(ROOT, file));
@@ -318,16 +339,16 @@ try {
       else if (b.y < 0 || b.y + b.height > s.y) bad(`'${title}' 칸이 판에 가림 (${JSON.stringify({ s, b })})`);
     };
 
-    const order = FIGURE.flow.flatMap((r) => (r === "types" ? [] : r.group ?? r)).join(" ");
+    const order = FIGURE.sections[0].flow.flatMap((r) => (r === "types" ? [] : r.group ?? r)).join(" ");
     if ((await ids(steps)) !== order) bad(`단계 차례가 자료와 다름 (${await ids(steps)})`);
-    if ((await ids(types)) !== FIGURE.types.map((x) => x.key).join(" ")) bad(`유형 차례가 자료와 다름 (${await ids(types)})`);
-    if ((await ids(page.getByTestId("figure-common"))) !== FIGURE.common.map((x) => x.id).join(" ")) bad("'모든 단계 공통' 줄이 자료와 다름");
+    if ((await ids(types)) !== FIGURE.sections[0].types.map((x) => x.key).join(" ")) bad(`유형 차례가 자료와 다름 (${await ids(types)})`);
+    if ((await ids(page.getByTestId("figure-common"))) !== FIGURE.common.flatMap((c) => c.items).map((x) => x.id).join(" ")) bad("'모든 단계 공통' 줄이 자료와 다름");
     if (await sheet.isVisible()) bad("누르기 전인데 판이 떠 있음");
 
     // '저장'을 누른 모습: 한 줄 요약, 건너뛴 단계, 판
     await type("store").click();
     await photo("store");
-    const store = FIGURE.paths.store;
+    const store = FIGURE.sections[0].paths.store;
     if ((await type("store").getAttribute("aria-pressed")) !== "true") bad("'저장'을 눌러도 골라지지 않음");
     if ((await page.getByTestId("figure-summary").textContent()) !== store.summary) bad(`요약이 '${store.summary}' 가 아님 (${await page.getByTestId("figure-summary").textContent()})`);
     if ((await steps.filter({ hasText: "건너뜀" }).count()) !== store.skip.length) bad("건너뛴 단계 수가 자료와 다름");
@@ -352,7 +373,7 @@ try {
       ghOverrides.set(FIGURE_PATH, { status: 500, body: { message: "Server Error" } });
       try { await state.filter({ hasText: "지금은 못 읽음 · 마지막으로 읽은 내용" }).waitFor({ timeout: 25000 }); } catch { bad("다시 읽기에 실패해도 '지금은 못 읽음' 이 없음"); }
       if (!(await sheet.getByText("최대 1시간 30분").count())) bad("다시 읽기에 실패하자 마지막으로 읽은 내용이 사라짐");
-      for (const [answer, why] of [[{ status: 500, body: {} }, "GitHub 오류 500"], [{ status: 404, body: {} }, "자료 파일 없음"], [{ status: 200, body: contentsBody({ ...FIGURE, v: 3 }) }, "v가 1이나 2가 아님"]]) {
+      for (const [answer, why] of [[{ status: 500, body: {} }, "GitHub 오류 500"], [{ status: 404, body: {} }, "자료 파일 없음"], [{ status: 200, body: contentsBody({ ...FIGURE, v: 3 }) }, "v가 2가 아님"]]) {
         ghOverrides.set(FIGURE_PATH, answer);
         await page.reload();
         try { await state.filter({ hasText: `엔진 구조 읽기 실패 · ` }).filter({ hasText: why }).waitFor({ timeout: 15000 }); } catch { bad(`못 읽었는데 '엔진 구조 읽기 실패 · …${why}' 가 없음`); continue; }
@@ -597,44 +618,20 @@ try {
         const box = await tog(n).boundingBox();
         if (!box || box.height < 44) problems.push(`[architecture] '${n}' 머리 버튼 높이 ${box?.height}px < 44px`);
       }
-      if (await page.getByText("둘째구조 글과 표 시험", { exact: false }).count()) problems.push("[architecture] 접힌 상태인데 섹션 머리 '둘째구조 글과 표 시험' 이 보임");
-      if ((await noteOf("orch-second")) !== "둘째 프로젝트의 시험용 구조 문서") problems.push(`[architecture] orch-second purpose 가 다름 (${await noteOf("orch-second")})`);
-      if (!(await noteOf("orch-third")).startsWith("구조 문서 없음")) problems.push(`[architecture] orch-third 문구가 '구조 문서 없음' 이 아님 (${await noteOf("orch-third")})`);
+      if ((await cardOf("orch-second").locator('[data-testid="figure-step"]').count()) !== 0) problems.push("[architecture] 접힌 상태인데 둘째 프로젝트의 그림이 보임");
+      if ((await noteOf("orch-second")) !== PROJECT_FIGURE.hint) problems.push(`[architecture] orch-second 문구가 그림의 hint 가 아님 (${await noteOf("orch-second")})`);
+      if ((await noteOf("orch-third")) !== "구조 문서 없음(docs/figure.json)") problems.push(`[architecture] orch-third 문구가 '구조 문서 없음(docs/figure.json)' 이 아님 (${await noteOf("orch-third")})`);
       if (!(await noteOf("orch-fourth")).startsWith("구조 읽기 실패")) problems.push(`[architecture] orch-fourth 문구가 '구조 읽기 실패' 가 아님 (${await noteOf("orch-fourth")})`);
       if (!/text-danger/.test((await cardOf("orch-fourth").getByTestId("arch-note").getAttribute("class")) ?? "")) problems.push("[architecture] 구조 읽기 실패 문구가 danger 색이 아님");
-      // orch-second 를 펼친다: 섹션 2개, 표, svg, 글자는 같은 g 의 rect 안
+      // orch-second 를 펼친다: 그림이 나온다
       await tog("orch-second").click();
       const sec2 = cardOf("orch-second");
-      try { await sec2.locator("svg[role=img]").waitFor({ timeout: 10000 }); } catch { problems.push("[architecture] orch-second 를 펼쳐도 svg[role=img] 가 없음"); }
-      if ((await sec2.locator("section").count()) !== 2) problems.push(`[architecture] orch-second 섹션이 2개가 아님 (${await sec2.locator("section").count()})`);
-      if ((await sec2.locator("table").count()) !== 1) problems.push("[architecture] orch-second 표가 1개가 아님");
-      if ((await sec2.locator("svg[role=img]").getAttribute("aria-label")) !== "둘째구조 시험 그림") problems.push("[architecture] 다이어그램 aria-label 이 다름");
-      if ((await sec2.locator("svg[role=img] g").count()) !== 4) problems.push(`[architecture] 다이어그램 상자(g)가 4개가 아님 (${await sec2.locator("svg[role=img] g").count()})`);
-      if ((await sec2.locator("svg[role=img] polyline").count()) !== 3) problems.push("[architecture] 다이어그램 화살표가 3개가 아님");
-      const bad = await sec2.locator("svg[role=img]").evaluate((svg) => {
-        const out = [];
-        let withText = 0;
-        svg.querySelectorAll("g").forEach((g, i) => {
-          const rect = g.querySelector("rect"), r = rect.getBBox();
-          g.querySelectorAll("text").forEach((t) => {
-            withText++;
-            const b = t.getBBox();
-            if (b.x < r.x - 0.5 || b.y < r.y - 0.5 || b.x + b.width > r.x + r.width + 0.5 || b.y + b.height > r.y + r.height + 0.5) out.push(`상자 ${i + 1}: 글자 ${JSON.stringify(t.textContent)} (${b.x.toFixed(1)},${b.y.toFixed(1)},${b.width.toFixed(1)}×${b.height.toFixed(1)}) 가 상자 (${r.x},${r.y},${r.width}×${r.height}) 밖`);
-          });
-        });
-        if (withText !== 3) out.push(`글자가 있는 줄이 3개가 아님 (${withText}): 폭 16 상자와 높이 18 상자는 글자가 없어야 함`);
-        return out;
-      });
-      for (const b of bad) problems.push(`[architecture] ${b}`);
-      const narrow = await sec2.locator("svg[role=img] g").nth(1).locator("text").allTextContents();
-      if (narrow.join("") !== "좁…") problems.push(`[architecture] 좁은 상자(w 40) 글자가 '좁…' 이 아님 (${narrow.join("|")})`);
+      try { await sec2.locator('[data-testid="figure-step"]').first().waitFor({ timeout: 10000 }); } catch { problems.push("[architecture] orch-second 를 펼쳐도 그림이 안 나옴"); }
       const syncOpen = () => page.evaluate(() => localStorage.getItem("orch.arch.open"));
       for (const w of WIDTHS) {
         await page.setViewportSize({ width: w, height: 844 });
         await page.waitForTimeout(150);
         if (await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)) problems.push(`[architecture-expanded] ${w}px 에서 가로 넘침`);
-        const cell = await sec2.locator("td").filter({ hasText: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd" }).evaluate((td) => ({ r: td.getBoundingClientRect().right, tr: td.closest("table").getBoundingClientRect().right, vw: document.documentElement.clientWidth, sw: td.scrollWidth, cw: td.clientWidth }));
-        if (cell.r > cell.vw || cell.r > cell.tr + 0.5 || cell.sw > cell.cw + 1) problems.push(`[architecture-expanded] ${w}px 에서 긴 단일 문자열 칸이 넘침 (${JSON.stringify(cell)})`);
         const file = path.join(OUT, `architecture-expanded-${w}.png`);
         await shoot(page, { path: file, fullPage: true });
         shots.push(path.relative(ROOT, file));
@@ -646,7 +643,7 @@ try {
       try { await page.waitForFunction(() => document.querySelector('[data-testid="arch-project-orch-second"] [data-testid="arch-toggle"]')?.getAttribute("aria-expanded") === "true", null, { timeout: 15000 }); }
       catch { problems.push("[architecture] 새로고침 뒤 orch-second 펼침이 유지되지 않음"); }
       if ((await tog("orch-third").getAttribute("aria-expanded")) !== "false") problems.push("[architecture] 새로고침 뒤 펼치지 않은 카드가 펼쳐져 있음");
-      // docs/figure.json이 생긴 프로젝트: 옛 글 대신 엔진과 같은 방식의 그림이 나오고, 칸마다 제 판이 뜬다.
+      // docs/figure.json이 생긴 프로젝트(셋째): 안내 글 대신 엔진과 같은 방식의 그림이 나오고, 칸마다 제 판이 뜬다.
       await tog("orch-second").click();
       const third = cardOf("orch-third"), panel = third.getByTestId("figure-sheet"), figurePath = `/repos/${REPO3}/contents/docs/figure.json`, badFigure = (what) => problems.push(`[project-figure] ${what}`);
       try {
@@ -681,7 +678,7 @@ try {
       const snap = async (name) => { fs.mkdirSync(OUT, { recursive: true }); const file = path.join(OUT, name); await shoot(page, { path: file }); shots.push(path.relative(ROOT, file)); };
       /** 판이 열려 있을 때: 하단 탭을 가리지 않고, 닫기가 44px 이상이고, 가로로 넘치지 않는다. */
       const checkSheet = async (what) => {
-        await page.waitForTimeout(400);   // 판이 올라오는 움직임(.2초)이 끝난 뒤에 잰다
+        if (!(await settled(page, '[data-testid="orch-sheet"]'))) problems.push(`[projects] ${what} 판과 화면이 5초 안에 멈추지 않음`);   // 판이 올라오고 화면이 멈춘 뒤에 잰다
         const [s, n, x] = [await sheet.boundingBox(), await nav.boundingBox(), await sheet.getByRole("button", { name: "닫기" }).boundingBox()];
         if (!s || !n || s.y + s.height > n.y + 1) problems.push(`[projects] ${what} 판이 하단 탭을 가리거나 안 보임`);
         if (!x || x.width < 44 || x.height < 44) problems.push(`[projects] ${what} 판의 닫기가 44px 미만 (${x?.width}x${x?.height})`);
@@ -697,6 +694,7 @@ try {
         await loc.click();
         try { await sheet.waitFor({ state: "visible", timeout: 5000 }); } catch { problems.push(`[projects] ${what} 를 눌러도 판이 안 뜸`); return false; }
         if ((await loc.getAttribute("aria-expanded")) !== "true") problems.push(`[projects] ${what} 의 aria-expanded 가 true 가 아님`);
+        if (!(await settled(page, '[data-testid="orch-sheet"]'))) problems.push(`[projects] ${what} 판과 화면이 5초 안에 멈추지 않음`);   // 찍기 전에 부드러운 스크롤이 끝난 것을 확인
         return true;
       };
       // 구현 중 작업: 유형 칩(화면), 단계 7개(지난 것 체크 · 구현 옆 '진행 중'), '수정 0번', 진행 기록

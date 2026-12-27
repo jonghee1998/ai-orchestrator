@@ -129,7 +129,7 @@
         "docs/ORCH_MANUAL.md",
         "docs/NEW_PROJECT.md"
       ],
-      "why": "roadmap.json·architecture.json 형식 설명"
+      "why": "roadmap.json·figure.json 형식 설명"
     }
   ],
   "screensSkipPaths": [

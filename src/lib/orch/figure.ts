@@ -55,20 +55,12 @@ function must(ok: boolean, why: string): asserts ok {
   if (!ok) throw new FigureFormatError(`figure.json 형식 오류: ${why}`);
 }
 
-/** 엔진이 v2로 내보내기 전의 자료(구역 하나, 유형 여럿 고르기)를 v2로 옮긴다. */
-const fromV1 = (f: Obj): Obj => ({
-  v: 2, title: "엔진 흐름", who: f.who,
-  sections: [{ name: "", note: "", pick: "many", types: f.types, steps: f.steps, flow: f.flow, back: f.back, paths: isObj(f.paths) ? { "": { skip: [], summary: "변경 유형을 누르면 분류 기준과 해당 경로 표시" }, ...f.paths } : f.paths }],
-  common: [{ name: "모든 단계 공통", items: f.common }],
-});
-
 /** 자료를 확인해 돌려준다. 그릴 수 없는 모양이면 까닭을 적은 FigureFormatError. */
 export function parseFigure(text: string): Figure {
   let f: unknown = null;
   try { f = JSON.parse(text); } catch { must(false, "JSON이 아님"); }
   must(isObj(f), "객체가 아님");
-  if (f.v === 1) f = fromV1(f);
-  must(isObj(f) && f.v === 2, "v가 1이나 2가 아님");
+  must(isObj(f) && f.v === 2, "v가 2가 아님");
   const who = f.who, off = f.off;
   must(isObj(who) && Object.keys(who).length === WHO.length && WHO.every((k) => typeof who[k] === "string"), "who");
   must(typeof f.title === "string" && [f.hint, off].every((v) => v === undefined || typeof v === "string"), "title·hint·off");

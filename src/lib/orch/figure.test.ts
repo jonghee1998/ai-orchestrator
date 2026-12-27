@@ -48,7 +48,8 @@ test("구조 그림: 그릴 수 없는 자료는 까닭을 적어 막고, 다시
   const broken = (change: (f: Figure) => unknown) => { const f = sample(); change(f); return JSON.stringify(f); };
   for (const [text, why] of [
     ["<html>", /JSON이 아님/], ["[]", /객체가 아님/],
-    [broken((f) => Object.assign(f, { v: 3 })), /v가 1이나 2가 아님/],
+    [broken((f) => Object.assign(f, { v: 3 })), /v가 2가 아님/],
+    [broken((f) => Object.assign(f, { v: 1 })), /v가 2가 아님/],   // 옛 v1은 바꿔 읽지 않는다
     [broken((f) => f.sections[0].flow.push(["ghost"])), /flow의 단계 'ghost'가 steps에 없음/],
     [broken((f) => { f.sections[0].back!.to = "ghost"; }), /back의 단계 'ghost'가 steps에 없음/],
     [broken((f) => { delete f.sections[0].paths!["see,do"]; }), /paths에 'see,do'가 없음/],

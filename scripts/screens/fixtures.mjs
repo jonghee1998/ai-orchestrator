@@ -6,8 +6,8 @@ import { writeMarker } from "../lib/markers.mjs";   // 2.159.0 표식은 엔진�
 
 export const REPO = "example/orch-screens";
 export const REPO2 = "example/orch-second"; // 두 번째 가짜 저장소: 여러 저장소에 걸친 '지금 일하는 AI' 예시용
-export const REPO3 = "example/orch-third"; // 구조 탭 전용 가짜 저장소: docs/architecture.json 404 → '구조 문서 없음'
-export const REPO4 = "example/orch-fourth"; // 구조 탭 전용 가짜 저장소: docs/architecture.json 조회 500 → '구조 읽기 실패'
+export const REPO3 = "example/orch-third"; // 구조 탭 전용 가짜 저장소: docs/figure.json 404 → '구조 문서 없음'
+export const REPO4 = "example/orch-fourth"; // 구조 탭 전용 가짜 저장소: docs/figure.json 조회 500 → '구조 읽기 실패'
 /** 구조 탭 그림의 자료: 엔진이 내보내는 engine/figure.json 과 같은 모양(figure.json). 상황판은 허브의 engine-live 갈래에서 읽는다. */
 export const FIGURE = JSON.parse(fs.readFileSync(new URL("./figure.json", import.meta.url), "utf8"));
 /** 프로젝트 그림의 자료(그 저장소의 docs/figure.json)와 같은 모양. 화면이 그리는 모양을 하나씩 다 담았다. */
@@ -155,33 +155,10 @@ function secondRepoFixtures(iso, now, usage) {
     ],
   };
   const roadmapContent = { type: "file", encoding: "base64", content: Buffer.from(JSON.stringify(roadmap)).toString("base64") };
-  // 구조 문서(docs/architecture.json): 섹션 2개(text+table / diagram). 긴 단일 문자열 칸(40자), 글자가 길어 말줄임되는 상자,
-  // 좁은 상자(w 40), 말줄임표도 안 들어가는 상자(w 16), 낮은 상자(h 18)를 일부러 넣었다.
-  const architecture = {
-    version: 1,
-    purpose: "둘째 프로젝트의 시험용 구조 문서",
-    sections: [
-      { no: "01", kicker: "개요", title: "둘째구조 글과 표 시험", blocks: [
-        { type: "text", lines: ["둘째구조 첫 문장입니다.", "둘째구조 둘째 문장입니다."] },
-        { type: "table", head: ["이름", "설명"], rows: [["둘째구조 칸", "짧은 설명"], ["ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd", "긴 단일 문자열 칸"]] },
-      ] },
-      { no: "02", kicker: "흐름", title: "둘째구조 그림 시험", blocks: [
-        { type: "diagram", width: 300, height: 160, label: "둘째구조 시험 그림", caption: "범례: 진한 상자는 좁은 상자",
-          boxes: [
-            { x: 10, y: 10, w: 130, h: 44, lines: ["둘째구조 수집", "원본 데이터를 모으는 아주 긴 단계 이름"], tone: "accent" },
-            { x: 10, y: 100, w: 40, h: 44, lines: ["좁은 상자 글자"], tone: "deep" },
-            { x: 100, y: 100, w: 16, h: 44, lines: ["가"], tone: "plain" },
-            { x: 160, y: 110, w: 120, h: 18, lines: ["낮은 상자"], tone: "plain" },
-          ],
-          arrows: [{ points: [[75, 54], [75, 80], [30, 80], [30, 100]] }, { points: [[75, 54], [75, 80], [108, 80], [108, 100]] }, { points: [[140, 32], [220, 32], [220, 110]] }] },
-      ] },
-    ],
-  };
-  const architectureContent = { type: "file", encoding: "base64", content: Buffer.from(JSON.stringify(architecture, null, 2)).toString("base64") };
   return (method, url) => {
     if (method !== "GET") return null;
     const p = url.pathname, q = url.searchParams;
-    if (p === `/repos/${REPO2}/contents/docs/architecture.json`) return { status: 200, body: architectureContent };
+    if (p === `/repos/${REPO2}/contents/docs/figure.json`) return { status: 200, body: contentsBody(PROJECT_FIGURE) };   // 구조 탭의 둘째 프로젝트 카드: 그림
     if (p === `/repos/${REPO2}/issues`) {
       const label = q.get("labels");
       if (label === "orch:done" && q.get("state") === "closed") return { status: 200, body: runsDone };
@@ -205,7 +182,7 @@ function secondRepoFixtures(iso, now, usage) {
 }
 
 // 구조 탭 전용 가짜 저장소 둘(example/orch-third · example/orch-fourth): 작업은 third 의 새 엔진 카드 하나뿐이고 나머지 목록은 빈 응답이다.
-// docs/architecture.json 만 다르다: third 는 404(파일 없음), fourth 는 500(조회 오류). third 는 compare 도 404(배포 완료).
+// docs/figure.json 만 다르다: third 는 404(파일 없음), fourth 는 500(조회 오류). third 는 compare 도 404(배포 완료).
 function archOnlyFixtures(iso, now) {
   const { issues: [CARD], comments } = cardsOf(REPO3, now, [[41, "셋째저장소 카드 작업", "검수 중"]]);
   // 다른 탭의 기존 검사에 영향이 없도록 스위치 값은 기준 저장소(orch-screens)와 같게(Codex off), 로드맵은 빈 항목으로 둔다.
@@ -216,7 +193,7 @@ function archOnlyFixtures(iso, now) {
     const p = url.pathname;
     if (p === `/repos/${REPO3}` || p === `/repos/${REPO4}`) return NO_HOMEPAGE;
     const repo = /^\/repos\/([^/]+\/[^/]+)\//.exec(p)?.[1];
-    if (p === `/repos/${repo}/contents/docs/architecture.json`) return repo === REPO4 ? { status: 500, body: { message: "Server Error" } } : null;
+    if (p === `/repos/${repo}/contents/docs/figure.json`) return repo === REPO4 ? { status: 500, body: { message: "Server Error" } } : null;
     // third 는 새 엔진 프로젝트: 카드 하나(#41, 검수 중). 상태는 소유자 댓글에 있다.
     const label = url.searchParams.get("labels");
     if (p === `/repos/${repo}/issues`) return { status: 200, body: repo === REPO3 && url.searchParams.get("state") === "open" && label === null ? [CARD] : [] };
