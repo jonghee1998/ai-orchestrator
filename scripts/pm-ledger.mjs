@@ -190,7 +190,7 @@ export function ruleChecks({ rules, sections, sinceMs, untilMs, facts = {} }) {
       if (facts.drift.length) bad(`공통 엔진을 안 쓰는 프로젝트: ${facts.drift.join(", ")}`);
     } else if (kind === "구조-반영") {
       if (facts.checkProjects == null) { unchecked.push(r.id); continue; }
-      const hits = String(facts.checkProjects).split(" / ").filter((l) => /D4 구조 지도|U3/.test(l));
+      const hits = String(facts.checkProjects).split(" / ").filter((l) => /U3|D1 문서.*docs\/figure\.json|D3.*figure\.json 형식/.test(l));
       if (hits.length) bad(`구조 그림·화면 반영 점검 경고 ${hits.length}건`);
     } else if (kind === "보고-이유") {
       // R16: 받은 날 다음 날부터의 후보 보고만 본다(받은 날 당일 보고는 지침을 받기 전에 쓴 것일 수 있음 — 12-12 플러그인 점검).

@@ -9,7 +9,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { projectCaller, calleesOf, usesPrTarget, OLD_ENGINE_RE } from "./engine-callers.mjs";
-import { globRe, structureRootsOf, modulesOf, mentionsPath, envViolations } from "./orch/doc-sync.mjs";
+import { globRe, envViolations } from "./orch/doc-sync.mjs";
 import { engineVersion } from "./orch/changes.mjs";
 import { countApi, API } from "./orch/github.mjs";
 import { runInterpolations } from "./orch/workflow-lint.mjs";
@@ -239,7 +239,7 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
 
   // D1 필수 문서
   const docs = ["CLAUDE.md", "AGENTS.md", "docs/ORCH_MANUAL.md", "docs/PM_HANDOFF.md", "docs/roadmap.json", "docs/impact-map.json"];
-  if (!isHub) docs.push("docs/architecture.json");
+  if (!isHub) docs.push("docs/figure.json");
   const dMiss = docs.filter((f) => !exists(path.join(dir, f)));
   add("D1 문서", dMiss.length ? "FAIL" : "OK", dMiss.length ? `없음: ${dMiss.join(", ")}` : `${docs.length}개 있음`);
 
@@ -269,9 +269,12 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
   else if (!isHub && !Array.isArray(rm.v.phases)) d3.push("roadmap.json에 phases 없음");
   if (rm.ok && rm.v.auto !== undefined && !["on", "hold"].includes(rm.v.auto)) d3.push('roadmap.json의 auto는 "on"·"hold"만(그 밖의 값이면 자동 모드가 로드맵 일을 시작하지 않음)');
   if (!isHub) {
-    const ar = readJson(path.join(dir, "docs/architecture.json"));
-    if (!ar.ok) d3.push(`architecture.json ${ar.err}`);
-    else if (ar.v.version !== 1 || typeof ar.v.purpose !== "string" || !Array.isArray(ar.v.sections) || !ar.v.sections.length || !ar.v.sections.every((s, i, a) => /^\d{2}$/.test(s?.no ?? "") && (i === 0 || s.no > a[i - 1].no)) || !["00", "01"].includes(ar.v.sections[0].no)) d3.push("architecture.json 형식(version 1·purpose·섹션 번호 00 또는 01부터 오름차순) 아님");
+    // 구조는 docs/figure.json(v 2)이 설명한다. 없는 파일은 D1이 알리므로 여기서는 있는데 못 쓰는 것만 본다.
+    const fp = path.join(dir, "docs/figure.json");
+    if (exists(fp)) {
+      const fg = readJson(fp);
+      if (!fg.ok || fg.v?.v !== 2) d3.push("figure.json 형식(JSON이고 v가 2) 아님");
+    }
   }
   add("D3 로드맵·구조", d3.length ? "FAIL" : "OK", d3.length ? d3.join(", ") : "형식 맞음");
 
@@ -280,20 +283,6 @@ export function checkProject(proj, dir, registry, hubRoot = HUB_ROOT) {
   if (ruleMap.ok) {
     const dead = deadRules(trackedFiles(dir), ruleMap.v);
     add("D5 규칙 경로", dead.length ? "WARN" : "OK", dead.length ? `docs/impact-map.json — ${dead.join(" / ")}` : "규칙·화면·데이터 경로가 모두 실제 파일에 걸림");
-  }
-
-  // D4 구조 지도 (2.33.0): impact-map structureRoots의 모듈 폴더가 모두 architecture.json에 경로로 있는가.
-  // 새 모듈은 doc-sync가 반영 때 막고, 여기서는 원래부터 빠진 것과 규칙이 없는 프로젝트를 알린다.
-  if (!isHub) {
-    const im = readJson(path.join(dir, "docs/impact-map.json"));
-    const roots = im.ok ? structureRootsOf(im.v) : [];
-    if (!roots.length) add("D4 구조 지도", "WARN", "docs/impact-map.json에 structureRoots(모듈 폴더 glob, 예 \"app/*/\") 없음 — 새 모듈이 구조 문서에 들어갔는지 확인하지 못함(NEW_PROJECT.md 1장 3번)");
-    else {
-      const arch = exists(path.join(dir, "docs/architecture.json")) ? read(path.join(dir, "docs/architecture.json")) : "";
-      const mods = modulesOf(trackedFiles(dir), roots);
-      const miss = mods.filter((m) => !mentionsPath(arch, m));
-      add("D4 구조 지도", miss.length ? "WARN" : "OK", miss.length ? `docs/architecture.json에 없는 모듈 ${miss.length}개: ${miss.slice(0, 10).join(", ")}${miss.length > 10 ? " …" : ""} — '코드 지도' 표에 경로와 하는 일 추가` : `모듈 ${mods.length}개 모두 구조 문서에 있음`);
-    }
   }
 
   // U1 디자인 방법론 (화면이 있는 프로젝트)

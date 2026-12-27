@@ -80,7 +80,7 @@ test("ruleChecks: 자동 지침은 기록으로, 수동 지침은 PM이 적은 �
   assert.deepEqual(clean.violations.map((v) => v.id), ["R3"], "수동 어김 1건만");
   assert.equal(clean.counted, 6);
   assert.deepEqual(clean.unchecked, []);
-  const bad = ruleChecks({ rules, sections, sinceMs: since, untilMs: until, facts: { pmPrs: [{ number: 5, body: "고침" }, { number: 6, body: "재발 방지: x" }], plugins: [{ repo: "a/b", name: "codeburn" }], drift: ["o/old"], checkProjects: "❌ x / ⚠️ D4 구조 지도: 빠진 모듈 2개" } });
+  const bad = ruleChecks({ rules, sections, sinceMs: since, untilMs: until, facts: { pmPrs: [{ number: 5, body: "고침" }, { number: 6, body: "재발 방지: x" }], plugins: [{ repo: "a/b", name: "codeburn" }], drift: ["o/old"], checkProjects: "❌ x / ❌ D1 문서: 없음: docs/figure.json" } });
   const ids = bad.violations.map((v) => v.id);
   for (const id of ["R7", "R4", "R9", "R11", "R3"]) assert.ok(ids.includes(id), id);
   assert.match(bad.violations.find((v) => v.id === "R7").why, /#5/);

@@ -37,7 +37,7 @@ function makeProject() {
   fs.writeFileSync(path.join(d, "docs/ORCH_MANUAL.md"), `https://github.com/${reg.hub}/blob/main/docs/ORCH_MANUAL.md\n## 이 저장소 설정\n`);
   fs.writeFileSync(path.join(d, "docs/PM_HANDOFF.md"), "## 현재 상태\n## 결정한 것\n## 장애·원인\n## 다음 할 일\n");
   fs.writeFileSync(path.join(d, "docs/roadmap.json"), JSON.stringify({ setup: [], phases: [] }));
-  fs.writeFileSync(path.join(d, "docs/architecture.json"), JSON.stringify({ version: 1, purpose: "p", sections: [{ no: "01", blocks: [{ type: "table", head: ["경로", "하는 일"], rows: [["src/core", "핵심"]] }] }] }));
+  fs.writeFileSync(path.join(d, "docs/figure.json"), JSON.stringify({ v: 2, title: "p", sections: [] }));
   fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [], structureRoots: ["src/*/"] }));
   fs.mkdirSync(path.join(d, "src/core"), { recursive: true });
   fs.writeFileSync(path.join(d, "src/core/a.mjs"), "export {};\n");
@@ -78,26 +78,6 @@ test("2.231.0 [경로·없음·빈 값] D5 규칙 경로: 옮기거나 이름을
   const d = makeProject();
   fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", ...rule(["gone/**"], ["docs/ORCH_MANUAL.md"]) }));
   assert.equal(byId(checkProject(PROJ, d, reg))["D5 규칙 경로"].level, "WARN");
-});
-
-test("D4 구조 지도 (2.33.0): 구조 문서에 없는 모듈·structureRoots 없음은 WARN", () => {
-  const d = makeProject();
-  fs.mkdirSync(path.join(d, "src/tax"), { recursive: true });
-  fs.writeFileSync(path.join(d, "src/tax/t.mjs"), "export {};\n");
-  let r = byId(checkProject(PROJ, d, reg));
-  assert.equal(r["D4 구조 지도"].level, "WARN");
-  assert.match(r["D4 구조 지도"].text, /없는 모듈 1개: src\/tax/);
-  // 비슷한 이름(src/taxes)만 있으면 여전히 빠진 것으로 본다(경로 경계)
-  const archPath = path.join(d, "docs/architecture.json");
-  const archOrig = fs.existsSync(archPath) ? fs.readFileSync(archPath, "utf8") : "";
-  fs.writeFileSync(archPath, archOrig + "\n" + JSON.stringify({ rows: [["src/taxes", "세금들"]] }));
-  r = byId(checkProject(PROJ, d, reg));
-  assert.match(r["D4 구조 지도"].text, /없는 모듈 1개: src\/tax/);
-  fs.writeFileSync(archPath, archOrig);
-  fs.writeFileSync(path.join(d, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/ORCH_MANUAL.md", rules: [] }));
-  r = byId(checkProject(PROJ, d, reg));
-  assert.equal(r["D4 구조 지도"].level, "WARN");
-  assert.match(r["D4 구조 지도"].text, /structureRoots/);
 });
 
 test("U3 화면 테스트 (2.46.0): 화면 프로젝트는 화면 테스트가 모든 화면을 여는지 본다", () => {
@@ -181,11 +161,12 @@ test("2.209.0 엔진 밖에서 Claude 액션을 쓰는 파일에 토큰 절약 �
 
 test("문서·형식·CI·연결 판정 누락을 잡음", () => {
   const d = makeProject();
-  fs.rmSync(path.join(d, "docs/architecture.json"));
+  fs.rmSync(path.join(d, "docs/figure.json"));
   fs.writeFileSync(path.join(d, "docs/PM_HANDOFF.md"), "## 현재 상태\n");
   fs.writeFileSync(path.join(d, ".github/workflows/ci.yml"), "name: build\non:\n  push:\njobs:\n  test:\n");
   const r = byId(checkProject({ ...PROJ, connection: { run: null, control: null } }, d, reg));
   assert.equal(r["D1 문서"].level, "FAIL");
+  assert.match(r["D1 문서"].text, /docs\/figure\.json/);
   assert.equal(r["D2 규칙"].level, "FAIL");
   assert.match(r["D2 규칙"].text, /장애·원인/);
   assert.equal(r["E3 CI"].level, "FAIL");
@@ -209,15 +190,17 @@ test("C1 FAIL·WARN 문구는 다음 할 일(연결 판정 2·3 기록)을 안�
   assert.match(ok.text, /실행 #1 · 제어 2026-12-01/);
 });
 
-test("구조 섹션은 00(예: 수집 일정) 또는 01부터, 두 자리 오름차순", () => {
-  const d = makeProject();
-  const put = (nos) => fs.writeFileSync(path.join(d, "docs/architecture.json"), JSON.stringify({ version: 1, purpose: "p", sections: nos.map((no) => ({ no })) }));
-  put(["00", "01", "02"]);
-  assert.equal(byId(checkProject(PROJ, d, reg))["D3 로드맵·구조"].level, "OK");
-  put(["02", "01"]);
-  assert.equal(byId(checkProject(PROJ, d, reg))["D3 로드맵·구조"].level, "FAIL");
-  put(["1"]);
-  assert.equal(byId(checkProject(PROJ, d, reg))["D3 로드맵·구조"].level, "FAIL");
+test("figure.json 형식: architecture.json 없이 v 2면 D1·D3 OK, JSON이 아니거나 v가 2가 아니면 D3 FAIL", () => {
+  const d = makeProject(), fp = path.join(d, "docs/figure.json"), r = () => byId(checkProject(PROJ, d, reg));
+  assert.equal(fs.existsSync(path.join(d, "docs/architecture.json")), false);
+  assert.equal(r()["D1 문서"].level, "OK");
+  assert.equal(r()["D3 로드맵·구조"].level, "OK");
+  fs.writeFileSync(fp, "{ not json");
+  assert.equal(r()["D3 로드맵·구조"].level, "FAIL");
+  assert.match(r()["D3 로드맵·구조"].text, /figure\.json 형식/);
+  fs.writeFileSync(fp, JSON.stringify({ v: 1 }));
+  assert.match(r()["D3 로드맵·구조"].text, /figure\.json 형식/);
+  assert.equal(r()["D4 구조 지도"], undefined, "D4는 없어짐");
 });
 
 test("화면 프로젝트: 디자인 스킬이 허브와 다르면 FAIL, 같고 기준 문서가 없으면 WARN", () => {
