@@ -2,7 +2,7 @@ import "./test-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { claudeFromStream, codexQuota, readUsage, usageBody } from "./usage.mjs";
-import { codexOpen, codexStatus, normalizeLimits } from "./codex.mjs";
+import { codexStatus, normalizeLimits } from "./codex.mjs";
 
 const NOW = Date.parse("2026-12-26T12:00:00Z"), at = (h) => new Date(NOW + h * 3600_000).toISOString(), w = (pct, h) => ({ pct, resetsAt: h == null ? null : at(h) });
 
@@ -20,12 +20,6 @@ test("Codex 한도: 다 쓴 창이 여럿이면 늦은 때, 풀리는 때를 모
     [{ allowed: false, fiveHour: w(20, 2), weekly: w(40, 90) }, [true, at(2)]], [{ allowed: false }, [true, null]],
     [{ weekly: w(100, 24 * 30) }, [true, null]], [{ fiveHour: w(1, 1), byLimit: [{ id: "codex", primary: w(100, 5) }, { id: "other", primary: w(100, 9) }] }, [true, at(5)]],
   ]) { const r = codexStatus(q, NOW); assert.deepEqual([r.limited, r.limitedUntil], want, JSON.stringify(q)); }
-});
-test("Codex를 불러도 되나: 스위치, 열쇠, 로그인, 한도", () => {
-  const env = { ORCH_HAS_CODEX_KEY: "yes" }, use = (quota, needsLogin = false) => ({ codex: { quota, needsLogin } });
-  assert.equal(codexOpen(null, env, NOW), true); assert.equal(codexOpen(use({ weekly: w(40, 9) }), env, NOW), true);
-  assert.equal(codexOpen(use({ weekly: w(100, 9) }), env, NOW), false); assert.equal(codexOpen(use(null, true), env, NOW), false);
-  assert.equal(codexOpen(null, { ...env, ORCH_CODEX: "off" }, NOW), false); assert.equal(codexOpen(null, { ORCH_HAS_CODEX_KEY: "no" }, NOW), false);
 });
 test("스냅샷은 적은 그대로 다시 읽히고, 읽기에 실패하면 앞 값을 지킨다", () => {
   const read = { ok: true, ...normalizeLimits({ rateLimits: { primary: { usedPercent: 100, resetsAt: NOW / 1000 + 7200 }, secondary: { usedPercent: 30 } } }) };

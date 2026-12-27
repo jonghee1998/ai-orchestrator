@@ -1,4 +1,4 @@
-# Codex 로그인(폰에서 승인). Codex를 쓰는 곳은 허브의 셋(사용량, 아이디어 의견, 주간 회고)이라 허브에만 있다.
+# Codex 로그인(폰에서 승인). 허브의 사용량 읽기가 쓰는 로그인이다.
 #   Actions → codex-login → Run workflow. 로그인 주소와 코드는 실행 요약과 orch:usage Issue 댓글에 나온다. 15분 안에 승인한다.
 # 로그인은 시크릿 CODEX_AUTH_KEY로 암호화해 Actions 캐시에 둔다. usage.yml이 3시간마다 꺼내 쓰므로 7일 동안 안 써서 지워지는 일은 없다.
 name: codex-login

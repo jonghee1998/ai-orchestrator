@@ -335,7 +335,7 @@ test("T1 공통 도구(2.24.0): 프로젝트에 허브와 같은 공통 도구�
   assert.equal(t1().level, "OK");
   fs.rmSync(path.join(d, ".claude"), { recursive: true });
   assert.equal(t1().level, "FAIL");
-  assert.match(t1().text, /verification-loop 없음/);
+  assert.match(t1().text, /build-error-resolver.md 없음/);
   for (const t of reg.engine.commonTools) {
     fs.mkdirSync(path.dirname(path.join(d, t)), { recursive: true });
     fs.cpSync(path.join(HUB, t), path.join(d, t), { recursive: true });

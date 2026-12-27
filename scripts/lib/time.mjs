@@ -56,7 +56,6 @@ export const kstDate = (ms) => kstDay(ms);
  *   full  "2026-11-21(토) 08:00 KST"   (core.kst — 상태판·진행 기록)
  *   short "11-21(토) 14:00"            (usage.mjs 사용량 표)
  *   mdhm  "11/21 14:00"                (core 주간 잠금 이유)
- *   md    "11/21"                      (retro 부족한 날)
  *   ymdhm "2026-11-21 14:00"           (health 마지막 점검)
  */
 export function kst(ts, style = "full") {
@@ -68,7 +67,6 @@ export function kst(ts, style = "full") {
   switch (style) {
     case "short": return `${t.slice(5, 10)}(${wd}) ${t.slice(11, 16)}`;
     case "mdhm": return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
-    case "md": return `${d.getUTCMonth() + 1}/${d.getUTCDate()}`;
     case "ymdhm": return t.slice(0, 16).replace("T", " ");
     default: return `${t.slice(0, 10)}(${wd}) ${t.slice(11, 16)} KST`;
   }

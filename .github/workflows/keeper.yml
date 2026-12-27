@@ -23,7 +23,7 @@ jobs:
     timeout-minutes: 355
     permissions:
       contents: read
-      actions: write   # retro·health·usage·keeper 자기 자신 workflow_dispatch, 도는 지킴이 확인
+      actions: write   # health·usage·keeper 자기 자신 workflow_dispatch, 도는 지킴이 확인
     steps:
       - uses: actions/checkout@v4
         with:

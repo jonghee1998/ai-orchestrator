@@ -27,8 +27,6 @@
     ],
     "hubOnlyWorkflows": [
       "usage.yml",
-      "idea-review.yml",
-      "retro.yml",
       "canary.yml",
       "keeper.yml",
       "health.yml"
@@ -38,8 +36,6 @@
     ],
     "designSkill": ".claude/skills/impeccable",
     "commonTools": [
-      ".claude/skills/verification-loop",
-      ".claude/skills/tdd-workflow",
       ".claude/agents/build-error-resolver.md",
       ".claude/agents/react-build-resolver.md"
     ],

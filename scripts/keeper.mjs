@@ -3,9 +3,9 @@
 // 순찰이 거의 안 도니 놓친 이벤트·멈춘 run·대기 계획이 몇 시간씩 그대로 있었다.
 // 그래서 허브에서 잡 하나가 6시간 가까이 깨어 있으면서 20분마다 등록된 모든 저장소의 순찰을 직접 깨운다:
 //   - 등록부(docs/projects.json) 저장소마다 repository_dispatch(orch-patrol) — BOT_PAT(Contents 쓰기)로. orch.yml이 받는다.
-//   - 허브의 retro.yml·health.yml·usage.yml(3시간마다)은 workflow_dispatch — GITHUB_TOKEN(actions: write)로.
+//   - 허브의 health.yml·usage.yml(3시간마다)은 workflow_dispatch — GITHUB_TOKEN(actions: write)로.
 //   끝나기 전에 keeper.yml을 스스로 다시 부르고, 매시 cron도 꺼진 지킴이를 다시 띄운다(어느 하나만 살아도 이어짐).
-//   둘이 겹쳐 뜨면 번호가 큰 쪽이 바로 물러난다(동시 실행 그룹은 기다리는 실행을 취소로 남겨 회고 숫자를 흐리므로 쓰지 않음).
+//   둘이 겹쳐 뜨면 번호가 큰 쪽이 바로 물러난다(동시 실행 그룹은 기다리는 실행을 취소로 남기므로 쓰지 않음).
 // 엔진 시험장은 깨우지 않는다.
 //   node scripts/keeper.mjs          → 루프
 //   KEEPER_ONCE=1 node scripts/keeper.mjs → 한 번만(수동 점검)
@@ -19,7 +19,7 @@ import { kstWall } from "./lib/time.mjs";   // 2.159.0 한국 시각 한 곳
 
 export const TICK_MIN = 20;          // 순찰 깨우기 간격
 export const RUN_FOR_MIN = 340;      // 잡 시간 한도(6시간) 안에서 다음 지킴이에게 넘기는 시각
-export const RETRO_EVERY = 9;        // 9번째 깨우기마다(3시간) 회고 따라잡기
+export const CHECK_EVERY = 9;        // 9번째 깨우기마다(3시간) 건강검진과 사용량
 export const PATROL_EVENT = "orch-patrol";
 
 /** 등록부 → 순찰을 깨울 저장소 목록(시험장 제외, 중복 제거). */
@@ -114,7 +114,7 @@ export const isMorningTick = (nowMs) => { const d = kstWall(nowMs); return !!d &
 /** n번째(0부터) 깨우기에서 할 일. */
 export function tickActions(n, repos, nowMs = null) {
   const acts = repos.map((repo) => ({ kind: "patrol", repo }));
-  if (n % RETRO_EVERY === 0) acts.push({ kind: "workflow", file: "retro.yml" }, { kind: "workflow", file: "health.yml" }, { kind: "workflow", file: "usage.yml" });   // 2.47.0: 건강검진도 3시간마다. 2.219.0: 사용량도 — GitHub이 예약을 빠뜨려 12-20~23에 29번 중 11번만 돌았다
+  if (n % CHECK_EVERY === 0) acts.push({ kind: "workflow", file: "health.yml" }, { kind: "workflow", file: "usage.yml" });   // 2.47.0: 건강검진도 3시간마다. 2.219.0: 사용량도 — GitHub이 예약을 빠뜨려 12-20~23에 29번 중 11번만 돌았다
   else if (nowMs != null && isMorningTick(nowMs)) acts.push({ kind: "workflow", file: "health.yml" });   // 2.80.0: 아침 첫 깨우기
   return acts;
 }

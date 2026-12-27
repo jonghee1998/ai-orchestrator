@@ -1,5 +1,5 @@
 import "./lib/test-env.mjs";   // 바깥 ORCH_* 값에 흔들리지 않게(맨 앞)
-// 매일 건강검진(2.47.0). 2026-12 퀀트: 순찰 1~3번/일·같은 이유로 계획 10개 멈춤을 주 1회 회고 말고는 아무도 몰랐던 일의 재발 방지.
+// 매일 건강검진(2.47.0). 2026-12 퀀트: 순찰 1~3번/일·같은 이유로 계획 10개 멈춤을 아무도 몰랐던 일의 재발 방지.
 import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
@@ -180,10 +180,10 @@ test("workflow: hub-only, read-mostly permissions, daily morning cron backup, ru
   assert.match(y, /git clone -q --depth 1 "https:\/\/github\.com\/\$r"/);
   assert.match(y, /HEALTH_CLONES=/);
   assert.doesNotMatch(y, /x-access-token|github\.token[^\n]*clone/);
-  const { tickActions, RETRO_EVERY } = await import("./keeper.mjs");
+  const { tickActions, CHECK_EVERY } = await import("./keeper.mjs");
   assert.ok(tickActions(0, []).some((a) => a.file === "health.yml"));
   assert.ok(!tickActions(1, []).some((a) => a.file === "health.yml"));
-  assert.ok(tickActions(RETRO_EVERY, []).some((a) => a.file === "health.yml"));
+  assert.ok(tickActions(CHECK_EVERY, []).some((a) => a.file === "health.yml"));
 });
 
 // 2.88.0 사용자 결정 9: 지킴이 [설정] Issue(🔴 열린 알림)와 건강검진 🟡 줄이 같은 차이를 두 번 알렸다.

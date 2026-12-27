@@ -82,18 +82,5 @@ export function commentMarkers(comments, kind, { trust = null, accept = null } =
   return out;
 }
 
-/** commentMarkers의 마지막(가장 최근 유효값). 없으면 null. */
-export function lastMarker(comments, kind, opts = {}) {
-  const all = commentMarkers(comments, kind, opts);
-  return all[all.length - 1] ?? null;
-}
-
-/** 첫 유효 kind 표식을 새 값으로 바꾼 글. 표식이 없으면 그대로(String.replace와 같음). */
-export function replaceMarker(text, kind, obj) {
-  const s = asText(text);
-  const m = markerSpans(s, kind)[0];
-  return m ? s.slice(0, m.start) + writeMarker(kind, obj) + s.slice(m.end) : s;
-}
-
 /** Actions 봇이 쓴 글인가. 공개 저장소라 누구나 같은 모양의 글을 달 수 있어, 이 봇의 글만 믿는다. */
 export const isActionsBot = (user) => !!user && Number(user.id) === 41898282 && user.type === "Bot";
