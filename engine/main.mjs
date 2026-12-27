@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // 카드 한 장이 지나는 길. 워크플로(next.yml)의 잡마다 하나씩 부른다.
-//   desk → (prep → make) → publish → review ×2 → settle
+//   desk → (prep → make) → publish → review → settle
 import fs from "node:fs";
 import path from "node:path";
 import { github } from "./gh.mjs";
 import { parseCard } from "./card.mjs";
-import { MOST, REASONS, route, reviewersOf } from "./scope.mjs";
+import { MOST, REASONS, needsReview, route } from "./scope.mjs";
 import { FIX, PRECHECK, claude, left, startClock, talk } from "./claude.mjs";
 import { mask } from "./codex.mjs";
 import { OUT, pay, spentOf } from "./meter.mjs";
@@ -34,13 +34,15 @@ async function load(gh) {
 }
 const answersOf = (card, s) => raise(card.answers, { answers: s?.answers });
 
-/** 이 카드를 아직 봐야 하는 검수들. */
-const reviewers = (card, s) => reviewersOf({ ...s, answers: answersOf(card, s) });
-/** 이번에 낸 것의 검수를 마감한다: 볼 검수가 모두 끝까지 봤으면 이 카드는 본 것이고, 판정은 비운다. */
+/** 이 카드를 아직 검수해야 하나. */
+const toReview = (card, s) => needsReview({ ...s, answers: answersOf(card, s) });
+const whole = (v) => v?.unseen.length === 0;   // 끝까지 본 판정
+/** next.yml의 검수 자리 목록. */
+const seatsFor = (go) => (go ? "[1]" : "[]");
+/** 이번에 낸 것의 검수를 마감한다: 끝까지 봤으면 이 카드는 본 것이고, 판정은 비운다. */
 function closeLook(card, s) {
-  const need = reviewers(card, s);
-  if (need.length && need.every((w) => s.verdicts?.[w]?.unseen.length === 0)) s.checked = true;
-  delete s.verdicts;
+  if (toReview(card, s) && whole(s.verdict)) s.checked = true;
+  delete s.verdict;
 }
 
 const steps = {
@@ -116,9 +118,9 @@ const steps = {
 
   /** 새 컴퓨터에서 다시 걸러 올린다. 만든 AI가 돌던 자리에는 GitHub 쓰기 토큰이 없다. */
   async publish() {
-    const gh = github(), { card, state: s, stopped } = await load(gh), stop = () => out({ go: false, who: "[]" });
+    const gh = github(), { card, state: s, stopped } = await load(gh), stop = () => out({ go: false, who: seatsFor(false) });
     if (stopped || !s) return stop();
-    if (env.PHASE === "check") return out({ go: true, who: JSON.stringify(reviewers(card, s).filter((w) => s.verdicts?.[w]?.unseen.length !== 0)) });
+    if (env.PHASE === "check") return out({ go: true, who: seatsFor(toReview(card, s) && !whole(s.verdict)) });
     const r = readJson(path.join(OUT, "result.json")); await remember(gh, pay(s));
     if (!r) { await goOn(gh, n, s, { phase: "make", where: "lost", why: "만드는 자리가 결과를 못 남기고 끝남" }); return stop(); }
     if (r.more) s.more = r.more;
@@ -163,51 +165,46 @@ const steps = {
     s.untouched = !!r.reused && s.reuse === "moved";
     if (s.untouched && s.ok.final) s.ok.final = s.sha;
     delete s.reuse;
-    const who = reviewers(card, s);
-    Object.assign(s, { phase: who.length ? "check" : "settle", done, returns: (s.returns ?? 0) + (r.returns ?? 0), lines });
+    const look = toReview(card, s);
+    Object.assign(s, { phase: look ? "check" : "settle", done, returns: (s.returns ?? 0) + (r.returns ?? 0), lines });
     const body = prBody(card, done);
     const pr = (await gh.get(`/pulls?state=open&head=${owner}:${branchOf(n)}`))[0];
     s.pr = pr ? (await gh.patch(`/pulls/${pr.number}`, { body }), pr.number) : (await gh.post("/pulls", { title: `${card.title} (#${n})`, head: branchOf(n), base: "main", body })).number;
     note(s, `${s.round}번째로 냄: 파일 ${files.length}개, +${s.lines.add} −${s.lines.del} (PR #${s.pr})`);
     await saveState(gh, n, s);
-    out({ go: true, who: JSON.stringify(who) });
+    out({ go: true, who: seatsFor(look) });
   },
 
   async review() {
-    const { card, state: s } = await load(github()), who = Number(env.WHO), base = git(["merge-base", "origin/main", "HEAD"]).trim();
+    const { card, state: s } = await load(github()), base = git(["merge-base", "origin/main", "HEAD"]).trim();
     fs.mkdirSync(".orch", { recursive: true });
-    const file = ".orch/verdict.json", had = s.verdicts?.[who];   // 앞서 본 데까지는 다시 보지 않는다
-    if (had && !had.unseen.length) return;
-    const r = await talk("review", reviewPrompt({ ...card, answers: s.answers }, who, { base, done: s.done, findings: s.round > 1 ? s.findings : [], unseen: had?.unseen }), file, { minutes: left("review"), wrap: wrapPrompt(file, 'findings와 notes에는 지금까지 확인한 것만, "unseen": ["아직 못 본 것"]에는 남은 것을') });
+    const file = ".orch/verdict.json", had = s.verdict;   // 앞서 본 데까지는 다시 보지 않는다
+    if (whole(had)) return;
+    const r = await talk("review", reviewPrompt({ ...card, answers: s.answers }, { base, done: s.done, findings: s.round > 1 ? s.findings : [], unseen: had?.unseen }), file, { minutes: left("review"), wrap: wrapPrompt(file, 'findings와 notes에는 지금까지 확인한 것만, "unseen": ["아직 못 본 것"]에는 남은 것을') });
     const v = readJson(file), list = (x) => (Array.isArray(x) ? x : []);
-    save(`verdict-${who}.json`, { ...(Array.isArray(v?.findings) ? { findings: [...list(had?.findings), ...v.findings], notes: [...list(had?.notes), ...list(v.notes)], unseen: list(v.unseen).map(String) } : {}), by: `${nameOf(r.by)}${r.passed ? `(${r.passed})` : ""}`, until: r.until });
+    save("verdict.json", { ...(Array.isArray(v?.findings) ? { findings: [...list(had?.findings), ...v.findings], notes: [...list(had?.notes), ...list(v.notes)], unseen: list(v.unseen).map(String) } : {}), by: `${nameOf(r.by)}${r.passed ? `(${r.passed})` : ""}`, until: r.until });
   },
 
   async settle() {
     const gh = github(), first = await load(gh), s = first.state, card = first.card;
     if (first.stopped || !s?.sha) return;
-    const a = answersOf(card, s), r = route(a), need = reviewers(card, s);
-    s.verdicts ??= {}; await remember(gh, pay(s));
-    let until = 0;
-    for (const w of need) {
-      const v = readJson(path.join(OUT, `verdict-${w}.json`));
-      until = Math.max(until, v?.until ?? 0);
-      if (v?.findings) s.verdicts[w] = { findings: v.findings, notes: v.notes, unseen: v.unseen, by: v.by };
-    }
-    const verdicts = need.map((w) => s.verdicts[w]), whole = verdicts.filter((v) => v && !v.unseen.length).length;
-    if (whole < need.length) {
-      if (until) { s.until = until; s.held = Date.now(); note(s, `검수 중 사용량 한도. ${kst(until)}에 풀리면 이어서 해요`); return saveState(gh, n, s); }
-      return goOn(gh, n, s, { phase: "check", why: "검수가 안 끝나 남은 데부터 이어서 봄", ...(verdicts.every(Boolean) ? { left: verdicts.flatMap((v) => v.unseen) } : { size: verdicts.filter(Boolean).length }) });
+    const a = answersOf(card, s), r = route(a), need = toReview(card, s);
+    await remember(gh, pay(s));
+    const got = need && readJson(path.join(OUT, "verdict.json"));
+    if (got?.findings) s.verdict = { findings: got.findings, notes: got.notes, unseen: got.unseen, by: got.by };
+    const verdict = need ? s.verdict : { findings: [], notes: [], unseen: [] };
+    if (!whole(verdict)) {
+      if (got?.until) { s.until = got.until; s.held = Date.now(); note(s, `검수 중 사용량 한도. ${kst(got.until)}에 풀리면 이어서 해요`); return saveState(gh, n, s); }
+      return goOn(gh, n, s, { phase: "check", why: "검수가 안 끝나 남은 데부터 이어서 봄", left: verdict?.unseen });
     }
     const ci = await waitCi(gh, s);
     if (ci.moved) return moved(gh, s);
     if (ci.open) return goOn(gh, n, s, { phase: "settle", where: "ci", why: ci.open, size: ci.size });
     const now = await load(gh);   // 기다리는 동안 멈추거나 취소하셨을 수 있다
     if (now.stopped) return;
-    const findings = verdicts.flatMap((v) => v.findings).filter((f) => REASONS[f?.reason]).map((f) => `[${REASONS[f.reason]}] ${f.where ?? ""} ${f.what}`);
-    s.notes = [...(s.notes ?? []), ...verdicts.flatMap((v) => [...(v.notes ?? []), ...v.findings.filter((f) => !REASONS[f?.reason]).map((f) => f?.what)])].filter(Boolean).map((x) => String(x).slice(0, 300)).slice(-12);
-    const looked = [...new Set(verdicts.map((v) => v.by))].join(", ");   // 누가 봤나
-    if (need.length) note(s, findings.length ? `검수에서 ${findings.length}개로 돌아옴: ${[...new Set(findings.map((f) => /\[(.+?)\]/.exec(f)[1]))].join(", ")} · ${looked}` : `검수 통과 · ${looked}`);
+    const findings = verdict.findings.filter((f) => REASONS[f?.reason]).map((f) => `[${REASONS[f.reason]}] ${f.where ?? ""} ${f.what}`);
+    s.notes = [...(s.notes ?? []), ...(verdict.notes ?? []), ...verdict.findings.filter((f) => !REASONS[f?.reason]).map((f) => f?.what)].filter(Boolean).map((x) => String(x).slice(0, 300)).slice(-12);
+    if (need) note(s, findings.length ? `검수에서 ${findings.length}개로 돌아옴: ${[...new Set(findings.map((f) => /\[(.+?)\]/.exec(f)[1]))].join(", ")} · ${verdict.by}` : `검수 통과 · ${verdict.by}`);
     if (!ci.ok) note(s, `자동 검사 실패: ${ci.names.join(", ")}`);
     if (findings.length || !ci.ok) {
       s.findings = findings; s.ci = ci.ok ? "" : ci.log; s.fails = [...(s.fails ?? []), { round: s.round, review: findings, ci: ci.names }];
@@ -217,7 +214,7 @@ const steps = {
     s.findings = []; s.ci = ""; passed(s, "check", "ci", "lost");
     if (s.ok.final !== s.sha) {   // 합치기 전 물음은 한 번에: 달라진 사진과 되돌리기 어려운 일
       const shot = await compare(gh, ci.run, s.base), photo = shot.changed.length && (shot.base || a.see);
-      if (!photo && a.see && !r.reviewers) {   // 사진으로 볼 수 없으니 검수로 본다
+      if (!photo && a.see && !r.review) {   // 사진으로 볼 수 없으니 검수로 본다
         s.answers = { ...a, do: true }; note(s, "사진에 달라진 것이 안 찍혀 검수로 봄");
         return wake(gh, n, s, "check");
       }

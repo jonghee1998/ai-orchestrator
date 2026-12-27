@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { decide, desk } from "../desk.mjs";
 import { ask, finalText, newState, readState, render } from "../state.mjs";
-import { reviewersOf } from "../scope.mjs";
+import { needsReview } from "../scope.mjs";
 import { CARD } from "./fixture.mjs";
 
 const NOW = 1e12, st = (o) => ({ ...newState(NOW - 1e6), ...o });
@@ -119,11 +119,11 @@ test("앞서 붙은 시작 라벨은 새 물음의 답이 되지 않는다", asy
 });
 test("AI가 새로 손댔으면 다시 검수한다", () => {
   const answers = { see: false, do: true, store: false, risk: false };
-  assert.deepEqual(reviewersOf({ answers }), [1, 2]);
-  assert.deepEqual(reviewersOf({ answers, untouched: true }), [1, 2]);   // 한 번도 안 봤으면 손대지 않았어도 본다
-  assert.deepEqual(reviewersOf({ answers, checked: true }), [1]);
-  assert.deepEqual(reviewersOf({ answers, checked: true, untouched: true }), []);
-  assert.deepEqual(reviewersOf({ answers: { ...answers, do: false } }), []);
+  assert.deepEqual(needsReview({ answers }), true);
+  assert.deepEqual(needsReview({ answers, untouched: true }), true);   // 한 번도 안 봤으면 손대지 않았어도 본다
+  assert.deepEqual(needsReview({ answers, checked: true }), true);
+  assert.deepEqual(needsReview({ answers, checked: true, untouched: true }), false);
+  assert.deepEqual(needsReview({ answers: { ...answers, do: false } }), false);
 });
 test("도중에 끊긴 실행은 처음부터가 아니라 끊긴 자리만 다시 돌린다", async () => {
   const past = (started) => [{ id: 8, display_title: "desk" }, { id: 7, display_title: "card #1 make", status: "completed", conclusion: "failure", run_started_at: new Date(started).toISOString() }];

@@ -15,26 +15,28 @@ const write = (f, t) => `fs.writeFileSync(${JSON.stringify(f)}, ${JSON.stringify
 const at = (o) => ({ ...newState(Date.now()), ...o }), START = { body: WORK, files, state: at() };
 const FOUND = { findings: [{ reason: 1, where: "a:1", what: "안 됨" }], notes: [], unseen: [] };
 
-test("화면 일인데 사진에 달라진 것이 안 찍히면 검수 둘이 보고, 그 결과 없이는 합치지 않는다", () => {
+test("화면 일인데 사진에 달라진 것이 안 찍히면 검수가 보고, 그 결과 없이는 합치지 않는다", () => {
   const w = world({ body: CARD, files, state: at({ phase: "settle", pr: 5, done: DONE, lines: {}, who: [] }) });
   w.set({ comments: w.hub.comments.map((c) => ({ ...c, body: c.body.replace('"v":1', `"v":1,"sha":"${w.git("origin", "rev-parse", "main")}"`) })) });
   assert.ok(w.step("settle", { env: { PHASE: "settle" } }).ok);
   assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches check");
-  assert.deepEqual(w.step("publish", { env: { PHASE: "check" } }).out, { go: "true", who: "[1,2]" });
-  w.leave("verdict-1.json", FOUND); w.leave("verdict-2.json", { ...FOUND, findings: [] });
+  assert.deepEqual(w.step("publish", { env: { PHASE: "check" } }).out, { go: "true", who: "[1]" });
+  w.leave("verdict.json", FOUND);
   w.step("settle", { env: { PHASE: "check" } });
   assert.ok(!w.hub.log.some((l) => l.includes("/merge")), "검수 결과를 안 읽고 합침");
   assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches make");
 });
-test("다시 고친 뒤에는 검수 하나만 부르고, 이미 끝난 검수는 다시 부르지 않는다", () => {
+test("다시 고친 뒤에도 검수하고, 이미 끝난 검수는 다시 부르지 않는다", () => {
   const w = world({ ...START, state: at({ phase: "check", round: 2, checked: true, sha: "x" }) });
   assert.equal(w.step("publish", { env: { PHASE: "check" } }).out.who, "[1]");
-  const half = world({ ...START, state: at({ phase: "check", sha: "x", verdicts: { 1: { ...FOUND, unseen: [] }, 2: { ...FOUND, unseen: ["b"] } } }) });
-  assert.equal(half.step("publish", { env: { PHASE: "check" } }).out.who, "[2]");
+  const half = world({ ...START, state: at({ phase: "check", sha: "x", verdict: { ...FOUND, unseen: ["b"] } }) });
+  assert.equal(half.step("publish", { env: { PHASE: "check" } }).out.who, "[1]");
+  const whole = world({ ...START, state: at({ phase: "check", sha: "x", verdict: FOUND }) });
+  assert.equal(whole.step("publish", { env: { PHASE: "check" } }).out.who, "[]");
 });
 test("자동 검사를 다시 기다리는 동안에도 검수가 찾은 것은 남는다", () => {
   const w = world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, done: DONE, lines: {} }) });
-  w.leave("verdict-1.json", { ...FOUND, findings: [] }); w.leave("verdict-2.json", FOUND);
+  w.leave("verdict.json", FOUND);
   w.set({ cut: true }); w.step("settle", { env: { PHASE: "make" } }); assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches settle");
   w.clear(); w.set({ cut: false }); w.step("settle", { env: { PHASE: "settle" } });
   assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches make"); assert.equal(w.state.findings.length, 1); assert.equal(w.state.checked, true);
@@ -61,7 +63,7 @@ test("만드는 동안 main의 워크플로 파일이 바뀌어도 지금 main �
   assert.ok(w.step("make", { ai: [write("src/add.mjs", GOOD) + done] }).ok);
   const main = w.commit({ ".github/workflows/ci.yml": "b\n" });
   const r = w.step("publish", { env: { PHASE: "make" } });
-  assert.ok(r.ok, r.text); assert.equal(r.out.who, "[1,2]"); assert.equal(w.file("orch/card-1", "src/add.mjs"), GOOD.trim()); assert.equal(w.state.base, main);
+  assert.ok(r.ok, r.text); assert.equal(r.out.who, "[1]"); assert.equal(w.file("orch/card-1", "src/add.mjs"), GOOD.trim()); assert.equal(w.state.base, main);
 });
 test("그사이 main과 겹치면 겹친 채로 남기고, 이어서 풀게 한다", () => {
   const w = world(START); w.strict();
@@ -72,7 +74,7 @@ test("그사이 main과 겹치면 겹친 채로 남기고, 이어서 풀게 한�
   assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches make"); assert.match(w.state.findings[0], /src\/add\.mjs/);
   w.clear();
   const next = w.step("make", { ai: [`if (!fs.readFileSync("src/add.mjs", "utf8").includes("<<<<<<<")) throw 1;` + write("src/add.mjs", GOOD) + done] });
-  assert.ok(next.ok, next.text); assert.equal(w.step("publish", { env: { PHASE: "make" } }).out.who, "[1,2]");
+  assert.ok(next.ok, next.text); assert.equal(w.step("publish", { env: { PHASE: "make" } }).out.who, "[1]");
 });
 test("AI가 돈 뒤에는 그때 본 이번 주 사용량을 적는다", () => {
   const w = world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, done: DONE, lines: {} }) }), out = path.join(w.dir, "tmp", "out");

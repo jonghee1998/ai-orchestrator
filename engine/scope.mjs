@@ -24,7 +24,7 @@ export function route(a) {
   const judged = !!(a.do || a.store || a.risk);
   return {
     maxTests: (a.risk ? 10 : a.do ? 6 : 0) + (a.store ? 1 : 0),
-    reviewers: judged ? 2 : 0,
+    review: judged,             // 다른 AI 하나가 코드를 검수
     photo: !!a.see,
     askBefore: !!a.store,       // 만들기 전에 되돌리는 법을 확인받기
     cardCheck: !!a.risk,        // 만들기 전에 다른 AI가 카드에 빠진 예가 있나 봄
@@ -32,10 +32,10 @@ export function route(a) {
   };
 }
 /**
- * 지금 낸 것을 보아야 할 검수들. 정하는 곳은 여기뿐이고, 부를 때마다 카드의 상태에서 다시 셈한다.
- * checked: 두 검수가 이 카드를 한 번 끝까지 봤나. untouched: 그 뒤로 AI가 손대지 않고 새 main에 얹기만 했나.
+ * 지금 낸 것을 검수해야 하나. 정하는 곳은 여기뿐이고, 부를 때마다 카드의 상태에서 다시 셈한다.
+ * checked: 이 카드를 한 번 끝까지 검수했나. untouched: 그 뒤로 AI가 손대지 않고 새 main에 얹기만 했나.
  */
-export const reviewersOf = ({ answers, checked, untouched }) => (!route(answers).reviewers ? [] : !checked ? [1, 2] : untouched ? [] : [1]);
+export const needsReview = ({ answers, checked, untouched }) => route(answers).review && !(checked && untouched);
 
 export const REASONS = { 1: "카드의 예가 안 됨", 2: "되던 다른 것이 망가짐", 3: "돈·삭제·비밀값이 위험함", 4: "네 답이 실제와 다름" };
 

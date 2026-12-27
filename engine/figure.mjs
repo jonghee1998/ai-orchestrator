@@ -10,7 +10,7 @@ import { LOST_MS } from "./desk.mjs";
 import { PRICE } from "./meter.mjs";
 import { BIG, CI_WAIT, STUCK, WHERES } from "./next.mjs";
 import { KEEP, SHOW } from "./photos.mjs";
-import { MOST, QUESTIONS, REASONS, STORE, reviewersOf, route } from "./scope.mjs";
+import { MOST, QUESTIONS, REASONS, STORE, route } from "./scope.mjs";
 import { RULES } from "./secrets.mjs";
 import { NEED } from "./shots.mjs";
 import { ASKS } from "./state.mjs";
@@ -71,7 +71,7 @@ const TYPES = {
 const TURNS = {
   askBefore: { step: "before", then: () => "작업 전에 사용자가 되돌리는 방법을 확인하고 승인" },
   cardCheck: { step: "precheck", then: () => "구현 전에 다른 AI가 명세에 빠진 조건 검토" },
-  reviewers: { step: "review", then: (n) => `AI ${n}개가 따로 검수` },
+  review: { step: "review", then: () => "만든 AI와 다른 AI가 코드 검수" },
   maxTests: { then: (n, type) => type.tests(n) },
   photo: { step: "final", then: () => "사용자가 바뀌기 전후 화면 사진을 보고 병합을 승인" },
   askMerge: { step: "final", then: () => "사용자가 변경 내용을 보고 병합 승인" },
@@ -99,8 +99,7 @@ const APP = "GitHub Actions", APART = "구현과 별도 세션";
 
 /** 단계. asks = 여기서 여쭙는 물음, jobs = 여기서 도는 워크플로의 자리. */
 function steps() {
-  const only = (k) => route({ [k]: true }), looks = Math.max(...QUESTIONS.map((q) => only(q.key).reviewers));
-  match("검수", LOOKS.map((_, i) => i + 1), [...Array(looks).keys()].map((i) => i + 1));
+  const only = (k) => route({ [k]: true });
   return {
     ask: { who: "user", name: "요청", sub: "채팅", by: "사용자",
       rules: ["채팅으로 요청", "GitHub 라벨은 Claude가 붙임", "저장소 주인이 올린 작업과 답만 처리. 다른 사람이 쓴 글은 무시"] },
@@ -125,8 +124,8 @@ function steps() {
         "명세에 없는 파일 변경은 되돌림. 꼭 필요한 파일은 이유를 적으면 허용하고 완료 보고에 표시", "비밀값이나 개인정보가 있으면 올리지 않음", `찾는 것: ${[...new Set(RULES.map(([name]) => name))].join(", ")}`,
         "화면 작업인데 동작도 바뀌었으면 독립 검수 추가", "변경 유형은 추가만 가능. 구현 AI가 뺄 수는 없음", "PR을 올리기 전에 최신 main에 맞춰 새 컴퓨터에서 한 번 더 검사"],
       stuck: ["저장이나 위험에 해당하는 변경이 새로 나오면 멈추고 질문", `비밀값은 시간이 다 돼도 ${time(FIX)}을 더 써서 고침. 그래도 남으면 그 파일을 빼고 다시 구현`, "마지막 검사에서도 비밀값이 나오면 멈추고 질문"] },
-    review: { who: "ai", name: "독립 검수", sub: `AI ${looks}개가 따로`, by: `${maker("review")} ${looks}개 (${APART})`, jobs: ["review"],
-      rules: [`모델: ${uses("review")}`, ...LOOKS.map((x, i) => `검수 ${i + 1}: ${x}`), "서로의 결과를 보지 않고 따로 판단", "코드는 수정하지 않음. 실제로 돌려 봤거나 코드로 확인한 것만 반려", `반려 사유는 ${many(Object.keys(REASONS).length)}: ${Object.keys(REASONS).map((k) => RETURNS[k]).join(", ")}`, "약한 테스트, 이름, 더 좋은 방법은 참고로만 남기고 통과", `수정한 뒤 재검수는 ${reviewersOf({ answers: { do: true }, checked: true }).length}개. 앞서 반려된 사유가 고쳐졌는지부터 확인`, `한 번에 최대 ${time(JOB.review)}. 넘으면 못 본 부분부터 이어서 검수`],
+    review: { who: "ai", name: "독립 검수", sub: "만든 AI와 다른 AI", by: `${maker("review")} 1개 (${APART})`, jobs: ["review"],
+      rules: [`모델: ${uses("review")}`, ...LOOKS.map((x) => `확인: ${x}`), "코드는 수정하지 않음. 실제로 돌려 봤거나 코드로 확인한 것만 반려", `반려 사유는 ${many(Object.keys(REASONS).length)}: ${Object.keys(REASONS).map((k) => RETURNS[k]).join(", ")}`, "약한 테스트, 이름, 더 좋은 방법은 참고로만 남기고 통과", "수정한 뒤 재검수는 앞서 반려된 사유가 고쳐졌는지부터 확인", `한 번에 최대 ${time(JOB.review)}. 넘으면 못 본 부분부터 이어서 검수`],
       stuck: ["반려되면 사유를 갖고 구현으로", "AI가 고치지 않고 최신 main에 맞추기만 했으면 재검수 생략. CI는 다시 실행"] },
     ci: { who: "app", name: "자동 검사 (CI)", sub: "전체 테스트 · 화면 사진 촬영", by: APP, jobs: ["settle"],
       rules: ["전체 테스트 실행", "화면 사진을 찍어 main과 비교", `사진 크기: ${NEED.map(([who, w]) => `${who} ${w}`).join(", ")}. 하나라도 빠지면 실패`, "도중에 끊긴 검사는 끊긴 것만 재실행"],
@@ -161,7 +160,7 @@ function common() {
     stop: { name: "일시정지 · 취소", sub: "언제든 가능", by: "사용자",
       rules: ["일시정지: 모든 작업이 다음 단계로 넘어가지 않음. 풀면 멈춘 단계부터 이어서 진행", "작업 하나만 멈추기: 실행 중인 AI도 바로 중단. 사용자가 다시 시작시켜야 이어서 진행", "취소: PR을 닫고 병합하지 않음", "취소하면 실행을 중단하고 작업용 브랜치를 삭제. 이미 쓴 비용은 기록에 포함", "질문에 답하면 그 단계부터 이어서 진행. 고칠 내용을 답하면 구현부터 다시"] },
     power: { name: "AI 모델 · 권한", sub: seats.map((k) => `${DESKS[k][0]} ${models(k)[0]}`).join(" · "), by: APP,
-      rules: [...seats.map((k) => `${DESKS[k][0]}: ${uses(k)}`), `${seats.map((k) => `${DESKS[k][0]}${(DESKS[k][0].charCodeAt(DESKS[k][0].length - 1) - 0xac00) % 28 ? "은" : "는"} ${DESKS[k][1]}`).join(", ")}`, "쓸 모델을 모두 끄면 새 작업을 시작하지 않음", "AI에는 GitHub 권한이 없음. PR 생성과 병합은 프로그램이 처리", "자동 검사 설정과 엔진 파일은 AI가 수정할 수 없음", "구현 AI는 정해진 명령만 실행. 삭제, 이동, 복사 명령은 차단", "검수 AI는 읽기와 테스트만 가능. 정해진 것 밖의 명령은 모두 차단", "공개되는 실행 기록에 AI의 대화 내용은 남기지 않음", `Codex는 생각 깊이 ${EFFORT}로 검수`, "Claude 로그인이 만료되면 멈추고 고치는 방법을 알림", `Codex 로그인은 ${LOGIN_DAYS}일마다 자동으로 갱신. 만료되면 Claude가 대신 검수`] },
+      rules: [...seats.map((k) => `${DESKS[k][0]}: ${uses(k)}`), `${seats.map((k) => `${DESKS[k][0]}${(DESKS[k][0].charCodeAt(DESKS[k][0].length - 1) - 0xac00) % 28 ? "은" : "는"} ${DESKS[k][1]}`).join(", ")}`, "쓸 모델을 모두 끄면 새 작업을 시작하지 않음", "AI에는 GitHub 권한이 없음. PR 생성과 병합은 프로그램이 처리", "자동 검사 설정과 엔진 파일은 AI가 수정할 수 없음", "구현 AI는 정해진 명령만 실행. 삭제, 이동, 복사 명령은 차단", "검수 AI는 읽기와 테스트만 가능. 정해진 것 밖의 명령은 모두 차단", "공개되는 실행 기록에 AI의 대화 내용은 남기지 않음", `Codex의 생각 깊이: ${EFFORT}`, "Claude 로그인이 만료되면 멈추고 고치는 방법을 알림", `Codex 로그인은 ${LOGIN_DAYS}일마다 자동으로 갱신. 만료되면 Claude가 대신 검수`] },
     both: { name: "동시 작업", sub: "서로 기다리지 않음", by: APP,
       rules: ["여러 작업을 동시에 진행", "먼저 병합된 작업이 있으면 나중 작업이 최신 main에 맞춤", "같은 곳을 고쳐 충돌하면 구현 AI가 양쪽을 모두 살려 정리"] },
   };
@@ -180,7 +179,7 @@ function pathOf(keys, all, on) {
     else for (const id of row) if (!skip.includes(id)) num[id] = ++n;
   }
   const yes = Object.keys(on).filter((id) => all[id].who === "user" && !skip.includes(id)).length;
-  return { skip, num, summary: `승인 ${yes ? `${yes}번` : "없음"} · 독립 검수 ${r.reviewers ? `${r.reviewers}개` : "없음"} · 새 테스트 ${r.maxTests ? `최대 ${r.maxTests}개` : "없음"}` };
+  return { skip, num, summary: `승인 ${yes ? `${yes}번` : "없음"} · 독립 검수 ${r.review ? "있음" : "없음"} · 새 테스트 ${r.maxTests ? `최대 ${r.maxTests}개` : "없음"}` };
 }
 
 /** 화면이 읽을 자료. 화면은 셈하지 않고 그리기만 한다. */
@@ -198,7 +197,7 @@ export function figure() {
   const sheet = (s, ks) => [ks && { name: "조건", chips: names(ks) }, { name: "규칙", list: lines(s.rules) }, s.stuck && { name: "예외 처리", list: lines(s.stuck) }].filter(Boolean);
   const type = (k) => {
     const t = TYPES[k], r = route(answers([k])), then = Object.entries(TURNS).filter(([turn]) => r[turn]).map(([turn, x]) => x.then(r[turn], t));
-    if (!r.reviewers && !r.maxTests) then[then.length - 1] += `. ${t.name}만 바뀌었으면 AI 독립 검수와 새 테스트는 생략`;
+    if (!r.review && !r.maxTests) then[then.length - 1] += `. ${t.name}만 바뀌었으면 AI 독립 검수와 새 테스트는 생략`;
     return { key: k, name: t.name, sub: t.sub, by: "변경 유형", sheet: [{ name: "판단 기준", text: t.ask }, { name: "해당", list: lines(t.yes) }, { name: "해당 아님", list: lines(t.no) }, { name: "처리 방식", list: lines(then) }, { name: "안전장치", list: lines(t.auto) }] };
   };
   const paths = { "": { skip: [], summary: "변경 유형을 누르면 분류 기준과 해당 경로 표시" } };   // 고르지 않았을 때

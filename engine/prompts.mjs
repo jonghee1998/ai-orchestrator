@@ -39,17 +39,14 @@ export const againPrompt = (problems) => `프로그램이 걸러 낸 것이 있�
 /** 시간이 다 되어 갈 때: 본 데까지 적는다. */
 export const wrapPrompt = (file, how = "지금까지 확인한 것만") => `시간이 다 되어 간다. 더 확인하지 말고, 지금 \`${file}\`을 앞서 말한 모양으로 쓴다. ${how} 적는다.`;
 
-export function reviewPrompt(card, who, { base: from, done, findings = [], unseen = [] }) {
-  const look = who === 1
-    ? "카드의 예가 정말 되는지 본다. 예마다 실제로 들어올 값을 직접 넣어 돌려 본다. 사실을 말하는 글이면 문장마다 코드나 자료와 맞는지 본다."
-    : "되던 것이 망가졌는지 본다. 바뀐 값·규칙·저장된 것을 같이 쓰는 다른 곳을 모두 찾아, 옛 코드와 새 코드에 같은 값을 넣어 견준다. '그대로 둘 것'이 지켜졌는지, 돈·삭제·비밀값과 네 답이 맞는지도 본다.";
-  return `너는 독립 검수자다. 코드는 고치지 않는다. 다른 검수자가 나머지를 보고 있으니 맡은 것만 본다.
+export function reviewPrompt(card, { base: from, done, findings = [], unseen = [] }) {
+  return `너는 독립 검수자다. 코드는 고치지 않는다.
 
 ${base(card)}
 
 ## 맡은 것
-${look}
-바뀐 것: \`git diff ${from}...HEAD\`. 확인은 \`.orch/check${who}.mjs\` 같은 짧은 프로그램으로 하고, 테스트가 필요하면 \`${TESTS} 파일...\`로 돌린다. 전체 테스트는 자동 검사가 돌린다.
+두 가지를 모두 본다. 첫째, 카드의 예가 정말 되는지 본다. 예마다 실제로 들어올 값을 직접 넣어 돌려 본다. 사실을 말하는 글이면 문장마다 코드나 자료와 맞는지 본다. 둘째, 되던 것이 망가졌는지 본다. 바뀐 값·규칙·저장된 것을 같이 쓰는 다른 곳을 모두 찾아, 옛 코드와 새 코드에 같은 값을 넣어 견준다. '그대로 둘 것'이 지켜졌는지, 돈·삭제·비밀값과 네 답이 맞는지도 본다.
+바뀐 것: \`git diff ${from}...HEAD\`. 확인은 \`.orch/check.mjs\` 같은 짧은 프로그램으로 하고, 테스트가 필요하면 \`${TESTS} 파일...\`로 돌린다. 전체 테스트는 자동 검사가 돌린다.
 만든 AI가 적은 결과(주장일 뿐 근거가 아니다):
 ${list((done?.examples ?? []).map((e) => `${e.kind}: ${e.example} — ${e.input} → ${e.result}`))}
 ${findings.length ? `\n앞서 돌려보낸 까닭이 고쳐졌는지부터 본다:\n${list(findings)}\n` : ""}${unseen?.length ? `\n앞서 보다가 시간이 다 됐다. 남은 이것만 본다:\n${list(unseen)}\n` : ""}

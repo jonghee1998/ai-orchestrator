@@ -12,7 +12,7 @@ const HOME = path.join(os.homedir(), ".codex"), AUTH = path.join(HOME, "auth.jso
 /** 로그인을 새로 받는 나이(일). Codex는 8일이 지나면 스스로 새로 받으려 하므로 그 전에 받아 둔다. */
 export const LOGIN_DAYS = 5;
 /** 얼마나 깊이 생각하나(Codex의 말로). */
-export const EFFORT = "high";
+export const EFFORT = "medium";
 const PASS = ["PATH", "HOME", "USER", "LANG", "TMPDIR", "RUNNER_TEMP", "VIRTUAL_ENV", "CI"];
 
 /** app-server에 하나 묻는다. */

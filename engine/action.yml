@@ -51,7 +51,7 @@ runs:
       with: { name: "${{ steps.step.outputs.artifact }}", path: "${{ runner.temp }}/spent.txt", retention-days: 30 }
 outputs:
   go: { description: 이어 가나, value: "${{ steps.step.outputs.go }}" }
-  who: { description: 검수 번호 목록, value: "${{ steps.step.outputs.who }}" }
+  who: { description: 검수할 자리 목록(검수할 것이 없으면 []), value: "${{ steps.step.outputs.who }}" }
   browser: { description: 크롬이 필요한가, value: "${{ steps.step.outputs.browser }}" }
   python: { description: 파이썬이 필요한가, value: "${{ steps.step.outputs.python }}" }
   run: { description: "allow: 불러도 되나", value: "${{ steps.step.outputs.run }}" }
