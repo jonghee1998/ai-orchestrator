@@ -1,5 +1,6 @@
 // Codex를 명령줄로 부른다. 검수만 한다: 저장소 폴더 안에만 쓸 수 있고 네트워크는 없다.
 //   node codex.mjs login   Actions 캐시에서 꺼낸 암호화된 로그인을 푼다. FRESH=true면 풀어 두는 대신, 낡았으면 새로 받아 다시 잠근다(출력 changed).
+//                          PHONE=true면 휴대폰으로 승인받아 처음부터 로그인한다(호출 파일을 phase=login으로 부름).
 // 로그인을 새로 받는 곳은 한 번에 하나만 도는 desk뿐이다. 두 자리가 동시에 새로 받으면 서로를 무효로 만든다. 검수는 꺼내 쓰기만 한다.
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -85,10 +86,28 @@ export const logout = () => { if (process.env.GITHUB_ACTIONS) fs.rmSync(HOME, { 
 const BIN = path.join(os.homedir(), ".orch-codex/bin/codex");
 const install = () => fs.existsSync(BIN) || spawnSync("npm", ["i", "-g", "--prefix", path.join(os.homedir(), ".orch-codex"), `@openai/codex@${process.env.CODEX_CLI}`]);
 const old = () => { try { return Date.now() - Date.parse(JSON.parse(fs.readFileSync(AUTH, "utf8")).last_refresh) > LOGIN_DAYS * 864e5; } catch { return true; } };
+/** 휴대폰으로 승인받는 로그인. 주소와 코드만 보여 주고(say) 승인을 기다린다. → 됐나 */
+export const approve = (say, { bin = BIN, minutes = 15 } = {}) => new Promise((done) => {
+  const p = spawn(bin, ["login", "--device-auth"], { stdio: ["ignore", "pipe", "pipe"] }), timer = setTimeout(() => p.kill(), minutes * 60_000); let text = "", said = false;
+  const read = (d) => {
+    text += String(d).replace(/\x1b\[[0-9;]*m/g, "");
+    const url = /https:\/\/\S+/.exec(text)?.[0], code = /\b[A-Z0-9]{4}-[A-Z0-9]{4,5}\b/.exec(text)?.[0];
+    if (url && code && !said) { said = true; say(url, code); }
+  };
+  p.stdout.on("data", read); p.stderr.on("data", read);
+  p.on("error", () => { clearTimeout(timer); done(false); }); p.on("close", (c) => { clearTimeout(timer); done(c === 0); });
+});
 const crypt = (from, to, open) => spawnSync("openssl", ["enc", ...(open ? ["-d"] : ["-salt"]), "-aes-256-cbc", "-pbkdf2", "-iter", "200000", "-pass", "env:CODEX_AUTH_KEY", "-in", from, "-out", to]).status === 0;
 async function login() {
   const out = (o) => fs.appendFileSync(process.env.GITHUB_OUTPUT, Object.entries(o).map(([k, v]) => `${k}=${v}\n`).join(""));
   process.umask(0o077); fs.mkdirSync(HOME, { recursive: true });
+  if (process.env.PHONE === "true") {
+    if (!process.env.CODEX_AUTH_KEY) throw new Error("저장소에 비밀값 CODEX_AUTH_KEY가 없어 로그인을 잠가 둘 수 없음");
+    install(); fs.mkdirSync(path.dirname(LOCKED), { recursive: true });
+    const changed = await approve((url, code) => { console.log(`::notice title=Codex 로그인::휴대폰에서 ${url} 을 열고 코드 ${code} 를 넣어 주세요(15분 안에)`); }) && crypt(AUTH, LOCKED, false);
+    logout(); out({ changed }); if (!changed) throw new Error("Codex 로그인을 못 마침. 다시 실행해 주세요");
+    return console.log("Codex 로그인을 마침");
+  }
   const open = !!process.env.CODEX_AUTH_KEY && fs.existsSync(LOCKED) && crypt(LOCKED, AUTH, true);
   if (!open) { logout(); console.log("Codex 로그인 없음: 검수는 Claude가 본다"); return out({ changed: false }); }
   if (process.env.FRESH !== "true") { install(); return fs.appendFileSync(process.env.GITHUB_PATH, `${path.dirname(BIN)}\n`); }
@@ -96,7 +115,7 @@ async function login() {
   if (old()) {
     install(); const r = await ask("account/read", { refreshToken: true }, { bin: BIN });
     changed = !old() && crypt(AUTH, LOCKED, false);
-    console.log(changed ? "Codex 로그인을 새로 받음" : `::warning::Codex 로그인을 새로 받지 못함(${r ? "그대로임" : "거절됨"}). codex-login을 다시 해야 할 수 있음`);
+    console.log(changed ? "Codex 로그인을 새로 받음" : `::warning::Codex 로그인을 새로 받지 못함(${r ? "그대로임" : "거절됨"}). orch를 phase=login으로 돌려 다시 로그인해야 할 수 있음`);
   } else console.log("Codex 로그인이 살아 있음");
   logout(); out({ changed });
 }

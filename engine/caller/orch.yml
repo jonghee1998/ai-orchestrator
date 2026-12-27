@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       issue: { description: "카드 번호(비우면 다음 할 일을 정함)", required: false, type: string }
-      phase: { description: "make·check·settle", required: false, type: string }
+      phase: { description: "make·check·settle·login(Codex 다시 로그인)", required: false, type: string }
 permissions: {}
 concurrency:
   group: ${{ inputs.issue && format('orch-card-{0}', inputs.issue) || format('orch-desk-{0}', github.run_id) }}

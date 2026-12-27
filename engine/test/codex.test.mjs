@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { talk } from "../claude.mjs";
-import { mask, readRun, resetOf } from "../codex.mjs";
+import { approve, mask, readRun, resetOf } from "../codex.mjs";
 import { MODELS } from "../switches.mjs";
 
 const NOW = Date.parse("2026-12-26T23:00:00Z"), at = (h) => NOW / 1000 + h * 3600;
@@ -60,4 +60,12 @@ test("로그인 값은 어느 토막이든 자리 밖으로 나가지 않는다"
     assert.match(text, /a-long-file-name/);
   } finally { console.log = log; process.env.HOME = was; }
   assert.equal(mask("eyJ 그대로", []), "eyJ 그대로");
+});
+
+test("휴대폰 로그인: 주소와 코드를 한 번만 알리고, 승인됐을 때만 됐다고 한다", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "phone-")), bin = path.join(dir, "codex");
+  const run = async (end) => { fs.writeFileSync(bin, `#!/bin/sh\nprintf 'open \\033[94mhttps://example.test/device\\033[0m\\n'; sleep 0.2; printf 'code \\033[94mAB12-CD34E\\033[0m\\n'; sleep 0.1; echo wait; exit ${end}\n`, { mode: 0o755 }); const said = []; return [await approve((u, c) => said.push([u, c]), { bin }), said]; };
+  assert.deepEqual(await run(0), [true, [["https://example.test/device", "AB12-CD34E"]]]);
+  assert.deepEqual(await run(1), [false, [["https://example.test/device", "AB12-CD34E"]]]);
+  assert.equal(await approve(() => {}, { bin: path.join(dir, "none") }), false);
 });
