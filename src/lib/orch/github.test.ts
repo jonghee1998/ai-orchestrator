@@ -3,12 +3,12 @@ import test from "node:test";
 import fs from "node:fs";
 import path from "node:path";
 import Module from "node:module";
-import { ArchitectureFormatError, createIdea, GitHubError, createLimiter, readArchitecture, readRepo, readRepoDetailed, readVariable, refreshUsageIfStale, writeVariable } from "./github";
+import { createIdea, GitHubError, createLimiter, readRepo, readRepoDetailed, readVariable, refreshUsageIfStale, writeVariable } from "./github";
 import { parseFigure } from "./figure";
 import { resetRepoCacheForTest } from "./repoCache";
 import { ideaHash } from "./ideas";
 import { parseCardRun, type CardComment } from "./card";
-import { ARCH_MAX_BYTES, SELF_REPO, mergedSwitches, type IssueLike } from "./model";
+import { FIGURE_MAX_BYTES, SELF_REPO, mergedSwitches, type IssueLike } from "./model";
 import { cookieName, csrfToken, issueSession } from "../session/session";
 import { resetCodexCacheForTest, seal, type CodexAuth } from "./codexLive";
 
@@ -24,7 +24,7 @@ type Call = { method: string; path: string; body: unknown };
 type FakeOpts = {
   /** 멈춤 표시(orch:human) 떼기 응답(기본 200). */
   unholdStatus?: number;
-  labelStatus?: number; issueStatus?: number; saveFail?: Record<string, number>; wakeFail?: string[]; architecture?: Record<string, { status: number; body?: unknown }>; figure?: { status: number; body?: unknown }; projectFigure?: Record<string, { status: number; body?: unknown }>;
+  labelStatus?: number; issueStatus?: number; saveFail?: Record<string, number>; wakeFail?: string[]; figure?: { status: number; body?: unknown }; projectFigure?: Record<string, { status: number; body?: unknown }>;
   /** usage.yml runs?per_page=1 answers 200 { workflow_runs: [] } for any repo (unset → 404). */
   usageRuns?: boolean;
   /** usage.yml dispatches POST status for any repo (unset → 404). */
@@ -50,9 +50,6 @@ function fakeGitHub(i: IssueLike, comments: CardComment[] = [], opts: FakeOpts =
     const sw = /^\/repos\/([^/]+\/[^/]+)\/actions\/(variables\/ORCH_[A-Z]+|workflows\/orch\.yml\/dispatches)$/.exec(u.pathname);
     if (sw && method === "PATCH") return opts.saveFail?.[sw[1]] ? json(opts.saveFail[sw[1]], { message: "no" }) : new Response(null, { status: 204 });
     if (sw && method === "POST") return opts.wakeFail?.includes(sw[1]) ? json(500, { message: "no" }) : new Response(null, { status: 204 });
-    // docs/architecture.json per repo (architecture[repo] = { status, body }); missing → 404.
-    const arch = /^\/repos\/([^/]+\/[^/]+)\/contents\/docs\/architecture\.json$/.exec(u.pathname);
-    if (arch && method === "GET" && opts.architecture?.[arch[1]]) return json(opts.architecture[arch[1]].status, opts.architecture[arch[1]].body ?? { message: "x" });
     const project = /^\/repos\/([^/]+\/[^/]+)\/contents\/docs\/figure\.json$/.exec(u.pathname);
     if (project && method === "GET" && opts.projectFigure?.[project[1]]) return json(opts.projectFigure[project[1]].status, opts.projectFigure[project[1]].body ?? { message: "x" });
     // 허브의 engine/figure.json (figure = { status, body }); missing → 404.
@@ -1054,39 +1051,19 @@ test("readRepo app: roadmap.json app beats repo Website; Website read failure le
   assert.equal(d.app?.url, "https://app.example.invalid/r");
 });
 
-// ---------------------------------------------------------------- docs/architecture.json (readArchitecture + GET /api/architecture)
+// ---------------------------------------------------------------- docs/figure.json (GET /api/architecture)
 
-const ARCH = { version: 1, purpose: "예시 목적", sections: [{ no: "01", kicker: "개요", title: "한눈에", blocks: [{ type: "text", lines: ["문장"] }] }] };
-const BIG_ARCH = JSON.stringify({ ...ARCH, pad: "a".repeat(ARCH_MAX_BYTES) });
 const archFile = (text: string, extra: Record<string, unknown> = {}) => ({
   status: 200,
   // GitHub wraps base64 content every 60 chars.
   body: { size: Buffer.byteLength(text), encoding: "base64", content: Buffer.from(text).toString("base64").replace(/(.{60})/g, "$1\n"), ...extra },
 });
-const archFake = (file: { status: number; body?: unknown }) => fakeGitHub(issue(), [], { architecture: { [REPO]: file } }).f;
-
-test("readArchitecture: file → parsed; 404 → null; malformed / no content → ArchitectureFormatError; 500 → GitHubError", async () => {
-  const ok = fakeGitHub(issue(), [], { architecture: { [REPO]: archFile(JSON.stringify(ARCH)) } });
-  assert.deepEqual(await readArchitecture(REPO, ENV, ok.f), ARCH);
-  assert.deepEqual(ok.calls.map((c) => `${c.method} ${c.path}`), [`GET /repos/${REPO}/contents/docs/architecture.json`]);
-  assert.equal(await readArchitecture(REPO, ENV, fakeGitHub(issue()).f), null, "404 = no file");
-  for (const file of [archFile("not json"), archFile(JSON.stringify({ version: 1, sections: [] })), archFile("{}", { content: undefined }), archFile("{}", { encoding: "none" })]) {
-    await assert.rejects(readArchitecture(REPO, ENV, archFake(file)), (e) => e instanceof ArchitectureFormatError && !/크기/.test(e.message));
-  }
-  await assert.rejects(readArchitecture(REPO, ENV, archFake({ status: 500 })), (e) => e instanceof GitHubError && e.status === 500);
-});
-
-test("readArchitecture: over 65,536 bytes rejected by size metadata or by base64 length (before decoding)", async () => {
-  const tooBig = (file: { status: number; body: unknown }) =>
-    assert.rejects(readArchitecture(REPO, ENV, archFake(file)), (e) => e instanceof ArchitectureFormatError && /크기 초과/.test(e.message));
-  await tooBig(archFile(JSON.stringify(ARCH), { size: ARCH_MAX_BYTES + 1 }));
-  await tooBig(archFile(BIG_ARCH, { size: undefined }));
-  await tooBig(archFile(BIG_ARCH, { size: 10 }));
-});
+const BIG_FIGURE = JSON.stringify({ v: 2, pad: "a".repeat(FIGURE_MAX_BYTES) });
+const PROJECT_FIGURE_TEXT = fs.readFileSync(path.join(process.cwd(), "scripts/screens/project-figure.json"), "utf8");
 
 const READ = "test-read-token-for-route";
 const ARCH_ENV = { ...LIVE, ORCH_REPOS: `${REPO},${R2},${R3}`, CONTROL_READ_TOKEN: READ };
-type ArchJson = { repos: { repo: string; figure: unknown; architecture: unknown; error: string | null }[] };
+type ArchJson = { repos: { repo: string; figure: unknown; error: string | null }[] };
 async function getArch(h: Record<string, string> = { "x-admin-token": READ }) {
   const { GET } = await import("../../app/api/architecture/route");
   return GET(new Request("http://localhost/api/architecture", { headers: h }));
@@ -1108,43 +1085,42 @@ test("route GET /api/architecture: needs read auth; responses are no-store", asy
 });
 
 test("route GET /api/architecture: own repo (ORCH_SELF_REPO) skipped; one repo's 500 does not hide others; >64KB rejected", async () => {
-  const opts: FakeOpts = { architecture: { [REPO]: archFile(JSON.stringify(ARCH)), [R2]: { status: 500 }, [R3]: archFile(BIG_ARCH) } };
+  const opts: FakeOpts = { projectFigure: { [REPO]: archFile(PROJECT_FIGURE_TEXT), [R2]: { status: 500 }, [R3]: archFile(BIG_FIGURE) } };
   await withRoute({ ...ARCH_ENV, ORCH_REPOS: `${REPO},${R2},o/self,${R3}`, ORCH_SELF_REPO: " o/self " }, issue(), async (_post, g) => {
     const r = await getArch();
     assert.equal(r.status, 200);
     const j = (await r.json()) as ArchJson;
     assert.deepEqual(j.repos.map((x) => x.repo), [REPO, R2, R3], "own repo is not in the list");
-    assert.deepEqual(j.repos[0], { repo: REPO, figure: null, architecture: ARCH, error: null });
-    assert.deepEqual(j.repos[1], { repo: R2, figure: null, architecture: null, error: "GitHub 오류 500" });
-    assert.equal(j.repos[2].architecture, null);
+    assert.deepEqual(j.repos[0], { repo: REPO, figure: JSON.parse(PROJECT_FIGURE_TEXT), error: null });
+    assert.deepEqual(j.repos[1], { repo: R2, figure: null, error: "GitHub 오류 500" });
+    assert.equal(j.repos[2].figure, null);
     assert.match(j.repos[2].error ?? "", /크기 초과/);
     assert.ok(!g.calls.some((c) => c.path.startsWith("/repos/o/self/")), "own repo's file is never read");
   }, opts);
-  // ORCH_SELF_REPO unset → SELF_REPO is the own repo; a repo without the file → architecture null, error null.
+  // ORCH_SELF_REPO unset → SELF_REPO is the own repo; a repo without the file → figure null, error null.
   await withRoute({ ...ARCH_ENV, ORCH_REPOS: `${SELF_REPO},${R2}` }, issue(), async (_post, g) => {
     const j = (await (await getArch()).json()) as ArchJson;
-    assert.deepEqual(j.repos, [{ repo: R2, figure: null, architecture: null, error: null }]);
+    assert.deepEqual(j.repos, [{ repo: R2, figure: null, error: null }]);
     assert.ok(!g.calls.some((c) => c.path.startsWith(`/repos/${SELF_REPO}/`)));
   });
 });
 
-test("route GET /api/architecture: docs/figure.json이 있으면 그림을 주고 옛 문서는 읽지 않는다. 그림을 못 읽으면 까닭을 준다", async () => {
-  const text = fs.readFileSync(path.join(process.cwd(), "scripts/screens/project-figure.json"), "utf8"), old = archFile(JSON.stringify(ARCH));
-  const opts: FakeOpts = { architecture: { [REPO]: old, [R2]: old, [R3]: old }, projectFigure: { [REPO]: archFile(text), [R2]: archFile(JSON.stringify({ v: 3 })) } };
+test("route GET /api/architecture: docs/figure.json이 있으면 그 그림을 주고, 없으면 figure null로 아무것도 더 읽지 않는다. v가 1이면 형식 오류", async () => {
+  const opts: FakeOpts = { projectFigure: { [REPO]: archFile(PROJECT_FIGURE_TEXT), [R2]: archFile(JSON.stringify({ v: 1 })) } };
   await withRoute(ARCH_ENV, issue(), async (_post, g) => {
     const [a, b, c] = ((await (await getArch()).json()) as ArchJson).repos;
-    assert.deepEqual(a, { repo: REPO, figure: JSON.parse(text), architecture: null, error: null });
-    assert.deepEqual([b.figure, b.architecture], [null, null]);
-    assert.match(b.error ?? "", /v가 1이나 2가 아님/);
-    assert.deepEqual(c, { repo: R3, figure: null, architecture: ARCH, error: null });
-    assert.deepEqual(g.calls.filter((x) => x.path.endsWith("/docs/architecture.json")).map((x) => x.path), [`/repos/${R3}/contents/docs/architecture.json`]);
+    assert.deepEqual(a, { repo: REPO, figure: JSON.parse(PROJECT_FIGURE_TEXT), error: null });
+    assert.equal(b.figure, null);
+    assert.match(b.error ?? "", /v가 2가 아님/);
+    assert.deepEqual(c, { repo: R3, figure: null, error: null });
+    assert.deepEqual(g.calls.map((x) => x.path).sort(), [REPO, R2, R3].map((r) => `/repos/${r}/contents/docs/figure.json`).sort(), "저장소마다 docs/figure.json 하나만 읽는다");
   }, opts);
 });
 
 test("route GET /api/architecture: no read token → every repo gets an error and GitHub is not called", async () => {
   await withRoute({ ...ARCH_ENV, ORCH_GITHUB_TOKEN: undefined }, issue(), async (_post, g) => {
     const j = (await (await getArch()).json()) as ArchJson;
-    assert.deepEqual(j.repos.map((x) => [x.repo, x.architecture, Boolean(x.error)]), [[REPO, null, true], [R2, null, true], [R3, null, true]]);
+    assert.deepEqual(j.repos.map((x) => [x.repo, x.figure, Boolean(x.error)]), [[REPO, null, true], [R2, null, true], [R3, null, true]]);
     assert.equal(g.calls.length, 0);
   });
 });
@@ -1173,9 +1149,9 @@ test("route GET /api/engine-figure: 로그인한 사람에게만, engine-live의
 });
 
 test("route GET /api/engine-figure: 파일 없음·GitHub 오류·모양 틀림·64KB 초과·토큰 없음은 figure null과 까닭", async () => {
-  const big = archFile(FIGURE_TEXT, { size: ARCH_MAX_BYTES + 1 });
+  const big = archFile(FIGURE_TEXT, { size: FIGURE_MAX_BYTES + 1 });
   for (const [figure, why] of [
-    [undefined, /자료 파일 없음/], [{ status: 500 }, /^GitHub 오류 500$/], [archFile(JSON.stringify({ v: 3 })), /v가 1이나 2가 아님/], [big, /크기 초과/],
+    [undefined, /자료 파일 없음/], [{ status: 500 }, /^GitHub 오류 500$/], [archFile(JSON.stringify({ v: 3 })), /v가 2가 아님/], [big, /크기 초과/],
   ] as [FakeOpts["figure"], RegExp][]) {
     await withRoute(ARCH_ENV, issue(), async () => {
       const j = (await (await getFigure()).json()) as { figure: unknown; error: string };

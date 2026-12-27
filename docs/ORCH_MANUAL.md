@@ -525,7 +525,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
 - 상황판 스위치는 4장의 저장소 변수를 등록된 모든 저장소에 저장하고 저장소마다 엔진을 바로 깨웁니다(한 저장소가 실패해도 나머지는 계속, 실패한 저장소는 따로 표시). 그래서 대기 작업이 다음 순찰(매시 7·27·47분)을 기다리지 않고 이어집니다.
 - 상황판이 꺼져 있거나 고장 나도 엔진은 GitHub 변수만 보고 움직입니다.
 - 상황판 GitHub 조회는 저장소별 60초 캐시. 쓰기 직후 그 화면과 프로젝트 탭 새로고침은 바로 읽음(Codex 로그인 직후 연결 상태 포함). 서버 인스턴스가 여러 개면 다른 화면의 자동 갱신은 최대 60초 늦을 수 있음. 일부 조회가 실패한 결과는 캐시하지 않음
-- 서버 설정(Vercel): 보여줄 저장소는 등록부 `docs/projects.json`(허브 main에 반영되면 다음 배포부터 보임, 2026-12-11), `ORCH_REPOS`(선택, 더 볼 저장소, 쉼표 구분), `ORCH_GITHUB_TOKEN`(해당 저장소 Issues 읽기, Variables 읽기·쓰기, Actions 읽기·쓰기, **등록 저장소 Contents 읽기(docs/architecture.json)** — roadmap.json·patchnotes.json도 같은 권한). 토큰이 없으면 읽기만 됩니다.
+- 서버 설정(Vercel): 보여줄 저장소는 등록부 `docs/projects.json`(허브 main에 반영되면 다음 배포부터 보임, 2026-12-11), `ORCH_REPOS`(선택, 더 볼 저장소, 쉼표 구분), `ORCH_GITHUB_TOKEN`(해당 저장소 Issues 읽기, Variables 읽기·쓰기, Actions 읽기·쓰기, **등록 저장소 Contents 읽기(docs/figure.json)** — roadmap.json·patchnotes.json도 같은 권한). 토큰이 없으면 읽기만 됩니다.
   - 프로젝트 카드 '앱 열기' 주소는 `ORCH_APP_URLS` → 그 저장소 `roadmap.json`의 `app` → **저장소 Website(About → Website)** 순서로 찾아요. 보통은 첫 운영 배포 뒤 PM이 저장소 Website에 운영 주소를 넣는 것으로 끝나요(NEW_PROJECT 1장 11번, `check-projects` A1이 확인).
   - `ORCH_APP_URLS`(선택): 프로젝트 카드 '앱 열기' 주소, 쉼표 구분 `owner/repo=라벨|https://주소`(라벨 생략 가능, 예: `owner/repo=가계부|https://app.example.invalid`). 공개 저장소는 운영 주소를 `roadmap.json` 대신 여기에 둡니다. `https://`만 받고, 상황판 자기 저장소 항목은 무시합니다.
 
@@ -534,7 +534,7 @@ GitHub 저장소 **Settings → Secrets and variables → Actions → Variables*
   | Issues 읽기·쓰기 | run·계획·아이디어 읽기, 계획 승인, 아이디어 등록 |
   | Variables 읽기·쓰기 | ON/OFF 스위치 (모든 등록 저장소) |
   | Actions 읽기·쓰기 | 엔진 깨우기, 사용량 갱신 |
-  | Contents 읽기 | 등록 저장소 `docs/roadmap.json`·`docs/patchnotes.json`·**`docs/architecture.json`**(구조 탭, 상황판 자기 저장소는 읽지 않음, 64KB 초과는 형식 오류), 허브 `engine-live` 갈래의 `engine/figure.json`(구조 탭 맨 위 엔진 흐름 그림, 64KB 초과는 읽기 실패) |
+  | Contents 읽기 | 등록 저장소 `docs/roadmap.json`·`docs/patchnotes.json`·**`docs/figure.json`**(구조 탭, 상황판 자기 저장소는 읽지 않음, 64KB 초과는 형식 오류), 허브 `engine-live` 갈래의 `engine/figure.json`(구조 탭 맨 위 엔진 흐름 그림, 64KB 초과는 읽기 실패) |
 
 ### 사용량은 어떻게 재나요
 - `usage` 워크플로가 3시간마다 돌아요. 순찰 지킴이가 깨우고(엔진 2.219.0 — GitHub 예약만으로는 12-20~23에 29번 중 11번만 돌았어요), 17분 예약이 받쳐요(엔진 2.15.0 전에는 매시 — 사이의 값은 상황판이 열릴 때 실시간으로 조회해요). Claude Code를 Haiku로 한 번("OK" 한 단어) 실행하면 Claude가 돌려주는 한도 정보(5시간·7일 사용률, 리셋 시각)가 나오고, 그걸 `orch:usage` 라벨 Issue에 저장해요. 값은 **구독 계정 전체** 기준이라 직접 대화로 쓴 양도 포함돼요. 전체 일시정지 중에는 확인을 건너뛰고 마지막 값을 유지해요.
@@ -692,7 +692,7 @@ Vercel 자동 배포는 꺼져 있습니다(`vercel.json`). 무료 플랜의 하
 | 함께 갱신할 것 | 파일 (저장소마다) |
 | --- | --- |
 | 실제 코드·환경변수 연결 | 코드, 워크플로, '이 저장소 설정' 표(허브는 8장 표) |
-| 상황판 아키텍처·로드맵 | `docs/architecture.json`, `docs/roadmap.json` (허브 구조 탭의 내용은 화면 코드에 적지 않고 `engine-live` 갈래의 `engine/figure.json`을 읽습니다. 이 자료는 엔진을 내보낼 때(`engine/release.sh`) `engine/figure.mjs`가 엔진 값에서 뽑으므로 엔진이 바뀌면 배포 없이 화면도 바뀌고, 엔진에 생긴 것의 설명이 그림에서 빠지면 엔진 시험(`engine/test/figure.test.mjs`)과 내보내기가 막습니다) |
+| 상황판 아키텍처·로드맵 | `docs/figure.json`, `docs/roadmap.json` (허브 구조 탭의 내용은 화면 코드에 적지 않고 `engine-live` 갈래의 `engine/figure.json`을 읽습니다. 이 자료는 엔진을 내보낼 때(`engine/release.sh`) `engine/figure.mjs`가 엔진 값에서 뽑으므로 엔진이 바뀌면 배포 없이 화면도 바뀌고, 엔진에 생긴 것의 설명이 그림에서 빠지면 엔진 시험(`engine/test/figure.test.mjs`)과 내보내기가 막습니다) |
 | 개발 룰북·운영 매뉴얼 | `CLAUDE.md`, `AGENTS.md`, `docs/ORCH_MANUAL.md`, (허브) `docs/NEW_PROJECT.md` |
 | 디자인 규격·설명서 | `PRODUCT.md`, `DESIGN.md`, 프로젝트 디자인 문서 |
 | PM 인수인계 | `docs/PM_HANDOFF.md` (결정한 것·장애·원인) |
@@ -722,6 +722,6 @@ Vercel 자동 배포는 꺼져 있습니다(`vercel.json`). 무료 플랜의 하
    - 엔진 내려받기 다시 시도(엔진 2.74.0): 재사용 워크플로가 허브에서 엔진 스크립트를 받을 때 잠깐 403 같은 오류가 나면 10초씩 쉬고 세 번까지 다시 받습니다(로그에 경고 한 줄). 세 번 다 실패하면 그 실행만 실패합니다. 계기: 2026-12-11 허브·개인 대시보드 순찰이 403 한 번에 실패. 재발 방지: `workflow-lint.test`가 모든 엔진 내려받기 줄이 다시 시도 고리인지, 고리가 실제로 세 번째에 이어가고 세 번 실패면 멈추는지 확인합니다.
    - 호출 파일·트리거를 바꾸면(드묾): 허브 호출 파일을 고치고 `node scripts/sync-engine.mjs 프로젝트경로`(시험장은 `--canary`)로 각 프로젝트 호출 파일을 다시 쓴 뒤 PR을 엽니다. `sync-engine`은 옛 방식 복사본 `scripts/orch/`를 지우고, 아직 `scripts/orch/`를 부르는 `ci.yml`·엔진 밖 워크플로·`package.json` 줄을 알려 줍니다. 프로젝트 고유 파일(`ci.yml`, 엔진 밖 워크플로, `impact-map.json`)은 건드리지 않습니다. `check-projects.mjs`(E1·E2)가 복사본·호출 파일 차이를 보여 줍니다.
    - Codex 로그인: 허브에만 있습니다(사용량, 아이디어 의견, 주간 회고가 씀). `usage`가 3시간마다 꺼내 쓰므로 7일 동안 안 써서 지워지는 일은 없고, 풀리면 건강검진이 🔴로 알립니다. 다시 로그인은 허브 Actions의 `codex-login`.
-4. **상황판 반영**: 상황판은 각 저장소 main의 `roadmap.json`·`architecture.json`을 그대로 읽고, 읽기 실패는 '로드맵 읽기 실패'처럼 그대로 표시합니다. PM은 완료·변경 사실을 만들어 넣지 않고, 반영된 커밋 기준으로만 상태를 바꿉니다.
+4. **상황판 반영**: 상황판은 각 저장소 main의 `roadmap.json`·`docs/figure.json`을 그대로 읽고, 읽기 실패는 '로드맵 읽기 실패'처럼 그대로 표시합니다. PM은 완료·변경 사실을 만들어 넣지 않고, 반영된 커밋 기준으로만 상태를 바꿉니다.
 5. **새 세션에서**: 0장 절차가 `impact-map.json`과 설정표를 읽게 하므로, 바뀐 구조를 다음 PM이 같은 경로로 찾습니다.
 

@@ -30,25 +30,3 @@ export function writeArchOpen(storage: () => StorageLike | null | undefined, ids
 export function toggleArchOpen(list: string[], id: string): string[] {
   return list.includes(id) ? list.filter((r) => r !== id) : [...list, id];
 }
-
-// ---- 다이어그램 상자 글자 계산 (11px 글자, 줄 높이 14)
-export const ARCH_FONT = 11;
-export const ARCH_LINE_H = 14;
-
-/** 상자에 들어가는 줄 수: 위아래 여백 3씩 빼고 줄 높이로 나눈다 (높이 20 미만이면 0). */
-export function boxLineCount(h: number, lines: number): number {
-  return Math.max(0, Math.min(lines, Math.floor((h - 6) / ARCH_LINE_H)));
-}
-
-/** 상자 너비(w-12)에 맞춘 한 줄 글자 수 상한 (한글 한 글자 ≈ 11px 로 보수적으로). */
-export function boxMaxChars(w: number): number {
-  return Math.max(0, Math.floor((w - 12) / ARCH_FONT));
-}
-
-/** 줄을 maxChars 안으로 줄이고 넘으면 말줄임표를 붙인다. 한 글자도 못 들어가면 "". */
-export function fitLine(line: string, maxChars: number): string {
-  const chars = [...line];
-  if (maxChars < 1) return "";
-  if (chars.length <= maxChars) return line;
-  return chars.slice(0, maxChars - 1).join("") + "…";
-}

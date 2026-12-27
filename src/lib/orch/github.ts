@@ -1,7 +1,7 @@
 // GitHub REST I/O for the orchestrator dashboard. Server-only.
 //   reads : 카드(열린 Issue와 최근에 끝난 orch:done)와 그 상태 댓글, repository variables (ORCH_*),
 //           recent '[idea]' Issues + their idea-review comments,
-//           docs/roadmap.json · docs/patchnotes.json · docs/architecture.json · docs/figure.json, the hub's engine/figure.json on engine-live (contents API) and first-parent commits since tag prod-deployed (compare API; Contents: Read)
+//           docs/roadmap.json · docs/patchnotes.json · docs/figure.json, the hub's engine/figure.json on engine-live (contents API) and first-parent commits since tag prod-deployed (compare API; Contents: Read)
 //   writes: one repository variable per switch change, then wakes the engine (orch.yml dispatch);
 //           'orch:go' label on card approval; one '[idea]' Issue per idea
 // Token: ORCH_GITHUB_TOKEN (fine-grained: Issues read and write, Variables read/write, Actions read/write).
@@ -10,7 +10,7 @@
 // Reads fall back to GITHUB_READ_TOKEN / GITHUB_TOKEN; writes never do.
 import type { PatchNote } from "@/lib/patchnotes";
 import { FigureFormatError, parseFigure, type Figure } from "./figure";
-import { ARCH_MAX_BYTES, SELF_REPO, USAGE_RETRY_MS, appFromEnv, parseAppLink, type RoadmapApp, type DeployMode, parseArchitecture, type Architecture, deployEveryFromVars, isSelfRepo, parseRoadmap, parseUsage, parseRetro, type RetroView, sortRuns, switchesFromVars, usageStale, type Idea, type OrchRun, type RepoView, type Roadmap, type UsageRefresh, type UsageView, parsePatchNotes, parseAiJobs, plannerRuns, plannerAgentOf, PLANNER_JOBS, type AiJob, type IssueLike } from "./model";
+import { FIGURE_MAX_BYTES, SELF_REPO, USAGE_RETRY_MS, appFromEnv, parseAppLink, type RoadmapApp, type DeployMode, deployEveryFromVars, isSelfRepo, parseRoadmap, parseUsage, parseRetro, type RetroView, sortRuns, switchesFromVars, usageStale, type Idea, type OrchRun, type RepoView, type Roadmap, type UsageRefresh, type UsageView, parsePatchNotes, parseAiJobs, plannerRuns, plannerAgentOf, PLANNER_JOBS, type AiJob, type IssueLike } from "./model";
 import { isCard, parseCardRun, type CardComment } from "./card";
 import { HUB_REPO, SANDBOX_REPO, WEEKLY_CAP_LABEL, WEEKLY_MEMO_LABEL, parseWeekMemo, weekMemo, type WeekReading } from "./weeklyLock";
 import { etagKey, limitedUntil, readJsonKeeping, savedAnswer } from "./githubHttp";
@@ -118,10 +118,8 @@ async function readRoadmap(f: Fetch, token: string, repo: string): Promise<Roadm
   return roadmap;
 }
 
-export class ArchitectureFormatError extends Error {}
-
-/** base64 length of ARCH_MAX_BYTES bytes (GitHub wraps the content with newlines; those are stripped first). */
-const ARCH_MAX_BASE64 = Math.ceil(ARCH_MAX_BYTES / 3) * 4;
+/** base64 length of FIGURE_MAX_BYTES bytes (GitHub wraps the content with newlines; those are stripped first). */
+const FIGURE_MAX_BASE64 = Math.ceil(FIGURE_MAX_BYTES / 3) * 4;
 
 type ContentFile = { content?: unknown; encoding?: unknown; size?: unknown } | null;
 
@@ -129,30 +127,13 @@ type ContentFile = { content?: unknown; encoding?: unknown; size?: unknown } | n
  *  size metadata and base64 length before decoding and again after. */
 function contentText(j: ContentFile, name: string, Err: new (message: string) => Error): string {
   const tooLarge = `${name} 크기 초과 (64KB)`;
-  if (typeof j?.size === "number" && j.size > ARCH_MAX_BYTES) throw new Err(tooLarge);
+  if (typeof j?.size === "number" && j.size > FIGURE_MAX_BYTES) throw new Err(tooLarge);
   if (typeof j?.content !== "string" || (j.encoding && j.encoding !== "base64")) throw new Err(`${name} 내용 없음`);
   const b64 = j.content.replace(/\s+/g, "");
-  if (b64.length > ARCH_MAX_BASE64) throw new Err(tooLarge);
+  if (b64.length > FIGURE_MAX_BASE64) throw new Err(tooLarge);
   const bytes = Buffer.from(b64, "base64");
-  if (bytes.length > ARCH_MAX_BYTES) throw new Err(tooLarge);
+  if (bytes.length > FIGURE_MAX_BYTES) throw new Err(tooLarge);
   return bytes.toString("utf8");
-}
-
-/**
- * docs/architecture.json on the default branch. null = no file (404). Throws GitHubError (other failures) or
- * ArchitectureFormatError (no content, over 65,536 bytes or malformed).
- */
-export async function readArchitecture(repo: string, env: Env, f: Fetch = fetch): Promise<Architecture | null> {
-  let j: ContentFile;
-  try {
-    j = (await call(f, readToken(env), "GET", `/repos/${repo}/contents/docs/architecture.json`)) as ContentFile;
-  } catch (e) {
-    if (e instanceof GitHubError && e.status === 404) return null;
-    throw e;
-  }
-  const arch = parseArchitecture(contentText(j, "architecture.json", ArchitectureFormatError));
-  if (!arch) throw new ArchitectureFormatError("architecture.json 형식 오류");
-  return arch;
 }
 
 /** 구조 탭 그림의 자료 하나. 자료로만 읽고 실행하지 않는다. 파일이 없으면(404) null, 너무 크거나 모양이 틀리면 FigureFormatError, 그 밖의 실패는 GitHubError. */
