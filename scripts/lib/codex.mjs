@@ -1,5 +1,4 @@
-// Codex를 쓰는 곳은 허브의 셋뿐이다: 사용량 읽기(usage.yml), 아이디어 의견(idea-review.yml), 주간 회고(retro.yml).
-// 지금 써도 되는지는 3시간마다 읽어 orch:usage Issue에 적어 두는 사용량 하나로 정한다. 로그인은 엔진의 `run: login`이 꺼내 준다.
+// Codex에 남은 양 읽기. usage.yml이 3시간마다 읽어 orch:usage Issue에 적는다. 로그인은 엔진의 `run: login`이 꺼내 준다.
 //   node scripts/lib/codex.mjs <out.json>   codex app-server에 남은 양을 물어 숫자만 적는다(로그인된 ~/.codex/auth.json이 있어야 함)
 import fs from "node:fs";
 import { spawn } from "node:child_process";
@@ -75,11 +74,6 @@ export function codexStatus(quota, now = Date.now()) {
   return { limited, limitedUntil: until - now <= FAR ? new Date(until).toISOString() : null };
 }
 
-/** 지금 Codex를 불러도 되나. usage = orch:usage Issue에 적힌 것(없으면 막지 않는다: 실패해도 Claude가 이어서 한다). */
-export function codexOpen(usage, env = process.env, now = Date.now()) {
-  if (/^(off|false|0|no|disabled?)$/i.test(String(env.ORCH_CODEX ?? "").trim()) || env.ORCH_HAS_CODEX_KEY !== "yes") return false;
-  return !usage?.codex?.needsLogin && !codexStatus(usage?.codex?.quota, now).limited;
-}
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const out = process.argv[2];

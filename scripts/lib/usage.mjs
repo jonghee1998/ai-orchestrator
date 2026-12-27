@@ -1,5 +1,5 @@
 // 사용량 스냅샷(usage.yml, 3시간마다). Claude는 Claude Code가 알려 주는 5시간·7일 사용률, Codex는 codex.mjs가 읽은 5시간·주간 사용률.
-// 라벨 orch:usage인 Issue 하나에 <!-- orch-usage:v1 {...} -->로 적고, 상황판 AI 팀 화면과 회고·아이디어 의견이 읽는다.
+// 라벨 orch:usage인 Issue 하나에 <!-- orch-usage:v1 {...} -->로 적고, 상황판 AI 팀 화면과 건강검진이 읽는다.
 //   node scripts/lib/usage.mjs publish <stream-json 파일 | ->
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";

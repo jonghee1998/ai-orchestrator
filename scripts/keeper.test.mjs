@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
-import { freshRegistry, patrolRepos, tickActions, tick, isMorningTick, shouldYield, yieldTo, TICK_MIN, RUN_FOR_MIN, RETRO_EVERY, PATROL_EVENT,
+import { freshRegistry, patrolRepos, tickActions, tick, isMorningTick, shouldYield, yieldTo, TICK_MIN, RUN_FOR_MIN, CHECK_EVERY, PATROL_EVENT,
   sleepMs, waitForTick, blobSha, keeperChanged, LIMIT_POLL_MIN, LIMIT_MARGIN_SEC, lockLift, readLock, QUOTA_LOW } from "./keeper.mjs";
 import { client, etagStore } from "./orch/github.mjs";
 
@@ -17,12 +17,12 @@ test("등록부의 모든 저장소(허브 포함)를 깨우고, 시험장은 �
   assert.deepEqual(patrolRepos({ engine: { canaryRepo: "x/s" }, projects: [{ repo: "x/a" }, { repo: "x/s" }, { repo: "x/a" }] }), ["x/a"]);
 });
 
-test("20분마다 순찰, 3시간마다 회고 따라잡기, 6시간 잡 한도 안에서 넘김", () => {
+test("20분마다 순찰, 3시간마다 건강검진과 사용량, 6시간 잡 한도 안에서 넘김", () => {
   assert.equal(TICK_MIN, 20);
-  assert.equal(TICK_MIN * RETRO_EVERY, 180);
+  assert.equal(TICK_MIN * CHECK_EVERY, 180);
   assert.ok(RUN_FOR_MIN + 10 <= 355, "잡 시간 한도(355분) 전에 다음 지킴이를 부를 시간이 남음");
   const t0 = tickActions(0, ["a/b"]), t1 = tickActions(1, ["a/b"]);
-  assert.deepEqual(t0.map((a) => a.repo ?? a.file), ["a/b", "retro.yml", "health.yml", "usage.yml"]);
+  assert.deepEqual(t0.map((a) => a.repo ?? a.file), ["a/b", "health.yml", "usage.yml"]);
   assert.deepEqual(t1.map((a) => a.repo ?? a.file), ["a/b"]);
 });
 
@@ -69,7 +69,7 @@ test("아침 첫 깨우기(2.80.0): 조용한 시간이 끝난 08:00~08:19 KST �
   const files = (n, iso) => tickActions(n, ["a/b"], at(iso)).map((a) => a.repo ?? a.file);
   assert.deepEqual(files(1, "2026-12-11T23:10:00Z"), ["a/b", "health.yml"]);
   assert.deepEqual(files(1, "2026-12-11T23:30:00Z"), ["a/b"]);
-  assert.deepEqual(files(0, "2026-12-11T23:10:00Z"), ["a/b", "retro.yml", "health.yml", "usage.yml"], "3시간 차례와 겹치면 한 번만");
+  assert.deepEqual(files(0, "2026-12-11T23:10:00Z"), ["a/b", "health.yml", "usage.yml"], "3시간 차례와 겹치면 한 번만");
   assert.deepEqual(tickActions(1, ["a/b"]).map((a) => a.repo ?? a.file), ["a/b"], "시각 없이 부르면 예전과 같음");
   // 20분 간격이면 지킴이 시작 시각과 상관없이 하루에 아침 깨우기는 정확히 한 번
   for (let off = 0; off < TICK_MIN; off++) {

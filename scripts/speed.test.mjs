@@ -18,8 +18,8 @@ test("상황 기준: speed.mjs SITUATIONS = 지침 장부 '속도 상황 기준'
   const sec = rules.split("## 속도 상황 기준")[1]?.split("\n## ")[0] ?? "";
   const keys = [...sec.matchAll(/^\| (\w+) \| /gm)].map((m) => m[1]).filter((k) => k !== "키");
   assert.deepEqual(keys, SITUATIONS.map(([k]) => k));
-  assert.match(rules, /\| R18 \|.*\| 자동:속도-기록 \|/);
-  assert.match(rules, /\| R20 \|.*\| 자동:토큰-기록 \|/);
+  assert.match(rules, /\| R18 \|.*\| 기록:속도-기록 \|/);
+  assert.match(rules, /\| R20 \|.*\| 기록:토큰-기록 \|/);
 });
 
 test("토큰 경고 기준: TOKEN_WARN 값이 지침 장부 '토큰 효율'과 같음", () => {
@@ -38,9 +38,9 @@ test("끝난 카드 표: 저장소마다·상황마다 한 줄, 카드 목록, �
 });
 
 test("하루 합: 카드 비용과 예약 실행을 더하고, 많이 쓴 예약 실행을 알리며, 기계용 JSON이 다음 날 비교에 쓰임", () => {
-  const ts = tokenSummary([rec({ role: "retro", cost: 3 }), rec({ role: "retro", cost: 1 })], CARDS);
+  const ts = tokenSummary([rec({ role: "brief-write", cost: 3 }), rec({ role: "brief-write", cost: 1 })], CARDS);
   assert.deepEqual([ts.total, ts.runs, ts.big.length], [7.75, 5, 1]);
-  assert.deepEqual(ts.rows.map((r) => [r.repo, r.role, r.n, r.cost]), [["Quant", "retro", 2, 4], ["a", "card", 2, 2.5], ["b", "card", 1, 1.25]]);
+  assert.deepEqual(ts.rows.map((r) => [r.repo, r.role, r.n, r.cost]), [["Quant", "brief-write", 2, 4], ["a", "card", 2, 2.5], ["b", "card", 1, 1.25]]);
   const body = dailyComment(CARDS, { since: "2026-12-26T23:00", until: "2026-12-27T23:00" }, ts);
   assert.deepEqual(prevTokenTotals([{ body }]), [7.75]);
   assert.match(body, /\| a \| 카드 \| - \| 2 \| 2\.5 \| - \|/);

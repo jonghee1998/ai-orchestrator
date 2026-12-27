@@ -9,8 +9,6 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const lock = JSON.parse(fs.readFileSync(path.join(root, 'ecc/ecc.lock.json'), 'utf8'));
 
 const REQUIRED = [
-  '.claude/skills/verification-loop/SKILL.md',
-  '.claude/skills/tdd-workflow/SKILL.md',
   '.claude/agents/build-error-resolver.md',
   '.claude/agents/react-build-resolver.md',
 ];
@@ -37,11 +35,11 @@ test('lock 메타데이터', () => {
   assert.equal(lock.package, 'ecc-universal');
   assert.equal(lock.version, '2.2.3');
   assert.equal(lock.sourceCommit, 'c05b2d6');
-  assert.equal(lock.files.length, 4);
+  assert.equal(lock.files.length, 2);
   for (const f of lock.files) assert.match(f.sha256, /^[0-9a-f]{64}$/);
 });
 
-test('4개 파일이 존재하고 sha256 이 lock 과 일치', () => {
+test('2개 파일이 존재하고 sha256 이 lock 과 일치', () => {
   assert.deepEqual(verifyLock(lock, root), []);
 });
 
