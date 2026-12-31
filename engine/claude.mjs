@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { keep, meter } from "./meter.mjs";
 import { codex, logout } from "./codex.mjs";
-import { isClaude, models, nameOf } from "./switches.mjs";
+import { company, isClaude, models, nameOf } from "./switches.mjs";
 import { MINUTES } from "./tests.mjs";
 
 const READ = ["Read", "Glob", "Grep", "LS"];
@@ -82,16 +82,17 @@ export function claude(mode, prompt, { model = models(mode)[0], resume, minutes,
     p.stdin.end(prompt);
   });
 }
-const company = (id) => (isClaude(id) ? "Claude" : "Codex"), RUN = { Claude: claude, Codex: codex };
+const RUN = { Claude: claude, Codex: codex };
 /**
  * 자리의 일을 맡긴다. 앞 모델의 회사가 막히면(한도, 로그인, 켜지지 않음) 다음 회사의 모델이 처음부터 맡는다.
+ * prompt는 글이거나, 맡는 모델에 따라 달라지면 모델 → 글.
  * → stay의 답 + { by: 일한 모델, passed: 넘긴 까닭 }
  */
 export async function talk(mode, prompt, file, { resume, minutes, wrap, run, who = models(mode) } = {}) {
   const end = Date.now() + minutes * 60_000; let passed = "";
   for (let id = who[0]; ;) {
     if (isClaude(id)) logout();
-    const r = await stay(mode, prompt, file, { model: id, resume, minutes: (end - Date.now()) / 60_000, wrap, run: run ?? RUN[company(id)] });
+    const r = await stay(mode, typeof prompt === "function" ? prompt(id) : prompt, file, { model: id, resume, minutes: (end - Date.now()) / 60_000, wrap, run: run ?? RUN[company(id)] });
     const shut = r.auth ? "로그인 안 됨" : r.until ? "사용량 한도" : r.shut, next = shut && r.missing && who.slice(who.indexOf(id) + 1).find((x) => company(x) !== company(id));
     if (!next) return { ...r, by: id, passed };
     passed = `${company(id)} ${shut}`; console.log(`[검수] ${passed}: ${nameOf(next)}가 이어받음`);

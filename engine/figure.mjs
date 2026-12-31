@@ -10,11 +10,11 @@ import { LOST_MS } from "./desk.mjs";
 import { PRICE } from "./meter.mjs";
 import { BIG, CI_WAIT, STUCK, WHERES } from "./next.mjs";
 import { KEEP, SHOW } from "./photos.mjs";
-import { MOST, QUESTIONS, REASONS, STORE, route } from "./scope.mjs";
+import { LOOKS, MOST, QUESTIONS, REASONS, STORE, route } from "./scope.mjs";
 import { RULES } from "./secrets.mjs";
 import { NEED } from "./shots.mjs";
 import { ASKS } from "./state.mjs";
-import { CAP, SEATS, isClaude, nameOf, usable } from "./switches.mjs";
+import { CAP, REVIEWS, SEATS, company, isClaude, nameOf, usable } from "./switches.mjs";
 import { MINUTES } from "./tests.mjs";
 
 const time = (m) => [m >= 60 && `${Math.floor(m / 60)}시간`, m % 60 && `${m % 60}분`].filter(Boolean).join(" ");
@@ -82,7 +82,7 @@ const FIELDS = {
   "바꿀 곳": ["변경 범위", "바꿀 파일"], "그대로 둘 것": ["유지 사항", "그대로 둘 것"],
 };
 const RETURNS = { 1: "완료 조건 미충족", 2: "기존 기능 손상", 3: "돈·삭제·비밀값 위험", 4: "변경 유형 오류" };
-const LOOKS = ["완료 조건이 실제로 충족되는지", "기존 기능이 망가지지 않았는지"];
+const SEEN = { works: "완료 조건이 실제로 충족되는지", broke: "기존 기능이 망가지지 않았는지" };
 /** 끝나지 않아 이어 가는 경우와 이어 가는 방법. */
 const AGAIN = {
   make: "구현 시간이 다 됨: 만든 데까지 저장하고 이어서 구현", check: "검수 시간이 다 됨: 못 본 부분만 이어서 검수", gate: "사전 검사에서 남은 문제: 그 문제를 갖고 구현으로",
@@ -124,8 +124,8 @@ function steps() {
         "명세에 없는 파일 변경은 되돌림. 꼭 필요한 파일은 이유를 적으면 허용하고 완료 보고에 표시", "비밀값이나 개인정보가 있으면 올리지 않음", `찾는 것: ${[...new Set(RULES.map(([name]) => name))].join(", ")}`,
         "화면 작업인데 동작도 바뀌었으면 독립 검수 추가", "변경 유형은 추가만 가능. 구현 AI가 뺄 수는 없음", "PR을 올리기 전에 최신 main에 맞춰 새 컴퓨터에서 한 번 더 검사"],
       stuck: ["저장이나 위험에 해당하는 변경이 새로 나오면 멈추고 질문", `비밀값은 시간이 다 돼도 ${time(FIX)}을 더 써서 고침. 그래도 남으면 그 파일을 빼고 다시 구현`, "마지막 검사에서도 비밀값이 나오면 멈추고 질문"] },
-    review: { who: "ai", name: "독립 검수", sub: "만든 AI와 다른 AI", by: `${maker("review")} 1개 (${APART})`, jobs: ["review"],
-      rules: [`모델: ${uses("review")}`, ...LOOKS.map((x) => `확인: ${x}`), "코드는 수정하지 않음. 실제로 돌려 봤거나 코드로 확인한 것만 반려", `반려 사유는 ${many(Object.keys(REASONS).length)}: ${Object.keys(REASONS).map((k) => RETURNS[k]).join(", ")}`, "약한 테스트, 이름, 더 좋은 방법은 참고로만 남기고 통과", "수정한 뒤 재검수는 앞서 반려된 사유가 고쳐졌는지부터 확인", `한 번에 최대 ${time(JOB.review)}. 넘으면 못 본 부분부터 이어서 검수`],
+    review: { who: "ai", name: "독립 검수", sub: "만든 AI와 다른 AI", by: `${maker("review")} ${REVIEWS[maker("review")].length}개 (${APART})`, jobs: ["review"],
+      rules: [`모델: ${uses("review")}`, ...Object.entries(REVIEWS).map(([who, l]) => `${who}가 검수하면 ${l.length}개: ${l.map((ks) => ks.map((k) => SEEN[k]).join(", ")).join(" / ")}`), "코드는 수정하지 않음. 실제로 돌려 봤거나 코드로 확인한 것만 반려", `반려 사유는 ${many(Object.keys(REASONS).length)}: ${Object.keys(REASONS).map((k) => RETURNS[k]).join(", ")}`, "약한 테스트, 이름, 더 좋은 방법은 참고로만 남기고 통과", "수정한 뒤 재검수는 앞서 반려된 사유가 고쳐졌는지부터 확인", `한 번에 최대 ${time(JOB.review)}. 넘으면 못 본 부분부터 이어서 검수`],
       stuck: ["반려되면 사유를 갖고 구현으로", "AI가 고치지 않고 최신 main에 맞추기만 했으면 재검수 생략. CI는 다시 실행"] },
     ci: { who: "app", name: "자동 검사 (CI)", sub: "전체 테스트 · 화면 사진 촬영", by: APP, jobs: ["settle"],
       rules: ["전체 테스트 실행", "화면 사진을 찍어 main과 비교", `사진 크기: ${NEED.map(([who, w]) => `${who} ${w}`).join(", ")}. 하나라도 빠지면 실패`, "도중에 끊긴 검사는 끊긴 것만 재실행"],
@@ -189,6 +189,8 @@ export function figure() {
   match("route의 칸", Object.keys(route({})), Object.keys(TURNS));
   match("카드의 칸", HEADS, Object.keys(FIELDS));
   match("돌아온 까닭", Object.keys(REASONS), Object.keys(RETURNS));
+  match("검수가 보는 것", Object.keys(LOOKS), Object.keys(SEEN));
+  match("검수하는 회사", [...new Set(usable(SEATS.review, {}).map(company))], Object.keys(REVIEWS));
   const all = steps(), always = common(), keys = QUESTIONS.map((q) => q.key), names = (ks) => ks.map((k) => TYPES[k].name);
   match("물음", ASKS, [...Object.values(all), ...Object.values(always)].flatMap((s) => s.asks ?? []));
   match("그림의 줄", Object.keys(all), FLOW.flatMap((row) => (row === "types" ? [] : row.group ?? row)));

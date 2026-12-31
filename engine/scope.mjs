@@ -37,6 +37,11 @@ export function route(a) {
  */
 export const needsReview = ({ answers, checked, untouched }) => route(answers).review && !(checked && untouched);
 
+/** 검수가 보는 것. 누가 몇 개로 나눠 보나는 switches.mjs의 REVIEWS. */
+export const LOOKS = {
+  works: "카드의 예가 정말 되는지 본다. 예마다 실제로 들어올 값을 직접 넣어 돌려 본다. 사실을 말하는 글이면 문장마다 코드나 자료와 맞는지 본다.",
+  broke: "되던 것이 망가졌는지 본다. 바뀐 값·규칙·저장된 것을 같이 쓰는 다른 곳을 모두 찾아, 옛 코드와 새 코드에 같은 값을 넣어 견준다. '그대로 둘 것'이 지켜졌는지, 돈·삭제·비밀값과 네 답이 맞는지도 본다.",
+};
 export const REASONS = { 1: "카드의 예가 안 됨", 2: "되던 다른 것이 망가짐", 3: "돈·삭제·비밀값이 위험함", 4: "네 답이 실제와 다름" };
 
 /** 카드에 적는 예의 상한과, 카드 점검이 더할 수 있는 예. */

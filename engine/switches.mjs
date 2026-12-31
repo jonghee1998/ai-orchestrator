@@ -4,8 +4,11 @@ export const MODELS = { fable: "claude-fable-5-2", opus: "claude-opus-5-6", sonn
 /** 상황판 스위치의 이름(ORCH_…). 없으면 모델 이름 그대로. */
 const SWITCH = { astra: "codex", sol: "codex" };
 export const isClaude = (id) => id.startsWith("claude-");
+export const company = (id) => (isClaude(id) ? "Claude" : "Codex");
 /** 카드의 자리마다 바라는 모델. 자리 이름은 claude.mjs의 MODES와 같다. review는 만들기 전에 명세를 보는 일도 한다. 누가 검수하나는 이 표와 NEXT, 스위치로만 정한다. */
 export const SEATS = { make: "sonnet", review: "astra" };
+/** 어느 회사의 AI가 검수하면 몇 개가 무엇을 보나. 묶음 하나가 검수 하나이고, 안의 이름은 scope.mjs의 LOOKS. */
+export const REVIEWS = { Codex: [["works", "broke"]], Claude: [["works"], ["broke"]] };
 /** 바라는 모델이 꺼져 있거나 그 회사의 한도가 찼으면 차례로 다음 것. */
 const NEXT = { fable: ["fable", "opus", "sonnet"], opus: ["opus", "sonnet"], sonnet: ["sonnet", "opus"], astra: ["astra", "opus", "sonnet"], sol: ["sol", "opus", "sonnet"] };
 /** 이번 주 잠금을 정하지 않았을 때의 %. */
