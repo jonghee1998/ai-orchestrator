@@ -178,7 +178,7 @@ const { client } = await import(${JSON.stringify(new URL("./github.mjs", import.
 test("2.218.0 [재발 방지] GitHub API를 직접 fetch하는 곳은 호출마다 countApi로 센다", async () => {
   const fs = await import("node:fs"), path = await import("node:path");
   const root = new URL("..", import.meta.url).pathname;
-  const files = fs.readdirSync(root, { recursive: true }).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs") && !f.startsWith("orch/") && f !== path.join("lib", "github.mjs"));
+  const files = fs.readdirSync(root, { recursive: true }).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs") && f !== path.join("lib", "github.mjs"));
   const NOT_GITHUB = /\?orch-verify=/;   // 운영 사이트를 열어 보는 호출
   let counted = 0; const missed = [];
   for (const f of files) {
@@ -191,7 +191,7 @@ test("2.218.0 [재발 방지] GitHub API를 직접 fetch하는 곳은 호출마�
     }
   }
   assert.deepEqual(missed, []);
-  assert.ok(counted >= 2, `찾는 방법이 깨지지 않았는지(${counted})`);
+  assert.ok(counted >= 1, `찾는 방법이 깨지지 않았는지(${counted})`);
 });
 
 /** 주소마다 { body, etag }를 주는 GitHub: 묻는 etag가 지금 것과 같으면 304(본문 없음). */

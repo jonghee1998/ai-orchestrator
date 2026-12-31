@@ -5,16 +5,16 @@ import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import { freshRegistry, patrolRepos, tickActions, tick, isMorningTick, shouldYield, yieldTo, TICK_MIN, RUN_FOR_MIN, CHECK_EVERY, PATROL_EVENT,
   sleepMs, waitForTick, blobSha, keeperChanged, LIMIT_POLL_MIN, LIMIT_MARGIN_SEC, lockLift, readLock, QUOTA_LOW } from "./keeper.mjs";
-import { client, etagStore } from "./orch/github.mjs";
+import { client, etagStore } from "./lib/github.mjs";
 
 const REG = JSON.parse(fs.readFileSync(new URL("../docs/projects.json", import.meta.url), "utf8"));
 
-test("등록부의 모든 저장소(허브 포함)를 깨우고, 시험장은 깨우지 않음", () => {
+test("등록부의 모든 저장소(허브 포함)를 한 번씩 깨움", () => {
   const repos = patrolRepos(REG);
-  assert.deepEqual(repos, REG.projects.map((p) => p.repo).filter((r) => r !== REG.engine.canaryRepo));
+  assert.deepEqual(repos, REG.projects.map((p) => p.repo));
   assert.ok(repos.includes(REG.hub));
-  assert.ok(!repos.includes(REG.engine.canaryRepo));
-  assert.deepEqual(patrolRepos({ engine: { canaryRepo: "x/s" }, projects: [{ repo: "x/a" }, { repo: "x/s" }, { repo: "x/a" }] }), ["x/a"]);
+  assert.ok(!repos.some((r) => r.endsWith("/orch-sandbox")), "시험장은 등록부에 넣지 않는다");
+  assert.deepEqual(patrolRepos({ projects: [{ repo: "x/a" }, { repo: "x/b" }, { repo: "x/a" }] }), ["x/a", "x/b"]);
 });
 
 test("20분마다 순찰, 3시간마다 건강검진과 사용량, 6시간 잡 한도 안에서 넘김", () => {
@@ -50,12 +50,10 @@ test("지킴이 워크플로: 매시 다시 띄우기, 6시간 안 잡 한도, �
   assert.match(y, /ORCH_PAUSED/);
   assert.match(y, /actions: write/);
   assert.doesNotMatch(y, /concurrency:/, "기다리는 실행을 취소로 남기지 않음");
-  assert.ok(REG.engine.hubOnlyWorkflows.includes("keeper.yml"));
 });
 
-test("등록된 곳은 모두 새 엔진이고, 허브의 호출 파일이 지킴이의 깨우기를 받음", () => {
+test("허브의 호출 파일이 지킴이의 깨우기를 받음", () => {
   assert.match(fs.readFileSync(new URL("../.github/workflows/orch.yml", import.meta.url), "utf8"), new RegExp(`repository_dispatch:\\s*\\n?\\s*\\{? ?types: \\[${PATROL_EVENT}\\]`));
-  for (const p of REG.projects) assert.equal(p.engine, "next", p.repo);
 });
 
 test("아침 첫 깨우기(2.80.0): 조용한 시간이 끝난 08:00~08:19 KST 깨우기에 건강검진을 한 번 더 부름", async () => {
@@ -189,7 +187,7 @@ test("2.219.0 [경로·실패·빈 값] freshRegistry: 깨울 때마다 허브 m
 });
 
 // ---- 2.235.0 GitHub 시간당 몫이 풀리면 바로 깨움
-const quotaReg = { hub: "o/hub", engine: { canaryRepo: "o/sb" }, projects: [{ repo: "o/hub" }, { repo: "o/a" }, { repo: "o/sb" }] };
+const quotaReg = { hub: "o/hub", projects: [{ repo: "o/hub" }, { repo: "o/a" }] };
 const min = (n) => T0 + n * 60000, both = (m) => [[m, "hub"], [m, "a"]];
 /** 진짜 client에 가짜 GitHub(몫이 0이면 403, resetAt에 풀림)를 물려, 정기 깨우기 → 기다리기를 windows번 돈다. 몫 풀림으로 깨운 것만 돌려줌. */
 async function runQuota(quotaAt, { windows = 1, fail = () => false, readLocks = null } = {}) {

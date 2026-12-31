@@ -12,7 +12,7 @@ function walk(dir) {
 }
 
 // 2.196.0: 목록을 손으로 적지 않고 find로 찾는다 — 새 테스트 파일을 더하는 PR 둘이 package.json 같은 줄에서 부딪혔다(최근 60쌍 중 9쌍).
-test("all scripts/**/*.test.mjs are run by npm test (find), a ci.yml step, or (scripts/orch) old-engine.yml, and the list is not hand-written", () => {
+test("all scripts/**/*.test.mjs are run by npm test (find) or a ci.yml step, and the list is not hand-written", () => {
   const npmTest = JSON.parse(fs.readFileSync("package.json", "utf8")).scripts.test;
   const ci = fs.readFileSync(".github/workflows/ci.yml", "utf8");
   const m = /\$\(find scripts -name "\*\.test\.mjs"((?: ! -(?:name|path) \S+)*) \| sort\)/.exec(npmTest);
@@ -38,15 +38,7 @@ test("npm test --test-timeout is at least 240000 ms (a whole slow test file must
 // npm test의 `--import test-env.mjs`(ORCH_* 지우기)를 거치지 않았다. ORCH_ 값을 쓰는 시험 파일은 스스로 test-env를 불러야 한다.
 test("2.186.0 [구조] ORCH_ 값을 쓰는 시험 파일은 맨 앞에서 test-env.mjs를 불러, node --test로 따로 돌려도 바깥 ORCH_* 값에 흔들리지 않음", () => {
   const need = walk("scripts").filter((f) => /process\.env\.ORCH_|ORCH_[A-Z_]*:/.test(fs.readFileSync(f, "utf8")));
-  assert.ok(need.length >= 20, `대상 파일 수 ${need.length}`);
-  const missing = need.filter((f) => !/^(?:#![^\n]*\n)?import "(?:\.\/|\.\.\/)(?:(?:orch|lib)\/)?test-env\.mjs";/.test(fs.readFileSync(f, "utf8"))).map((f) => f.split(path.sep).join("/"));
+  assert.ok(need.length >= 3, `대상 파일 수 ${need.length}`);
+  const missing = need.filter((f) => !/^(?:#![^\n]*\n)?import "(?:\.\/|\.\.\/)(?:lib\/)?test-env\.mjs";/.test(fs.readFileSync(f, "utf8"))).map((f) => f.split(path.sep).join("/"));
   assert.deepEqual(missing, [], "맨 앞 줄에 import \"./test-env.mjs\"(위치에 맞는 상대 경로)");
-});
-
-test("2.186.0 [구조] 바깥에 ORCH_ENGINE_SHA·스위치가 있어도 flow.test를 --import 없이 돌리면 통과(엔진 러너에서 검수 AI가 돌리는 모양)", async () => {
-  const { execFileSync } = await import("node:child_process");
-  const out = execFileSync(process.execPath, ["--test", "--test-name-pattern=2.184.0", "scripts/orch/flow.test.mjs"], {
-    encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME, ORCH_ENGINE_SHA: "29aea12dc21349e04de3e2003a737f6d134d5fc6", ORCH_CODEX: "on", ORCH_OPUS: "on", ORCH_PAUSED: "off", ORCH_AUTO: "on" }, maxBuffer: 64 * 1024 * 1024,
-  });
-  assert.match(out, /^# fail 0$/m);
 });
