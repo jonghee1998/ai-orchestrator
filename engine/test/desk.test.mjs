@@ -50,7 +50,7 @@ function fake(issues) {
       let m;
       if ((m = /^\/issues\?state=(\w+)&labels=([^&]+)/.exec(p))) return issues.filter((i) => i.state === m[1] && i.labels.some((l) => l.name === decodeURIComponent(m[2])));
       if ((m = /^\/issues\/(\d+)\/comments/.exec(p))) return comments.get(Number(m[1]));
-      if (p.includes("/runs?per_page=")) return { workflow_runs: gh.past ?? [] };
+      if (p.includes("/runs?per_page=")) return { workflow_runs: gh.past ?? [] };   // 고르지 않은 최근 목록
       if (p.includes("/runs?status=")) return { workflow_runs: p.includes("in_progress") ? gh.runs ?? [] : [] };
       throw new Error(p);
     },
@@ -131,6 +131,13 @@ test("도중에 끊긴 실행은 처음부터가 아니라 끊긴 자리만 다�
     const a = issue(1, CARD, "orch:run"); a.comments = [{ id: 90, user: { login: "me" }, body: render(st({ sent: NOW - 6e5 }), NOW) }];
     const gh = fake([a]); gh.past = past(started); await go(gh);
     assert.deepEqual(gh.log, [want]);
+  }
+});
+test("상태로 고른 목록에 안 잡혀도 아직 안 끝난 실행이 있으면 끊긴 것으로 보지 않고, 멈추라면 그 실행을 멈춘다", async () => {
+  for (const status of ["pending", "queued", "in_progress"]) for (const [labels, want] of [[["orch:run"], []], [["orch:run", "orch:human"], ["POST /actions/runs/7/cancel"]]]) {
+    const a = issue(1, CARD, ...labels); a.comments = [{ id: 90, user: { login: "me" }, body: render(st({ sent: NOW - 6e5 }), NOW) }];
+    const gh = fake([a]); gh.past = [{ id: 7, display_title: "card #1 make", status }]; await go(gh);
+    assert.deepEqual(gh.log, want, `${status} ${labels}`);
   }
 });
 test("남이 쓴 카드는 라벨이 붙어도 하지 않는다", async () => {

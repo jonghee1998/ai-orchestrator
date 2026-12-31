@@ -39,13 +39,15 @@ export async function desk(gh, { owner, now = Date.now(), log = console.log }) {
   const seen = new Map();
   for (const l of ["cancel", "run", "go", "human", "photoOk"]) for (const i of await gh.all(`/issues?state=open&labels=${encodeURIComponent(LABEL[l])}`)) if (!i.pull_request && i.user?.login === owner) seen.set(i.number, i);
   for (const i of await gh.get(`/issues?state=closed&labels=${encodeURIComponent(LABEL.run)}&per_page=20`)) if (!i.pull_request && i.user?.login === owner) seen.set(i.number, i);
-  const runs = (await Promise.all(["queued", "in_progress"].map((s) => gh.get(`/actions/workflows/${WORKFLOW}/runs?status=${s}&per_page=100`)))).flatMap((r) => r.workflow_runs);
+  // 작업 사이를 건너는 실행은 상태로 고른 두 목록 어디에도 안 잡힐 때가 있어, 고르지 않은 최근 목록을 함께 본다. 상태로 고른 것은 오래전에 만든 실행을 다시 돌릴 때를 위한 것이다.
+  const listed = await Promise.all(["", "status=queued&", "status=in_progress&"].map((q) => gh.get(`/actions/workflows/${WORKFLOW}/runs?${q}per_page=100`)));
+  const runs = [...new Map(listed.flatMap((r) => r.workflow_runs).map((r) => [r.id, r])).values()];
   const cards = [];
   for (const i of [...seen.values()].sort((a, b) => a.number - b.number)) {
     const comments = await gh.all(`/issues/${i.number}/comments`);
-    cards.push({ n: i.number, issue: i, comments, open: i.state === "open", labels: i.labels.map((l) => l.name), state: readState(comments, owner), active: runs.filter((r) => Number(runName.exec(r.display_title)?.[1]) === i.number) });
+    cards.push({ n: i.number, issue: i, comments, open: i.state === "open", labels: i.labels.map((l) => l.name), state: readState(comments, owner), runs: runs.filter((r) => Number(runName.exec(r.display_title)?.[1]) === i.number) });
   }
-  for (const c of cards) c.active = c.active.length ? c.active : null;
+  for (const c of cards) { const active = c.runs.filter((r) => r.status !== "completed"); c.active = active.length ? active : null; }
   for (const c of cards) {
     const act = decide({ ...c, now });
     if (act !== "none") log(`#${c.n}: ${act}`);
@@ -94,8 +96,8 @@ const ACTS = {
     const phase = s.phase === "ask" ? "make" : s.phase;
     await gh.label(c.n, [], [LABEL.go]);
     if (s.until) return wake(gh, c.n, note(s, "사용량 한도가 풀려 이어서 함"), phase, now);   // 한도를 기다린 것은 안 끝난 것으로 세지 않는다
-    const last = (await gh.get(`/actions/workflows/${WORKFLOW}/runs?per_page=100`)).workflow_runs.find((r) => Number(runName.exec(r.display_title)?.[1]) === c.n);
-    const run = last?.status === "completed" && last.conclusion !== "success" && Date.parse(last.run_started_at) > (s.sent ?? 0) - 5000 ? last.id : null;   // 깨운 뒤에 돈 그 실행
+    const last = c.runs[0];
+    const run = last && last.conclusion !== "success" && Date.parse(last.run_started_at) > (s.sent ?? 0) - 5000 ? last.id : null;   // 깨운 뒤에 돈 그 실행
     await goOn(gh, c.n, s, { phase, where: "lost", why: "실행이 도중에 끊김", run }, now);
   },
   async halt(gh, c) {
