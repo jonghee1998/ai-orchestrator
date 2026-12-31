@@ -14,14 +14,13 @@
 // 시각(실행·PR·댓글)은 isoTime 한 함수로만 읽는다(2.144.6): 시간대가 붙은 ISO 8601 문자열이고 실제 있는 날짜일 때만 유효, 그 밖은 깨진 시각.
 //   node scripts/health.mjs
 import fs from "node:fs";
-import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { client, RUN_ACTIVE } from "./lib/github.mjs";
-import { envViolations } from "./lib/env-vars.mjs";
 import { isoTime, kstDay, kstHour, kst, KST_DAY_START_HOUR } from "./lib/time.mjs";
 import { pauseSpans, patrolLow, inPause } from "./lib/pause.mjs";
 import { writeMarker, readMarker } from "./lib/markers.mjs";   // 2.159.0 표식 한 곳
 import { askingCards, engineState } from "./cards.mjs";
+import { fileProblems } from "./repo-files.mjs";
 
 export const HEALTH_LABEL = "orch:health";
 export const PATROL_PER_DAY = 72;
@@ -49,7 +48,7 @@ export { isoTime };
 export { kstDay };   // 2.159.0: 한국 날짜는 lib/time.mjs 한 곳(health.test가 여기서 가져감)
 
 /** 한 저장소의 읽은 값 → { level, items[] }. 숫자만 보고 정한다. */
-export function judgeRepo({ repo, patrol = null, patrolRecent = null, patrolPause = null, paused = false, asking = [], fails = [], fixed = 0, ended = [], keeper = null, unusedEnv = [], mainCi = null, error = null }) {
+export function judgeRepo({ repo, patrol = null, patrolRecent = null, patrolPause = null, paused = false, asking = [], fails = [], fixed = 0, ended = [], keeper = null, files = [], mainCi = null, error = null }) {
   const items = [];
   const add = (level, text, key) => items.push({ level, text, ...(key ? { key } : {}) });
   if (error) add("yellow", `읽기 실패(${error}) — 다음 점검 때 다시 봄`);
@@ -72,8 +71,7 @@ export function judgeRepo({ repo, patrol = null, patrolRecent = null, patrolPaus
   if (mainCi) add(mainCi.hours >= RED_AFTER_H ? "red" : "yellow", `main 자동 검사가 [실패한 채](${mainCi.url}) ${mainCi.hours}시간${mainCi.over ? " 넘게" : ""} — ${mainCi.title}`, `mainci:${repo}:${mainCi.id}`);
   if (keeper === "off") add("red", "순찰 지킴이(keeper.yml)가 꺼져 있음 — 다음 매시 실행이나 허브 순찰이 다시 띄움");
   if (keeper === "paused") add("yellow", "일시정지 중이라 순찰 지킴이가 쉼");
-  // 2.49.0: 매일 점검 S2와 같은 판정 — 설정표·예시 env에만 있고 어디서도 안 읽는 이름(값은 안 봄). 지울지는 사람이 정하니 🟡.
-  if (unusedEnv.length) add("yellow", `안 쓰는 환경변수 ${unusedEnv.length}개 (${unusedEnv.slice(0, 4).join(", ")}${unusedEnv.length > 4 ? " 등" : ""}) — 안 쓰면 설정표·예시와 GitHub 설정에서 지우고, 외부 서비스용이면 impact-map envExternal에 추가`);
+  for (const t of files) add("yellow", t);   // 저장소 파일에서 고칠 것(repo-files.mjs). 급하지 않아 부르지는 않음
   const level = items.reduce((l, i) => (RANK[i.level] > RANK[l] ? i.level : l), "green");
   return { repo, level, items, ...(error ? { error } : {}) };
 }
@@ -286,24 +284,12 @@ export function notifyBody(owner, kind, results, fresh = []) {
 
 // ---------------------------------------------------------------- GitHub I/O
 
-/** 내려받은 저장소 폴더에서 안 쓰는 환경변수 이름(check-projects S2와 같은 envViolations). 폴더·impact-map·envDoc이 없으면 빈 목록. */
-export function unusedEnvAt(dir) {
-  // 2.144.3: 폴더·impact-map(ENOENT)·envDoc이 없을 때만 빈 목록. 깨진 JSON·EISDIR·envViolations 예외는 던진다(checkRepo가 읽기 실패로 보임).
-  if (!dir || !fs.existsSync(dir)) return [];   // 받기 실패한 저장소는 건너뜀
-  let raw;
-  try { raw = fs.readFileSync(path.join(dir, "docs/impact-map.json"), "utf8"); }
-  catch (e) { if (e?.code === "ENOENT") return []; throw e; }
-  const cfg = JSON.parse(raw);
-  if (!cfg.envDoc) return [];
-  const ev = envViolations(dir, cfg);
-  return [...new Set([...(ev.unused ?? []), ...(ev.exampleOnly ?? []).map(([n]) => n)])].filter((n) => !n.startsWith("("));
-}
 /** HEALTH_CLONES="o/a=/tmp/a o/b=/tmp/b" → {"o/a": "/tmp/a", ...} */
 export function parseClones(s) {
   return Object.fromEntries(String(s ?? "").split(/\s+/).filter((x) => x.includes("=")).map((x) => [x.slice(0, x.indexOf("=")), x.slice(x.indexOf("=") + 1)]));
 }
 
-export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, spans = [], E = null, envDir = null } = {}) {
+export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, spans = [], E = null, dir = null, proj = {} } = {}) {
   const since = new Date(nowMs - DAY).toISOString();
   const out = { repo, paused };
   const fail = (e) => { out.error ??= safeReason(e); };   // 2.88.2: 처음 난 오류만 남김. Issue 본문에도 허용 목록 설명만
@@ -367,8 +353,8 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
     if (on) out.keeper = "on";
     else if (!err) out.keeper = paused ? "paused" : "off";
   }
-  // 2.144.3: 환경변수 판정을 못 하면(깨진 impact-map 등) '안 쓰는 것 없음'으로 치지 않고 읽기 실패로 보인다.
-  try { out.unusedEnv = unusedEnvAt(envDir); } catch (e) { fail(e); out.unusedEnv = []; }
+  // 받기에 실패한 저장소(dir 없음)는 건너뛰고, 받았는데 못 읽으면 '고칠 것 없음'이 아니라 읽기 실패로 보인다.
+  try { if (dir) out.files = fileProblems(dir, proj); } catch (e) { fail(e); }
   return judgeRepo(out);
 }
 
@@ -493,14 +479,14 @@ async function main() {
   const hubRepo = env.GITHUB_REPOSITORY;
   const gh = client(env.GITHUB_TOKEN, hubRepo);
   const reg = JSON.parse(fs.readFileSync("docs/projects.json", "utf8"));
-  const repos = [...new Set((reg.projects ?? []).map((p) => p?.repo).filter((r) => r && r !== reg.engine?.canaryRepo))];
+  const projects = [...new Map((reg.projects ?? []).filter((p) => p?.repo && p.repo !== reg.engine?.canaryRepo).map((p) => [p.repo, p])).values()];
   const now = Date.now();
   const paused = ["on", "true"].includes(String(env.ORCH_PAUSED ?? "").toLowerCase());
   const E = await engineState();
-  const clones = parseClones(env.HEALTH_CLONES);   // health.yml이 얕게 받아 둔 저장소(안 쓰는 환경변수 판정용)
+  const clones = parseClones(env.HEALTH_CLONES);   // health.yml이 얕게 받아 둔 저장소(파일 점검용)
   const spans = await readPauses(gh, hubRepo, new Date(now - 2 * DAY).toISOString());
   const results = [];
-  for (const r of repos) results.push(await checkRepo(gh, r, now, { hub: r === hubRepo, paused, spans, E, envDir: clones[r] ?? null }));
+  for (const p of projects) results.push(await checkRepo(gh, p.repo, now, { hub: p.repo === hubRepo, paused, spans, E, dir: clones[p.repo] ?? null, proj: p }));
   if (env.ORCH_CODEX !== "off") addCodexLogin(results, await readCodexLogin(gh, hubRepo), hubRepo);   // 일부러 끈 동안에는 Codex를 부르지 않으니 알리지 않는다
   for (const r of results) for (const i of r.items) console.log(`${i.level === "red" ? "::error::" : i.level === "yellow" ? "::warning::" : ""}${r.repo}: ${i.text}`);
   await publish(gh, hubRepo, results, now);
