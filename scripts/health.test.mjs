@@ -2,10 +2,11 @@ import "./lib/test-env.mjs";   // 바깥 ORCH_* 값에 흔들리지 않게(맨 �
 // 매일 건강검진(2.47.0). 2026-12 퀀트: 순찰 1~3번/일·같은 이유로 계획 10개 멈춤을 아무도 몰랐던 일의 재발 방지.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { isoTime, judgeRepo, overall, countRuns, failGroups, fixedFailIds, endedFailIds, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, nextState, redKeys, newKeys, unknownRepos, isQuiet, kstDay, unusedEnvAt, parseClones, HEALTH_LABEL, isPatrol } from "./health.mjs";
+import { isoTime, judgeRepo, overall, countRuns, failGroups, fixedFailIds, endedFailIds, decideNotify, reportBody, notifyBody, checkRepo, publish, readState, nextState, redKeys, newKeys, unknownRepos, isQuiet, kstDay, parseClones, HEALTH_LABEL, isPatrol } from "./health.mjs";
 
 const NOW = Date.parse("2026-12-12T00:30:00Z");   // 09:30 KST
 // 엔진 state.mjs의 { LABEL, readState } 대역. 진짜와 같은 모양인지는 scripts/card-samples.mjs --check가 엔진을 내보내기 전에 본다.
@@ -219,31 +220,19 @@ test("partial status-filter failure (non-422) is a 🟡 read failure; all-ok is 
   assert.equal(texts(r4).filter((t) => /읽기 실패\(502\)/.test(t)).length, 1, JSON.stringify(r4.items));
 });
 
-test("unused env (2.49.0): same rule as check-projects S2, from a shallow clone; 🟡 only, never a mention", async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "health-env-"));
-  fs.mkdirSync(path.join(root, "docs"), { recursive: true });
-  fs.mkdirSync(path.join(root, "lib"), { recursive: true });
-  fs.writeFileSync(path.join(root, "lib/a.ts"), "process.env.APP_KEY");
-  fs.writeFileSync(path.join(root, "docs/M.md"), "| `APP_KEY` | x |\n| `OLD_KEY` | x |\n| `ORCH_PAUSED` | Variable |\n");
-  fs.writeFileSync(path.join(root, ".env.example"), "APP_KEY=\nSTALE_ONE=\n");
-  fs.writeFileSync(path.join(root, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/M.md", codeDirs: ["lib"] }));
-  assert.deepEqual(unusedEnvAt(root).sort(), ["OLD_KEY", "STALE_ONE"]);
-  assert.deepEqual(unusedEnvAt(null), []);
-  assert.deepEqual(unusedEnvAt(path.join(root, "nope")), [], "missing clone is skipped, not an error");
-  fs.writeFileSync(path.join(root, "docs/impact-map.json"), JSON.stringify({ codeDirs: ["lib"] }));
-  assert.deepEqual(unusedEnvAt(root), [], "no envDoc → nothing to judge");
-  const r = judgeRepo({ repo: "o/a", unusedEnv: ["A", "B", "C", "D", "E"] });
-  assert.equal(r.level, "yellow");
-  assert.match(r.items[0].text, /안 쓰는 환경변수 5개 \(A, B, C, D 등\)/);
+test("저장소 파일에서 고칠 것은 🟡 줄마다 하나, 부르지는 않음. 받지 못한 저장소는 건너뜀", async () => {
+  const r = judgeRepo({ repo: "o/a", files: ["문서 없음: AGENTS.md", "보안 헤더 없음"] });
+  assert.deepEqual(r.items.map((i) => [i.level, i.text]), [["yellow", "문서 없음: AGENTS.md"], ["yellow", "보안 헤더 없음"]]);
   assert.equal(decideNotify(null, overall([r]), NOW), null);
-  assert.equal(judgeRepo({ repo: "o/a", unusedEnv: [] }).level, "green");
   assert.deepEqual(parseClones(" o/a=/t/a o/b=/t/b=x "), { "o/a": "/t/a", "o/b": "/t/b=x" });
   assert.deepEqual(parseClones(undefined), {});
-  // checkRepo가 받아 둔 폴더를 읽어 판정에 넣음(읽기 실패와 따로)
   const gh = { all: async () => [], get: async () => null };
-  fs.writeFileSync(path.join(root, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/M.md", codeDirs: ["lib"] }));
-  const c = await checkRepo(gh, "o/a", NOW, { envDir: root });
-  assert.ok(c.items.some((i) => i.level === "yellow" && /안 쓰는 환경변수 2개/.test(i.text)), JSON.stringify(c.items));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "health-files-"));
+  execFileSync("git", ["-C", dir, "init", "-q"]);
+  const texts = async (opts) => (await checkRepo(gh, "o/a", NOW, opts)).items.map((i) => i.text);
+  assert.ok((await texts({ dir, proj: { requiredChecks: ["test"] } })).some((t) => /ci\.yml에 없음: test/.test(t)));
+  assert.ok(!(await texts({ dir: null })).some((t) => /문서 없음|읽기 실패/.test(t)));
+  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test("already-fixed failures (2.54.0): a later success of the same workflow (startup_failure: anywhere; others: same branch) takes them out of the 🟡 count", async () => {
@@ -862,42 +851,19 @@ test("2.144.3 reportBody 기준 줄: 회복 판정 설명 문장이 한 번, 기
   }
 });
 
-test("2.144.3 unusedEnvAt: 깨진 impact-map·EISDIR·envDoc 폴더는 예외, 없음은 []", () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "health-env-2.144.3-"));
-  try {
-    const mk = (name) => { const d = path.join(root, name); fs.mkdirSync(path.join(d, "docs"), { recursive: true }); return d; };
-    const broken = mk("broken");
-    fs.writeFileSync(path.join(broken, "docs/impact-map.json"), "{ nope");
-    assert.throws(() => unusedEnvAt(broken), SyntaxError);
-    const isdir = mk("isdir");
-    fs.mkdirSync(path.join(isdir, "docs/impact-map.json"));
-    assert.throws(() => unusedEnvAt(isdir), (e) => e?.code === "EISDIR");
-    const envDir = mk("envdir");
-    fs.mkdirSync(path.join(envDir, "docs/M.md"));
-    fs.writeFileSync(path.join(envDir, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/M.md", codeDirs: [] }));
-    assert.throws(() => unusedEnvAt(envDir), (e) => e?.code !== "ENOENT", "envViolations 예외는 []로 삼키지 않음");
-    assert.deepEqual(unusedEnvAt(mk("nomap")), [], "impact-map 파일 없음");
-    assert.deepEqual(unusedEnvAt(path.join(root, "missing")), [], "폴더 없음");
-    const noEnv = mk("noenv");
-    fs.writeFileSync(path.join(noEnv, "docs/impact-map.json"), JSON.stringify({ codeDirs: ["lib"] }));
-    assert.deepEqual(unusedEnvAt(noEnv), [], "envDoc 없음");
-    assert.deepEqual(unusedEnvAt(null), []);
-    assert.deepEqual(unusedEnvAt(""), []);
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
-});
-
-test("2.144.3 checkRepo: 환경변수 판정 읽기 실패는 🟡 읽기 실패 줄, 기존 실패 경고는 유지", async () => {
+test("2.144.3 checkRepo: 저장소 파일 읽기 실패는 🟡 읽기 실패 줄, 기존 실패 경고는 유지", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "health-chk-2.144.3-"));
   try {
     const brokenMap = path.join(root, "a"); fs.mkdirSync(path.join(brokenMap, "docs"), { recursive: true });
     fs.writeFileSync(path.join(brokenMap, "docs/impact-map.json"), "{ nope");
     const envFolder = path.join(root, "b"); fs.mkdirSync(path.join(envFolder, "docs/M.md"), { recursive: true });
     fs.writeFileSync(path.join(envFolder, "docs/impact-map.json"), JSON.stringify({ envDoc: "docs/M.md", codeDirs: [] }));
+    for (const d of [brokenMap, envFolder]) { execFileSync("git", ["-C", d, "init", "-q"]); }
     const fresh = new Date(NOW - 600_000).toISOString();
     const readFail = (r) => r.items.filter((i) => i.text.startsWith("읽기 실패("));
-    for (const envDir of [brokenMap, envFolder]) {
+    for (const dir of [brokenMap, envFolder]) {
       // ① 정상 순찰(72회, 실패 0건)
-      const r = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh) }), "o/q", NOW, { envDir });
+      const r = await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(fresh) }), "o/q", NOW, { dir });
       assert.equal(readFail(r).length, 1, JSON.stringify(r.items));
       assert.equal(readFail(r)[0].level, "yellow");
       assert.equal(r.level, "yellow");
@@ -907,7 +873,7 @@ test("2.144.3 checkRepo: 환경변수 판정 읽기 실패는 🟡 읽기 실패
       const fails = [1001, 1002, 1003].map((id) => ({ id, name: "ci", workflow_id: 12, head_branch: "pm/c", path: "ci.yml", event: "push", conclusion: "failure", created_at: fresh }));
       const succUrl = `/repos/o/q/actions/workflows/12/runs?branch=pm%2Fc&status=success&created=${encodeURIComponent(`>=${fresh}`)}&per_page=1`;
       const g2 = fakeGh({ [PATROL_KEY]: patrol72(fresh), "/repos/o/q/actions/runs?status=failure": fails, [succUrl]: { total_count: 0, workflow_runs: [] } });
-      const r2 = await checkRepo(g2, "o/q", NOW, { envDir });
+      const r2 = await checkRepo(g2, "o/q", NOW, { dir });
       assert.ok(g2.calls.some(([m, p]) => m === "GET1" && p === succUrl), "성공 조회를 했음");
       assert.equal(readFail(r2).length, 1, JSON.stringify(r2.items)); assert.equal(readFail(r2)[0].level, "yellow");
       assert.ok(r2.items.some((i) => i.level === "yellow" && i.text.includes("아직 다시 성공 못 한 3건")), JSON.stringify(r2.items));

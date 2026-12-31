@@ -35,7 +35,7 @@ export const REQUIRED_PAIRS = [
   ['src/lib/session/password.test.ts', 'password hash is fixed-cost salted scrypt; plaintext/malformed/weak costs fail closed'],
   ['scripts/orch/core.test.mjs', 'PR marker and protected paths'],
   ['scripts/orch/pm-unblock.test.mjs', '2.30.0 isTrustedAuthor/trustedOnly: 소유자·Actions 봇·Codex 봇만'],
-  ['scripts/orch/workflow-lint.test.mjs', 'workflow-lint: 허브 워크플로에는 run 셸 안에 바로 쓴 값이 없다(엔진 2.30.0 재발 방지)'],
+  ['scripts/repo-files.test.mjs', '허브 자신의 워크플로에는 명령에 바로 쓴 값이 없음'],
 ];
 
 export const REQUIRED_OPS = ['main 브랜치 보호', 'BOT_PAT', 'ORCH_GITHUB_TOKEN', 'Vercel 환경변수', 'CODEX_AUTH_KEY', 'engine-stable'];
