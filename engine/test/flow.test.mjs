@@ -15,16 +15,14 @@ const write = (f, t) => `fs.writeFileSync(${JSON.stringify(f)}, ${JSON.stringify
 const at = (o) => ({ ...newState(Date.now()), ...o }), START = { body: WORK, files, state: at() };
 const FOUND = { findings: [{ reason: 1, where: "a:1", what: "안 됨" }], notes: [], unseen: [] };
 
-test("화면 일인데 사진에 달라진 것이 안 찍히면 검수가 보고, 그 결과 없이는 합치지 않는다", () => {
-  const w = world({ body: CARD, files, state: at({ phase: "settle", pr: 5, done: DONE, lines: {}, who: [] }) });
-  w.set({ comments: w.hub.comments.map((c) => ({ ...c, body: c.body.replace('"v":1', `"v":1,"sha":"${w.git("origin", "rev-parse", "main")}"`) })) });
-  assert.ok(w.step("settle", { env: { PHASE: "settle" } }).ok);
-  assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches check");
-  assert.deepEqual(w.step("publish", { env: { PHASE: "check" } }).out, { go: "true", who: "[1]" });
-  w.leave("verdict.json", FOUND);
-  w.step("settle", { env: { PHASE: "check" } });
-  assert.ok(!w.hub.log.some((l) => l.includes("/merge")), "검수 결과를 안 읽고 합침");
-  assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches make");
+test("화면 일인데 바뀐 화면이 사진에 없으면, 검수를 통과했어도 합치지 않고 찍는 장면을 더하러 간다", () => {
+  for (const body of [CARD, CARD.replace("- 하는 일: 아니오", "- 하는 일: 예, 더하기")]) {
+    const w = world({ body, files, state: at({ phase: "settle", pr: 5, done: { ...DONE, places: [{ screen: "첫 화면", shot: "home-390.png" }] }, lines: {}, verdict: { ...FOUND, findings: [] } }) });
+    w.set({ comments: w.hub.comments.map((c) => ({ ...c, body: c.body.replace('"v":1', `"v":1,"sha":"${w.git("origin", "rev-parse", "main")}"`) })) });
+    const r = w.step("settle", { env: { PHASE: "settle" } }); assert.ok(r.ok, r.text);
+    assert.ok(!w.hub.log.some((l) => l.includes("/merge")), "바뀐 화면을 안 보여 주고 합침");
+    assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches make"); assert.match(w.state.findings[0], /첫 화면.*home-390/);
+  }
 });
 test("다시 고친 뒤에도 검수하고, 이미 끝난 검수는 다시 부르지 않는다", () => {
   const w = world({ ...START, state: at({ phase: "check", round: 2, checked: true, sha: "x" }) });

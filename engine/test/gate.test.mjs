@@ -128,3 +128,9 @@ test("구조 그림이 main과 겹치면 합친 코드에서 다시 만든다. �
   git(["reset", "-q", "--hard", main], at); commit({ "docs/figure-source.json": texts("{DAYS}일 / {TRIES}번", "") });
   assert.ok(lay(wrote, r.cwd).includes("docs/figure-source.json"));
 });
+test("보이는 것이 바뀌는 일은 바뀐 화면마다 찍히는 사진 이름을 적어야 지나간다", () => {
+  const r = repo(); r.put("src/ui.css", "a { color: blue }\n"); const c = card(["src/ui.css"], { see: true });
+  const told = (places) => go(r, c, { ...DONE, places }).problems.filter((p) => p.startsWith("places"));
+  for (const places of [undefined, [], ["첫 화면"], [{ screen: "첫 화면" }]]) assert.equal(told(places).length, 1);
+  assert.deepEqual(told([{ screen: "첫 화면", shot: "home-390.png" }]), []);
+});

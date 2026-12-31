@@ -15,7 +15,7 @@ import { OUTSIDE, gate, git, lay, raise, readJson, restore } from "./gate.mjs";
 import { MINUTES, failures, tail } from "./tests.mjs";
 import { allow, nameOf, paused, remember } from "./switches.mjs";
 import { hide, scan } from "./secrets.mjs";
-import { compare, publish as publishPhotos } from "./photos.mjs";
+import { compare, placesOf, publish as publishPhotos } from "./photos.mjs";
 import { desk, wake } from "./desk.mjs";
 import { LABEL, ask, branchOf, finalText, note, readState, saveState, spent } from "./state.mjs";
 
@@ -213,10 +213,10 @@ const steps = {
     }
     s.findings = []; s.ci = ""; passed(s, "check", "ci", "lost");
     if (s.ok.final !== s.sha) {   // 합치기 전 물음은 한 번에: 달라진 사진과 되돌리기 어려운 일
-      const shot = await compare(gh, ci.run, s.base), photo = shot.changed.length && (shot.base || a.see);
-      if (!photo && a.see && !r.review) {   // 사진으로 볼 수 없으니 검수로 본다
-        s.answers = { ...a, do: true }; note(s, "사진에 달라진 것이 안 찍혀 검수로 봄");
-        return wake(gh, n, s, "check");
+      const shot = await compare(gh, ci.run, s.base, a.see ? placesOf(s.done) : []), photo = shot.changed.length && (shot.base || a.see);
+      if (shot.unseen.length) {   // 바뀐 화면이 사진에 없으면 여쭐 수 없다: 찍히게 고치러 간다
+        s.findings = shot.unseen; s.fails = [...(s.fails ?? []), { round: s.round, photo: shot.unseen }]; s.round += 1; closeLook(card, s);
+        return goOn(gh, n, s, { phase: "make", where: "photo", why: "바뀐 화면이 사진에 안 찍혀 찍는 장면을 더하러 감", left: s.findings });
       }
       if (photo || r.askMerge) return ask(gh, n, s, "final", finalText({
         photo: photo && `${a.see ? "바뀐 화면을 봐 주세요." : "화면이 그대로일 줄 알았는데 달라졌어요. 봐 주세요."}\n\n${await publishPhotos(gh, n, s.sha, shot)}\n\n${changedWords(first.card, s)}`,

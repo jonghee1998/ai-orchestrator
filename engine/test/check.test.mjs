@@ -1,7 +1,7 @@
 // 자동 검사(ci.yml)가 쓰는 도구: 비밀값 찾기, 브라우저 깔기, 사진이 다 있나.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -55,3 +55,6 @@ test("브라우저 깔기: 되면 한 번에 끝나고, 멈추면 남은 설치�
 });
 test("두 번째는 느린 서버를 맨 뒤로 보낸다", () =>
   assert.equal(browser(["fail", "ok"], 0, "http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\nhttp://archive.ubuntu.com/ubuntu/\tpriority:2\n").mirrors, "http://archive.ubuntu.com/ubuntu/\tpriority:1\nhttp://azure.archive.ubuntu.com/ubuntu/\tpriority:2\n"));
+test("GitHub가 읽는 엔진 파일은 YAML로 읽힌다", () => {   // 설명 글의 [ ]나 쉼표 하나로도 모든 자리가 5초 만에 멈춘다
+  for (const f of ["action.yml", "caller/orch.yml", "../.github/workflows/next.yml"]) execFileSync("python3", ["-c", "import sys, yaml; assert yaml.safe_load(open(sys.argv[1]))", fileURLToPath(new URL(`../${f}`, import.meta.url))], { stdio: "pipe" });
+});

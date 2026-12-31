@@ -42,6 +42,7 @@ function formProblems(card, answers, done) {
   if (full.filter((e) => e.kind === "바뀜").length < want) out.push(`카드의 고칠 예 ${want}개를 모두 돌려 결과를 적어 주세요`);
   if (!full.some((e) => e.kind === "그대로")) out.push("'그대로'인 예(같이 걸리지만 지금 맞는 것)를 하나 돌려 적어 주세요");
   if (answers.do && !full.some((e) => e.kind === "없을 때")) out.push("'없을 때' 예(값이 없거나 일부만 있을 때)를 하나 돌려 적어 주세요");
+  if (answers.see && !(Array.isArray(done.places) && done.places.length && done.places.every((p) => p?.screen && p.shot))) out.push("places에 바뀌어 보이는 화면마다 screen과, 자동 검사가 그 화면을 찍는 사진 파일 이름 shot을 적어 주세요. 찍는 장면이 없으면 더해 주세요");
   return out;
 }
 

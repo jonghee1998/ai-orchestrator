@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import zlib from "node:zlib";
-import { diffShots } from "../photos.mjs";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { compare, diffShots, placesOf } from "../photos.mjs";
 
 /** 2×2 RGB 사진. level이 다르면 같은 그림이라도 파일 바이트가 다르다. */
 function png(rows, level) {
@@ -20,4 +24,15 @@ test("달라진 사진만, 폰 사파리부터", () => {
   const m = (o) => new Map(Object.entries(o).map(([k, v]) => [k, png(v, 0)]));
   assert.deepEqual(diffShots(m({ "a-390.png": A, "a-webkit-390.png": A, "b-1280.png": A }), m({ "a-390.png": B, "a-webkit-390.png": B, "b-1280.png": A })), ["a-webkit-390.png", "a-390.png"]);
   assert.deepEqual(diffShots(null, m({ "a-390.png": A })), ["a-390.png"]);
+});
+test("바뀌어 보인다고 적은 화면이 사진에서 그대로거나 안 찍혔으면, 다른 사진이 달라도 빠뜨리지 않는다", async () => {
+  const zip = (o) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "zip-")); for (const [k, v] of Object.entries(o)) fs.writeFileSync(path.join(d, k), png(v, 0)); execFileSync("python3", ["-m", "zipfile", "-c", "z.zip", ...Object.keys(o)], { cwd: d }); return fs.readFileSync(path.join(d, "z.zip")); };
+  const kept = { base: zip({ "stock-390.png": A, "menu-390.png": A }), pr: zip({ "stock-390.png": A, "menu-390.png": B, "note-390.png": B }) };
+  const gh = { get: async (p) => (/workflows/.test(p) ? { workflow_runs: [{ id: "base", head_sha: "b", status: "completed" }] } : /\/zip$/.test(p) ? kept[p.split("/")[3]] : { artifacts: [{ id: p.split("/")[3], name: "screens" }] }) };
+  const look = async (...places) => compare(gh, "pr", "b", placesOf({ places }));
+  const r = await look({ screen: "종목 화면", shot: "stock-390.png" }, { screen: "글이 있는 종목", shot: "note-webkit-390.png" }, { screen: "메뉴", shot: "note-390.png" });
+  assert.equal(r.unseen.length, 2); assert.match(r.unseen[0], /종목 화면.*전과 같음/); assert.match(r.unseen[1], /글이 있는 종목.*찍히지 않음/);
+  assert.deepEqual((await look({ screen: "새 장면", shot: "note-390.png" })).changed, ["note-390.png", "menu-390.png"]);   // 바뀐 화면을 먼저 보여 드린다
+  assert.equal((await look()).unseen.length, 1); assert.equal((await look("옛 모양의 화면 이름")).unseen.length, 1);
+  assert.deepEqual((await compare(gh, "pr", "b")).unseen, []);   // 보이는 것이 안 바뀌는 일
 });
