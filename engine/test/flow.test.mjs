@@ -91,3 +91,7 @@ test("AI가 돈 뒤에는 그때 본 이번 주 사용량을 적는다", () => {
   assert.ok(w.step("settle", { env: { PHASE: "check" } }).ok);
   assert.ok(w.hub.log.includes("PATCH /labels/orch%3Aclaude-week")); assert.equal(w.state.cost, 1.5); assert.equal(w.state.week, undefined);
 });
+test("바꿀 곳이 화면뿐이어도 이어진 시험이 파이썬이면 파이썬을 깐다", () => {
+  const python = (more) => world({ body: CARD, files: { ...files, ...more }, state: at() }).step("prep").out.python;
+  assert.deepEqual([python({}), python({ "tests/test_a.py": 'open("app/globals.css")\n' })], ["false", "true"]);
+});

@@ -12,7 +12,7 @@ import { OUT, pay, spentOf } from "./meter.mjs";
 import { CI_WAIT, cutFirst, few, goOn, passed, track } from "./next.mjs";
 import { againPrompt, cardCheckPrompt, makePrompt, reviewPrompt, wrapPrompt } from "./prompts.mjs";
 import { OUTSIDE, gate, git, lay, raise, readJson, restore } from "./gate.mjs";
-import { MINUTES, failures, tail } from "./tests.mjs";
+import { MINUTES, failures, tail, linked } from "./tests.mjs";
 import { REVIEWS, allow, company, models, nameOf, paused, remember } from "./switches.mjs";
 import { hide, scan } from "./secrets.mjs";
 import { compare, placesOf, publish as publishPhotos } from "./photos.mjs";
@@ -64,7 +64,7 @@ const steps = {
     const { card, state, stopped } = await load(github());
     const a = answersOf(card, state);
     startClock();
-    out({ go: !stopped && !!state, browser: !!a.see, python: card.paths.some((p) => /\.py$/.test(p) || !/\.[\w-]+$/.test(p)) });
+    out({ go: !stopped && !!state, browser: !!a.see, python: [...card.paths, ...linked(card.paths, process.cwd())].some((p) => /\.py$/.test(p) || !/\.[\w-]+$/.test(p)) });   // 바꿀 곳이나 거기 이어진 시험에 파이썬이 있나
   },
 
   async make() {
