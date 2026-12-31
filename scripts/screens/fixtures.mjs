@@ -66,7 +66,7 @@ export function githubFixtures(now) {
   const usage = {
     v: 1, updatedAt: iso(5), claudeCheckedAt: iso(5), claudeError: null,
     claude: { status: "allowed", fiveHour: { pct: 42, resetsAt: iso(-120) }, sevenDay: { pct: 30, resetsAt: iso(-3000) } },
-    codex: { limited: false, lastReviewAt: iso(30), needsLogin: false, quotaCheckedAt: iso(5), quotaError: null,
+    codex: { limited: false, lastReviewAt: iso(30), needsLogin: true, quotaCheckedAt: iso(5), quotaError: null,
       quota: { allowed: true, fiveHour: { pct: 10, resetsAt: iso(-200) }, weekly: { pct: 55, resetsAt: iso(-5000) } } },
   };
   const usageIssue = issue(5, "AI 사용량", `엔진이 갱신하는 AI 사용량입니다.\n\n${writeMarker("usage", usage)}`);
