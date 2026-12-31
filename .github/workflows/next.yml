@@ -19,7 +19,7 @@ env:
   ORCH_CODEX: ${{ vars.ORCH_CODEX }}
 jobs:
   desk:
-    if: inputs.issue == ''
+    if: inputs.issue == '' && inputs.phase != 'login'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency: { group: orch-desk, cancel-in-progress: false }
@@ -31,6 +31,16 @@ jobs:
       - uses: jonghee1998/ai-orchestrator/engine@engine-next
         with: { run: login }
         env: { FRESH: "true", CODEX_AUTH_KEY: "${{ secrets.CODEX_AUTH_KEY }}" }
+
+  # 사람이 부를 때만: 휴대폰으로 승인하는 Codex 로그인. 주소와 코드는 이 실행의 첫 화면에 나온다.
+  login:
+    if: inputs.phase == 'login'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: jonghee1998/ai-orchestrator/engine@engine-next
+        with: { run: login }
+        env: { PHONE: "true", CODEX_AUTH_KEY: "${{ secrets.CODEX_AUTH_KEY }}" }
 
   # 만드는 AI가 도는 자리: GitHub 쓰기 토큰을 두지 않는다.
   make:

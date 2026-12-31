@@ -159,8 +159,8 @@ function common() {
       rules: [`남은 문제 수가 ${times(STUCK)} 번 연속 줄지 않으면 멈추고 질문`, "같은 종류의 문제끼리만 비교", "코드가 달라진 것만으로는 진전으로 치지 않음", `작업 하나가 ${time(BIG.minutes)}이나 $${BIG.dollars}에 닿으면 멈추고 질문`, `계속하기로 하면 ${time(BIG.minutes * 2)}이나 $${BIG.dollars * 2}에서 다시 질문`, "질문할 때 남은 문제를 함께 알림"] },
     stop: { name: "일시정지 · 취소", sub: "언제든 가능", by: "사용자",
       rules: ["일시정지: 모든 작업이 다음 단계로 넘어가지 않음. 풀면 멈춘 단계부터 이어서 진행", "작업 하나만 멈추기: 실행 중인 AI도 바로 중단. 사용자가 다시 시작시켜야 이어서 진행", "취소: PR을 닫고 병합하지 않음", "취소하면 실행을 중단하고 작업용 브랜치를 삭제. 이미 쓴 비용은 기록에 포함", "질문에 답하면 그 단계부터 이어서 진행. 고칠 내용을 답하면 구현부터 다시"] },
-    power: { name: "AI 모델 · 권한", sub: seats.map((k) => `${DESKS[k][0]} ${models(k)[0]}`).join(" · "), by: APP,
-      rules: [...seats.map((k) => `${DESKS[k][0]}: ${uses(k)}`), `${seats.map((k) => `${DESKS[k][0]}${(DESKS[k][0].charCodeAt(DESKS[k][0].length - 1) - 0xac00) % 28 ? "은" : "는"} ${DESKS[k][1]}`).join(", ")}`, "쓸 모델을 모두 끄면 새 작업을 시작하지 않음", "AI에는 GitHub 권한이 없음. PR 생성과 병합은 프로그램이 처리", "자동 검사 설정과 엔진 파일은 AI가 수정할 수 없음", "구현 AI는 정해진 명령만 실행. 삭제, 이동, 복사 명령은 차단", "검수 AI는 읽기와 테스트만 가능. 정해진 것 밖의 명령은 모두 차단", "공개되는 실행 기록에 AI의 대화 내용은 남기지 않음", `Codex의 생각 깊이: ${EFFORT}`, "Claude 로그인이 만료되면 멈추고 고치는 방법을 알림", `Codex 로그인은 ${LOGIN_DAYS}일마다 자동으로 갱신. 만료되면 Claude가 대신 검수`] },
+    power: { name: "AI 모델 · 권한", sub: seats.map((k) => `${DESKS[k][0]} ${models(k)[0]}`).join(" · "), by: APP, jobs: ["login"],
+      rules: [...seats.map((k) => `${DESKS[k][0]}: ${uses(k)}`), `${seats.map((k) => `${DESKS[k][0]}${(DESKS[k][0].charCodeAt(DESKS[k][0].length - 1) - 0xac00) % 28 ? "은" : "는"} ${DESKS[k][1]}`).join(", ")}`, "쓸 모델을 모두 끄면 새 작업을 시작하지 않음", "AI에는 GitHub 권한이 없음. PR 생성과 병합은 프로그램이 처리", "자동 검사 설정과 엔진 파일은 AI가 수정할 수 없음", "구현 AI는 정해진 명령만 실행. 삭제, 이동, 복사 명령은 차단", "검수 AI는 읽기와 테스트만 가능. 정해진 것 밖의 명령은 모두 차단", "공개되는 실행 기록에 AI의 대화 내용은 남기지 않음", `Codex의 생각 깊이: ${EFFORT}`, "Claude 로그인이 만료되면 멈추고 고치는 방법을 알림", `Codex 로그인은 ${LOGIN_DAYS}일마다 자동으로 갱신. 만료되면 Claude가 대신 검수. 다시 로그인하려면 GitHub Actions의 orch를 phase에 login을 넣어 실행하고, 휴대폰에서 승인`] },
     both: { name: "동시 작업", sub: "서로 기다리지 않음", by: APP,
       rules: ["여러 작업을 동시에 진행", "먼저 병합된 작업이 있으면 나중 작업이 최신 main에 맞춤", "같은 곳을 고쳐 충돌하면 구현 AI가 양쪽을 모두 살려 정리"] },
   };
@@ -215,6 +215,6 @@ export function figure() {
   };
 }
 /** 그림이 설명하는 워크플로의 자리(시험이 next.yml과 견준다). */
-export const jobs = () => Object.values(steps()).flatMap((s) => s.jobs ?? []);
+export const jobs = () => [...Object.values(steps()), ...Object.values(common())].flatMap((s) => s.jobs ?? []);
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) console.log(JSON.stringify(figure(), null, 1));
