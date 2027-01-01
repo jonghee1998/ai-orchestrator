@@ -19,10 +19,10 @@ export function readState(comments, owner) {
 
 export const min = (ms) => Math.round(ms / 6000) / 10;
 /** 일하지 않고 기다리기 시작한 때: 멈춤·한도·잠금(held)이나 물음(ask). 기다린 시간은 아래 셋만 다룬다. */
-const since = (s) => s.held ?? s.ask?.at;
+export const idle = (s) => s.held ?? s.ask?.at;
 export const pause = (s, now = Date.now()) => { s.held ??= now; return s; };
-export const resume = (s, now = Date.now()) => { s.waited += now - (since(s) ?? now); delete s.held; delete s.ask; return s; };
-export const spent = (s, now) => min((since(s) ?? now) - s.t0 - s.waited);
+export const resume = (s, now = Date.now()) => { s.waited += now - (idle(s) ?? now); delete s.held; delete s.ask; return s; };
+export const spent = (s, now) => min((idle(s) ?? now) - s.t0 - s.waited);
 
 export function render(s, now = Date.now()) {
   const { comment, ...keep } = s;
