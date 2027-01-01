@@ -51,6 +51,9 @@ test("검수가 돌려보내면 자동 검사를 기다리지 않고 끄고 바�
   w.leave("verdict.json", FOUND); w.set({ slow: true });
   assert.ok(w.step("settle", { env: { PHASE: "make" } }).ok);
   assert.ok(w.hub.log.includes("POST /actions/runs/9/cancel")); assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches make"); assert.equal(w.state.findings.length, 1); assert.equal(w.state.checked, true);
+  const c = world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, done: DONE, lines: {} }) });
+  c.leave("verdict.json", FOUND); c.set({ cut: true }); c.step("settle", { env: { PHASE: "make" } });
+  assert.equal(c.state.phase, "make"); assert.ok(!c.hub.log.some((l) => /rerun/.test(l)));   // 곧 새로 낼 것이라 끊긴 검사를 다시 돌리지 않는다
   const x = world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, done: DONE, lines: {} }) });
   x.leave("verdict.json", { ...FOUND, findings: [] }); x.set({ cut: true }); x.step("settle", { env: { PHASE: "make" } });
   assert.equal(x.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches settle"); assert.deepEqual(x.state.verdict.findings, []);   // 본 것은 남는다
