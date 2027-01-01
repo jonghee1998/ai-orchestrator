@@ -26,15 +26,11 @@ test("안 된 것이 줄어드는 동안은 이어 가고, 두 번 연달아 안
   assert.deepEqual(no.gh.log, ["run make", "run make", "orch:human"]);
   assert.ok(no.gh.comments.some((c) => c.body.includes("까닭") && c.body.includes("- e") && c.body.includes("- f")));
 });
-test("앞서 보낸 것이 그대로인지 알면 그것으로 본다: 다 고치고 새것이 나온 것은 나아진 것, 수만 줄고 같은 것이 남은 것은 아닌 것", async () => {
-  const go = async (...steps) => (await run(steps.map(([sent, again]) => ({ where: "fix", left: Array(sent).fill("x"), again: Array(again).fill("x") })))).gh.log.map((l) => l === "run make").lastIndexOf(true) + 1;
-  for (const [what, steps, rounds] of [
-    ["퀀트 845: 세 번 모두 새 지적", [[1, 0], [1, 0], [1, 0]], 3],
-    ["퀀트 867: 둘이 그대로 → 하나 고침 → 다시 망가짐", [[2, 0], [2, 2], [1, 1], [1, 1]], 4],
-    ["867에서 하나가 끝내 안 고쳐졌다면", [[2, 0], [2, 2], [1, 1], [1, 1], [1, 1]], 4],
-    ["퀀트 857: 여섯 → 셋 → 넷, 모두 새것", [[6, 0], [3, 0], [4, 0]], 3],
-    ["A를 고치면 B가, B를 고치면 A가", [[1, 0], [1, 0], [1, 1], [1, 1]], 3],
-  ]) assert.equal(await go(...steps), rounds, what);
+test("지난 작업의 되돌아온 수에 대 보기: 줄어드는 큰 일은 안 멈추고, 같은 수로 이어지면 멈춰서 돌아온 것을 모두 보여 준다", async () => {
+  const go = async (...counts) => (await run(counts.map((c) => ({ where: "fix", left: Array(c).fill("x") })))).gh.log.filter((l) => l === "run make").length;
+  for (const [what, counts, rounds] of [["#818을 새 엔진으로", [16, 13, 8], 3], ["퀀트 857", [6, 3, 4], 3], ["퀀트 867", [2, 2, 1, 1], 4], ["퀀트 845: 방법이 틀림", [1, 1, 1], 2], ["퀀트 888: 방법이 틀림", [2, 2, 1, 1, 1], 4]]) assert.equal(await go(...counts), rounds, what);
+  const s = { ...newState(NOW), fails: ["store.py:124 25일 계수가 바뀜", "store.py:118 24·25일 계수가 바뀜"].map((x) => ({ review: [x] })) }, { gh } = await run(Array(3).fill({ where: "fix", left: ["store.py:118 24·25일 계수가 바뀜"] }), s);
+  assert.match(gh.comments.find((c) => c.body.includes("멈췄어요")).body, /남은 것:\n- store\.py:118[^]*앞서 돌아왔던 것[^\n]*\n- store\.py:124 25일 계수가 바뀜\n\n이어서/);
 });
 test("끊겨서 못 셀 때는 남긴 것이 늘었는지로 보고, 무엇을 세는지끼리만 견준다", async () => {
   assert.deepEqual((await run([{ size: 100 }, { size: 900 }, { size: 900 }, { left: ["a"], where: "gate" }])).gh.log, Array(4).fill("run make"));

@@ -47,11 +47,9 @@ function closeLook(card, s) {
 }
 
 /** 낸 것을 만들기로 돌려보낸다. 횟수와 까닭은 여기서만 센다. */
-function sendBack(gh, card, s, { review = [], ci = [], photo = [], again = [], tests = [] }, to) {
-  const before = (k, x) => s.fails?.some((f) => f[k]?.includes(x)), runs = [...ci.map((x) => `자동 검사 '${x}' 실패`), ...tests];
-  const still = [...again, ...photo.filter((x) => before("photo", x)), ...(ci.some((x) => before("ci", x)) ? runs : [])];   // 검수의 지적은 말이 바뀌어 검수자가 가린다
+function sendBack(gh, card, s, { review = [], ci = [], photo = [], tests = [] }, to) {
   s.findings = [...review, ...photo]; s.fails = [...(s.fails ?? []), { sha: s.sha, round: s.round, review, ci, photo }]; s.round += 1; closeLook(card, s);
-  return goOn(gh, n, s, { phase: "make", left: [...s.findings, ...runs], again: still, ...to });
+  return goOn(gh, n, s, { phase: "make", left: [...s.findings, ...ci.map((x) => `자동 검사 '${x}' 실패`), ...tests], ...to });
 }
 /** 사용량 한도가 풀릴 때까지 그대로 둔다. desk가 그때 이어서 한다. */
 const hold = (gh, s, until, when) => { Object.assign(s, { until, held: Date.now() }); return saveState(gh, n, note(s, `${when} 사용량 한도. ${kst(until)}에 풀리면 이어서 해요`)); };
@@ -221,7 +219,7 @@ const steps = {
       if (got?.until) return hold(gh, s, got.until, "검수 중");
       return goOn(gh, n, s, { phase: "check", why: "검수가 안 끝나 남은 데부터 이어서 봄", left: verdict?.unseen });
     }
-    const real = verdict.findings.filter((f) => REASONS[f?.reason]), findings = real.map((f) => `[${REASONS[f.reason]}] ${f.where ?? ""} ${f.what}`);
+    const findings = verdict.findings.filter((f) => REASONS[f?.reason]).map((f) => `[${REASONS[f.reason]}] ${f.where ?? ""} ${f.what}`);
     s.notes = [...(s.notes ?? []), ...(verdict.notes ?? []), ...verdict.findings.filter((f) => !REASONS[f?.reason]).map((f) => f?.what)].filter(Boolean).map((x) => String(x).slice(0, 300)).slice(-12);
     const ci = await waitCi(gh, s, findings.length ? 0 : end), failed = ci.ok === false;   // 돌려보낼 것이 있으면 자동 검사를 기다리지 않는다
     if (findings.length && ci.open && ci.run) await gh.post(`/actions/runs/${ci.run}/cancel`, {}, { token: env.READ_TOKEN }).catch(() => null);
@@ -233,7 +231,7 @@ const steps = {
     if (failed) note(s, `자동 검사 실패: ${ci.names.join(", ")}`);
     if (findings.length || failed) {
       s.ci = failed ? ci.log : "";
-      return sendBack(gh, card, s, { review: findings, again: findings.filter((_, i) => real[i].again === true), ...(failed && { ci: ci.names, tests: ci.failed }) }, { where: "fix", why: `${s.round + 1}번째로 고치러 감` });
+      return sendBack(gh, card, s, { review: findings, ...(failed && { ci: ci.names, tests: ci.failed }) }, { where: "fix", why: `${s.round + 1}번째로 고치러 감` });
     }
     s.findings = []; s.ci = ""; passed(s, "check", "ci", "lost");
     if (s.ok.final !== s.sha) {   // 합치기 전 물음은 한 번에: 달라진 사진과 되돌리기 어려운 일

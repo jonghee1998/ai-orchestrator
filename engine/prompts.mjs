@@ -1,6 +1,6 @@
 // AI에게 주는 글. 기준 한 장(scope.mjs)과 카드가 전부이고, 여기서는 맡은 일과 낼 모양만 말한다.
 import { fileURLToPath } from "node:url";
-import { few } from "./next.mjs";
+import { past } from "./next.mjs";
 import { LOOKS, MOST, SHEET, REASONS, route, QUESTIONS } from "./scope.mjs";
 
 const ASKS = QUESTIONS.map((q) => `${q.key}=${q.name}(${q.ask})`).join(", ");
@@ -12,9 +12,6 @@ const material = (card, { more = [], said = "" }) => [
   more.length && `## 다른 AI가 더한 예 (이것도 되어야 한다)\n${list(more)}`,
   said && `## 사용자의 답 (카드와 다르면 이 답이 맞다)\n${said}`,
 ].filter(Boolean).join("\n\n");
-
-/** 검수에서 돌아온 것 모두, 최근 것부터. 만드는 쪽과 검수하는 쪽이 같은 것을 본다. */
-const past = (s) => few((s.fails ?? []).flatMap((f) => f.review ?? []).reverse().map((x) => x.slice(0, 600)), 20);
 
 export function makePrompt(card, s, { more = s.more, conflict = false, started = false } = {}) {
   const { answers = card.answers, findings = [], ci = "" } = s, r = route(answers), old = past(s).filter((x) => !findings.some((f) => f.startsWith(x)));
@@ -62,7 +59,7 @@ ${list((done?.examples ?? []).map((e) => `${e.kind}: ${e.example} — ${e.input}
 ${sent.length ? `\n앞서 돌려보낸 것이 고쳐졌는지부터 본다(최근 것부터). 안 됐거나 되돌아간 것은 다시 적는다. 사용자의 답으로 정해진 것은 넘긴다:\n${list(sent)}\n` : ""}${unseen?.length ? `\n앞서 보다가 시간이 다 됐다. 남은 이것만 본다:\n${list(unseen)}\n` : ""}
 ## 낼 것
 \`.orch/verdict.json\`을 쓴다. findings에는 돌려 봤거나 코드 줄로 확실한 것만, 어떤 값에서 무엇이 나오고 무엇이어야 하는지 적는다.
-{"findings": [{"reason": 1~4, "where": "파일:줄", "what": "쉬운 말로"${sent.length ? ', "again": 앞서 돌려보낸 것이면 true' : ""}}], "notes": ["참고"]}
+{"findings": [{"reason": 1~4, "where": "파일:줄", "what": "쉬운 말로"}], "notes": ["참고"]}
 네 답: ${QUESTIONS.map((q) => `${q.key}=${answers[q.key] ? "예" : "아니오"}`).join(", ")}. 뜻은 ${ASKS}.
 reason: ${Object.entries(REASONS).map(([k, v]) => `${k}=${v}`).join(", ")}. 넷에 안 맞으면 notes에 적는다.`;
 }

@@ -82,11 +82,9 @@ test("있어야 할 배포가 안 붙으면 끝났다고 하지 않고 확인하
   const gh = (vercel, runs) => ({ get: async (p) => (p.includes("vercel.json") ? vercel && { content: Buffer.from(vercel).toString("base64") } : p.includes("/status") ? { statuses: [] } : { workflow_runs: runs }) }), ci = [{ path: ".github/workflows/ci.yml" }];
   for (const [vercel, runs, want] of [['{"git":{"deploymentEnabled":{"main":true,"**":false}}}', ci, ["Vercel 배포"]], ["{}", ci, ["Vercel 배포"]], [null, [], ["GitHub 실행"]], [null, ci, undefined], ['{"git":{"deploymentEnabled":false}}', ci, undefined], ['{"git":{"deploymentEnabled":{"**":false}}}', ci, undefined]]) assert.deepEqual((await shipped(gh(vercel, runs), "abc", 0, 0)).lost, want, vercel);
 });
-test("앞 지적을 다 고치고 새것이 나오면 이어 고치고, 같은 것이 남거나 같은 검사가 또 실패하면 두 번 만에 멈춘다", () => {
-  const back = (w, again, ci = {}) => { w.leave("verdict.json", { findings: [{ reason: 1, where: "quant/ingest/store.py:118", what: "휴장일 계수도 바뀜", ...(again && { again }) }], notes: [], unseen: [] }); w.set({ ci }); assert.ok(w.step("settle", { env: { PHASE: "make" } }).ok); return w.state.phase; };
-  const fresh = (track) => world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, done: DONE, lines: {}, track }) });
-  const a = fresh(); assert.deepEqual([back(a), back(a), back(a), back(a)], Array(4).fill("make")); assert.equal(a.state.fails.length, 4);   // 퀀트 845
-  const b = fresh(); assert.deepEqual([back(b), back(b, true), back(b, true)], ["make", "make", "ask"]);
+test("되돌아온 수가 두 번 연달아 안 줄거나 같은 검사가 또 실패하면 멈춰서 여쭙는다", () => {
+  const w = world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, done: DONE, lines: {} }) }), back = () => { w.leave("verdict.json", FOUND); assert.ok(w.step("settle", { env: { PHASE: "make" } }).ok); return w.state.phase; };
+  w.set({ ci: {} }); assert.deepEqual([back(), back(), back()], ["make", "make", "ask"]); assert.equal(w.state.fails.length, 3);
   const c = world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, checked: true, untouched: true }) }); c.set({ ci: { test: "2026-01-01T00:00:00Z FAILED tests/test_a.py::t - assert" } });
   assert.deepEqual([1, 2, 3].map(() => (c.step("settle", { env: { PHASE: "settle" } }), c.state.phase)), ["make", "make", "ask"]);
 });
