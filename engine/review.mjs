@@ -14,16 +14,17 @@ export async function review() {
   const base = git(["merge-base", "origin/main", "HEAD"]).trim();
   fs.mkdirSync(".orch", { recursive: true });
   const file = ".orch/verdict.json", had = begun(s);   // 앞서 본 데까지는 다시 보지 않는다
-  const seats = (id) => (had ? [Object.keys(CHECKS)] : REVIEWS[company(id)]), list = (x) => [x].flat().filter(Boolean), parts = had ? [{ ...had, unseen: [] }] : [];
+  const seats = (id) => (had ? [Object.keys(CHECKS)] : REVIEWS[company(id)]), todo = (id) => (had ? [had.unseen] : seats(id).map((l) => l.map((k) => CHECKS[k].name))), list = (x) => [x].flat().filter(Boolean), parts = had ? [{ ...had, unseen: [] }] : [];
   let who = models("review"), i = 0, passed = "", r, v;
   fs.rmSync(file, { force: true });   // 판정은 이 자리의 AI가 쓴 것뿐이다
   do {
     r = await talk("review", (id) => reviewPrompt(card, { ...s, answers: answersOf(card, s) }, seats(id)[i], { base, unseen: had?.unseen }), file, { who, minutes: left("review"), wrap: wrapPrompt(file, 'findings와 notes에는 지금까지 확인한 것만, "unseen": ["아직 못 본 것"]에는 남은 것을') });
     v = readJson(file); fs.rmSync(file, { force: true }); passed ||= r.passed; who = who.slice(who.indexOf(r.by));   // 막힌 회사는 다시 부르지 않는다
     if (!Array.isArray(v?.findings)) break;
-    parts.push(r.ok ? v : { ...v, unseen: seats(r.by)[i].map((k) => CHECKS[k].name) });   // 적은 뒤라도 도중에 끊긴 것은 끝까지 본 것이 아니다
+    parts.push(r.ok || list(v.unseen).length ? v : { ...v, unseen: todo(r.by)[i] });   // 적은 뒤라도 도중에 끊긴 것은 끝까지 본 것이 아니다
   } while (++i < seats(r.by).length);
-  const after = had ? [] : seats(r.by).slice(i).flat().map((k) => CHECKS[k].name);   // 차례가 안 온 것
-  const verdict = i ? { code: s.code, findings: parts.flatMap((p) => list(p.findings)), notes: parts.flatMap((p) => list(p.notes)), unseen: [...parts.flatMap((p) => list(p.unseen)), ...after].map(String), by: `${nameOf(r.by)}${i > 1 ? ` ${i}개` : ""}${passed ? `(${passed})` : ""}` } : null;
-  save("result.json", { verdict, ...(whole(verdict) ? { end: "done" } : { end: r.end === "done" ? "more" : r.end, why: r.end === "done" ? "아직 못 본 것이 있음" : r.why, until: r.until, who: company(r.by) }) });
+  const of = (k) => parts.flatMap((p) => list(p[k])), unseen = [...of("unseen"), ...todo(r.by).slice(i).flat()].map(String);   // 차례가 안 온 것도 못 본 것이다
+  const verdict = i ? { code: s.code, findings: of("findings"), notes: of("notes"), unseen, by: `${nameOf(r.by)}${i > 1 ? ` ${i}개` : ""}${passed ? `(${passed})` : ""}` } : null;
+  const some = r.end === "done" || v;   // 적은 것이 있으면 남은 것만 다시 맡긴다. 막힌 회사면 그때 다음 회사가 받는다
+  save("result.json", { verdict, ...(whole(verdict) ? { end: "done" } : { end: some ? "more" : r.end, why: some ? "아직 못 본 것이 있음" : r.why, until: r.until, who: company(r.by) }) });
 }

@@ -5,7 +5,7 @@ import { parseCard } from "./card.mjs";
 import { route } from "./scope.mjs";
 import { mask } from "./codex.mjs";
 import { OUT } from "./meter.mjs";
-import { raise } from "./gate.mjs";
+import { raise, risen } from "./gate.mjs";
 import { paused } from "./switches.mjs";
 import { hide } from "./secrets.mjs";
 import { halted } from "./desk.mjs";
@@ -26,7 +26,7 @@ export async function load(gh, seat) {
 }
 export const answersOf = (card, s) => raise(card.answers, { answers: s?.answers });
 /** 만든 뒤에 카드의 답이 예로 바뀌었나: 그 답에 맞춰 만들고 거른 것이 아니다. */
-export const grew = (card, s) => !!s.answers && Object.entries(answersOf(card, s)).some(([k, yes]) => yes && !s.answers[k]);
+export const grew = (card, s) => !!s.answers && risen(s.answers, answersOf(card, s)).length > 0;
 
 /** 지금 낸 코드를 검수해야 하나. 정하는 곳은 여기뿐이고, 부를 때마다 상태에서 다시 셈한다. */
 export const toReview = (card, s) => route(answersOf(card, s)).review && !did(s, "review");

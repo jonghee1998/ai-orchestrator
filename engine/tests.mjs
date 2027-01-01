@@ -45,16 +45,18 @@ export function linked(files, cwd) {
   return [...all.filter((t) => files.includes(t)), ...all.filter((t) => !files.includes(t) && says(t))];
 }
 
+/** 글자색을 뺀 출력. */
+export const plain = (text) => String(text).replace(/\x1b\[[\d;]*m/g, "");
 /** 긴 출력에서 실패한 곳만. */
 export function tail(text, max = 2500) {
-  const lines = String(text).replace(/\x1b\[[\d;]*m/g, "").split("\n").filter((l) => l.trim());
+  const lines = plain(text).split("\n").filter((l) => l.trim());
   const bad = lines.flatMap((l, i) => (/not ok|✖|AssertionError|\bError:|FAILED|error TS|❌|##\[error\]/.test(l) ? lines.slice(Math.max(0, i - 1), i + 7) : []));
   return [...new Set(bad.length ? bad : lines.slice(-30))].join("\n").slice(0, max);
 }
 
 /** 출력에서 실패한 시험의 이름(pytest, node). 하나도 못 찾으면 빈 목록. */
 export function failures(text) {
-  const clean = String(text).replace(/\x1b\[[\d;]*m/g, ""), names = new Set();
+  const clean = plain(text), names = new Set();
   for (const [, a, b, c] of clean.matchAll(/^\s*(?:(?:FAILED|ERROR) (\S+\.py\S*.*?)(?: - .*)?|not ok \d+ - (.+?)|✖ (.+?)(?: \([\d.]+m?s\))?)\s*$/gm)) if ((a ?? b ?? c) !== "failing tests:") names.add(a ?? b ?? c);
   return [...names];
 }

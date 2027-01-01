@@ -84,13 +84,12 @@ export async function talk(mode, prompt, file, { resume, minutes, wrap, look, ru
   for (let id = who[0]; ;) {
     if (isClaude(id)) logout();
     const r = await stay(mode, typeof prompt === "function" ? prompt(id) : prompt, file, { model: id, resume, minutes: (end - Date.now()) / 60_000, wrap, look, run: run ?? RUN[company(id)] });
-    const wrote = fs.existsSync(file), next = r.shut && who.slice(who.indexOf(id) + 1).find((x) => company(x) !== company(id));
+    const wrote = fs.existsSync(file), next = r.shut && !wrote && who.slice(who.indexOf(id) + 1).find((x) => company(x) !== company(id));
     if (!next) {
       const end = ["limit", "login"].includes(r.shut) ? r.shut : wrote ? "done" : r.shut ?? (r.quit ? "none" : "more");
       const why = r.shut ? `${company(id)} ${SHUT[r.shut]}` : r.quit ? `AI가 낼 것을 안 쓰고 끝냄: ${r.text ?? ""}`.slice(0, 200) : "시간이 다 됨";
       return { end, why, ok: !!r.ok, until: r.until, session: r.session, by: id, passed };
     }
-    fs.rmSync(file, { force: true });   // 적다 막힌 것은 다음 모델이 처음부터 본다
     passed = `${company(id)} ${SHUT[r.shut]}`; console.log(`[검수] ${passed}: ${nameOf(next)}가 이어받음`);
     id = next;
   }

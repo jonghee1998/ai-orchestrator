@@ -32,6 +32,8 @@ const countTests = (diff) => (diff.match(/^[+-]\s*(?:(?:test|it)(?:\.\w+)?\(|(?:
 
 /** 네 답: 아니오 → 예로만. 도중에 카드를 고쳐 답이 안 읽히면 모르는 것이라 예로 본다. */
 export const raise = (answers, done) => Object.fromEntries(QUESTIONS.map(({ key: k }) => [k, (answers[k] ?? true) || done?.answers?.[k] === true]));
+/** 앞의 답에서는 예가 아니었는데 예가 된 것. */
+export const risen = (from, to) => QUESTIONS.map((q) => q.key).filter((k) => to[k] && !from[k]);
 
 function formProblems(card, answers, done) {
   if (!done) return ["`.orch/done.json`이 없거나 JSON이 아니에요"];
@@ -57,13 +59,13 @@ export function gate({ card, answers: before, agreed = before, done, base, cwd =
   const now = () => { const files = changed(base, cwd), outs = outside(files, card, done, answers); return { outs, inside: files.filter((f) => !outs.includes(f)) }; };
   add("구조 그림", ...refresh(cwd));
   const first = now(), ran = tests && !done?.stop && first.inside.length ? runTests(linked(first.inside, cwd), cwd) : { failed: [], open: [] };
-  const { outs, inside } = now(), out = { look: null, stop: null, open: ran.open };   // 시험이 코드를 다시 쓰기도 하니, 무엇이 바뀌었는지는 시험이 끝난 뒤의 것으로 본다
+  const { outs, inside } = now(), out = { look: null, stop: null, open: ran.open };   // 시험이 코드를 다시 쓰기도 하니, 무엇이 바뀌었는지는 시험이 끝난 뒤의 것으로 본다. 시험이 남긴 카드 밖 파일은 AI 탓이 아니라 말하지 않고 되돌리기만 한다
   if (done?.stop) return { ...out, answers, problems, outside: outs, stop: String(done.stop) };
   add("적은 것", ...formProblems(card, answers, done));
   if (!inside.length) add("적은 것", "바뀐 파일이 없어요");
-  if (outs.length) add(OUTSIDE, `${outs.slice(0, 10).join(", ")}를 바꿨어요. 원래대로 되돌린다. ${BEYOND}`);
+  if (first.outs.length) add(OUTSIDE, `${first.outs.slice(0, 10).join(", ")}를 바꿨어요. 원래대로 되돌린다. ${BEYOND}`);
   if (!answers.store && inside.some((f) => STORE_FILE.test(f) && !TEST_FILE.test(f))) answers.store = true;
-  const newer = ["store", "risk"].filter((k) => answers[k] && !agreed[k]);
+  const newer = risen(agreed, answers).filter((k) => ["store", "risk"].includes(k));
   if (newer.length) out.stop = `만들어 보니 ${newer.map((k) => (k === "store" ? "저장된 것의 모양" : "되돌리기 어려운 것")).join("과 ")}도 바뀌어요. 이대로 이어 갈까요?`;
   if (tests && !answers.do && !answers.store && !answers.risk) {
     out.look = notOnlyLook(inside.map((file) => ({ file, before: show(base, file, cwd), after: show(":0", file, cwd) })), cwd);

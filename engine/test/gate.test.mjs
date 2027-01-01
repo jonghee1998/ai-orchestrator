@@ -92,6 +92,11 @@ test("시험이 코드를 다시 쓰면, 겉만 바뀌었는지는 다시 쓴 �
   r.base = git(["add", "-A"], r) || git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "2"], r) || git(["rev-parse", "HEAD"], r).trim(); r.put("src/ui.css", "a { color: blue }\n");
   assert.equal(go(r, card(["src/ui.css", "src/add.mjs"], { see: true }), { examples: [ex("바뀜"), ex("다른 곳")] }).answers.do, true);
 });
+test("시험이 카드 밖에 남긴 파일은 AI에게 돌려주지 않고 되돌리기만 한다", () => {
+  const r = repo(); r.put("test/add.test.mjs", 'import fs from "node:fs"; import { add } from "../src/add.mjs"; add(1, 2); fs.writeFileSync("report.txt", "1");\n');
+  r.base = git(["add", "-A"], r) || git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "2"], r) || git(["rev-parse", "HEAD"], r).trim(); r.put("src/add.mjs", "export const add = (a, b) => b + a;\n");
+  const g = go(r, card(["src/add.mjs"], { do: true })); assert.deepEqual([g.problems, g.outside], [[], ["report.txt"]]);
+});
 test("카드 밖 파일만 바꾼 것은 바뀐 것이 없는 것이다", () => {
   const r = repo(); r.put("src/other.mjs", "export const x = 2;\n");
   assert.match(go(r, card(["src/add.mjs"], { do: true })).problems.join("\n"), /바뀐 파일이 없어요/);

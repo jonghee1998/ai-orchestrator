@@ -288,6 +288,13 @@ test("판정을 적은 뒤라도 검수가 도중에 끊겼으면 끝까지 본 
   const w = world({ ...START, state: at({ phase: "check", sha: "x", code: "x", done: DONE, answers: { do: true } }) });
   w.step("review", { env: { WHO: "1" }, ai: [PASS, `${PASS} console.log(JSON.stringify({ type: "result", is_error: true, session_id: "s" })); process.exit(1);`] });
   assert.deepEqual([w.out("result.json").end, w.out("result.json").verdict.unseen.length], ["more", 3]);
+  // 막힌 회사가 적어 둔 지적은 버리지 않고, 남은 것만 다시 맡긴다
+  const c = world({ ...START, state: at({ phase: "check", sha: "x", code: "x", done: DONE, answers: { do: true } }) }), found = { findings: [{ reason: 1, where: "a:1", what: "안 됨" }], notes: [] };
+  fs.mkdirSync(path.join(c.dir, ".codex")); fs.writeFileSync(path.join(c.dir, ".codex/auth.json"), "{}");
+  fs.writeFileSync(path.join(c.dir, "bin", "codex"), `#!/bin/sh\necho '${JSON.stringify(found)}' > .orch/verdict.json\nexit 1\n`, { mode: 0o755 });
+  const r = c.step("review", { env: { WHO: "1" }, ai: [PASS, PASS] }), got = c.out("result.json"); assert.deepEqual([r.calls, got.end, got.verdict.findings, got.verdict.unseen.length], [0, "more", found.findings, 4], r.text);
+  const h = world({ ...START, state: at({ phase: "check", sha: "x", code: "x", done: DONE, answers: { do: true }, verdict: { ...FOUND, findings: [], unseen: ["환불"] } }) });
+  h.step("review", { env: { WHO: "1" }, ai: [`${PASS} console.log(JSON.stringify({ type: "result", is_error: true, session_id: "s" })); process.exit(1);`] }); assert.deepEqual(h.out("result.json").verdict.unseen, ["환불"]);
 });
 test("남은 것이 있어 다시 만들 때도, 예가 된 답은 남아 있다가 여쭙는다", () => {
   const x = course(); x.w.set({ issue: { ...x.w.hub.issue, body: WORK } });
@@ -310,6 +317,8 @@ test("자동 검사 기록의 비밀값은 실패한 시험의 이름에 들었�
     w.turn({ phase: "settle", track: {} }); w.set({ ci: { test: `2026-01-01T00:00:00Z FAILED tests/test_a.py::t[${phone}] - assert ${"가 ".repeat((pad - 55) / 2)}${card}` } });
     assert.ok(w.step("settle", { env: { PHASE: "settle" } }).ok); const text = w.hub.comments.map((c) => c.body).join("\n"); assert.ok(!text.includes(phone)); assert.ok(!text.includes("42424242"), String(pad));
   }
+  const log = (n) => ({ test: Array.from({ length: n }, (_, i) => `2026-01-01T00:00:00Z FAILED tests/test_a.py::t${i}[010-1234-\x1b[31m5678\x1b[0m] - assert`).join("\n") });   // 글자색이 끼었거나, 가리고 나면 이름이 같아지는 시험   pii-allow
+  for (const n of [5, 3, 1]) { w.turn({ phase: "settle", ...(n === 5 && { track: {} }) }); w.set({ ci: log(n) }); w.step("settle", { env: { PHASE: "settle" } }); assert.equal(w.state.phase, "make", `${n}개`); assert.ok(!w.hub.comments.some((c) => c.body.includes(phone))); }
 });
 /** 자리가 끝나는 모양(next.mjs의 ENDS)마다, 만들기와 검수가 같은 것을 남기고 같은 일이 일어나나. */
 const rejected = `console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${Math.round(Date.now() / 1000) + 3600} } })); process.exit(1);`;
