@@ -92,3 +92,10 @@ test("sharedGet: rejected fetch clears pending so next call retries", async () =
   let n = 0; const g = createSharedGet((async () => { n++; if (n === 1) throw new Error("net"); return { status: 200, json: async () => ({}) }; }) as never);
   await assert.rejects(g("/x", "t")); await g("/x", "t"); assert.equal(n, 2);
 });
+
+test("sharedGet: 로그인이 풀린 답(401)이면 알리고, 막힘(403)이나 서버 오류(503)면 알리지 않는다", async () => {
+  let told = 0;
+  const g = createSharedGet((async (p: string) => ({ status: Number(p), json: async () => ({}) })) as never, () => { told++; });
+  const seen = []; for (const s of ["200", "403", "503", "401"]) { await g(s, "t"); seen.push(told); }
+  assert.deepEqual(seen, [0, 0, 0, 1]);
+});
