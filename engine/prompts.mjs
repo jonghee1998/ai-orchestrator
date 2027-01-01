@@ -1,5 +1,6 @@
 // AI에게 주는 글. 기준 한 장(scope.mjs)과 카드가 전부이고, 여기서는 맡은 일과 낼 모양만 말한다.
 import { fileURLToPath } from "node:url";
+import { few } from "./next.mjs";
 import { LOOKS, MOST, SHEET, REASONS, route, QUESTIONS } from "./scope.mjs";
 
 const ASKS = QUESTIONS.map((q) => `${q.key}=${q.name}(${q.ask})`).join(", ");
@@ -12,14 +13,18 @@ const material = (card, { more = [], said = "" }) => [
   said && `## 사용자의 답 (카드와 다르면 이 답이 맞다)\n${said}`,
 ].filter(Boolean).join("\n\n");
 
+/** 검수에서 돌아온 것 모두, 최근 것부터. 만드는 쪽과 검수하는 쪽이 같은 것을 본다. */
+const past = (s) => few((s.fails ?? []).flatMap((f) => f.review ?? []).reverse().map((x) => x.slice(0, 600)), 20);
+
 export function makePrompt(card, s, { more = s.more, conflict = false, started = false } = {}) {
-  const { answers = card.answers, findings = [], ci = "" } = s, r = route(answers);
+  const { answers = card.answers, findings = [], ci = "" } = s, r = route(answers), old = past(s).filter((x) => !findings.some((f) => f.startsWith(x)));
   return [
     "너는 이 저장소의 개발자다. 아래 카드 하나를 끝까지 만든다.",
     material(card, { ...s, more }),
     started && "## 이어서 하기\n앞서 만들던 것이 이미 들어 있다. `git diff`로 보고 이어서 한다.",
     conflict && "## 충돌\n그사이 다른 일이 들어와 충돌 표시(<<<<<<<)가 남아 있다. 둘 다 살려 푼다.",
     findings.length && `## 돌아온 까닭 (모두 고친다)\n${list(findings)}`,
+    old.length && `## 앞서 검수에서 돌아왔던 것 (최근 것부터)\n${list(old)}\n\n고친 것을 다시 망가뜨리지 않는다. 같은 곳에서 새 문제가 이어졌으면 그 방법이 틀린 것이니, 덧대지 말고 카드에 적힌 것만 남는 더 단순한 방법으로 바꾼다.`,
     ci && `## 자동 검사에서 실패한 곳\n\`\`\`\n${ci}\n\`\`\``,
     `## 일하는 방법
 - 바꿔도 되는 곳: ${card.paths.map((p) => `\`${p}\``).join(", ")}${r.maxTests ? `와 테스트(새 테스트는 많아야 ${r.maxTests}개)` : ""}.
@@ -43,7 +48,7 @@ export const againPrompt = (problems) => `프로그램이 걸러 낸 것이 있�
 export const wrapPrompt = (file, how = "지금까지 확인한 것만") => `시간이 다 되어 간다. 더 확인하지 말고, 지금 \`${file}\`을 앞서 말한 모양으로 쓴다. ${how} 적는다.`;
 
 export function reviewPrompt(card, s, looks, { base: from, unseen = [] }) {
-  const { done, answers } = s, findings = s.round > 1 ? s.findings ?? [] : [];
+  const { done, answers } = s, sent = past(s);
   return `너는 독립 검수자다. 코드는 고치지 않는다.
 
 ${material(card, s)}
@@ -54,7 +59,7 @@ ${looks.length > 1 ? `두 가지를 모두 본다. 첫째, ${LOOKS[looks[0]]} �
 하나를 찾아도 멈추지 말고 끝까지 본 뒤 한 번에 모두 적는다.
 만든 AI가 적은 결과(주장일 뿐 근거가 아니다):
 ${list((done?.examples ?? []).map((e) => `${e.kind}: ${e.example} — ${e.input} → ${e.result}`))}
-${findings.length ? `\n앞서 돌려보낸 까닭이 고쳐졌는지부터 본다:\n${list(findings)}\n` : ""}${unseen?.length ? `\n앞서 보다가 시간이 다 됐다. 남은 이것만 본다:\n${list(unseen)}\n` : ""}
+${sent.length ? `\n앞서 돌려보낸 것이 고쳐졌는지부터 본다(최근 것부터). 아직 안 됐거나 되돌아간 것은 다시 적고 "again": true를 붙인다. 사용자의 답으로 정해진 것은 넘긴다:\n${list(sent)}\n` : ""}${unseen?.length ? `\n앞서 보다가 시간이 다 됐다. 남은 이것만 본다:\n${list(unseen)}\n` : ""}
 ## 낼 것
 \`.orch/verdict.json\`을 쓴다. findings에는 돌려 봤거나 코드 줄로 확실한 것만, 어떤 값에서 무엇이 나오고 무엇이어야 하는지 적는다.
 {"findings": [{"reason": 1~4, "where": "파일:줄", "what": "쉬운 말로"}], "notes": ["참고"]}

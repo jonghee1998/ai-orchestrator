@@ -26,6 +26,17 @@ const found = (text) => RULES.filter(([, re, test]) => [...text.matchAll(new Reg
 export const hide = (x) => typeof x === "string" ? (found(x).length ? `(가림: ${found(x)[0]}처럼 보임)` : x)
   : Array.isArray(x) ? x.map(hide) : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, hide(v)])) : x;
 
+/** 파일에서 걸린 줄만 가린다. 여러 줄짜리 열쇠는 끝 줄까지, 없으면 파일 끝까지: 첫 줄만 가리면 본문이 남고, 다시 훑어도 안 걸린다. */
+export function hideLines(text, lines) {
+  let key = false;
+  return text.split("\n").map((l, i) => {
+    if (!key && !lines.includes(i + 1)) return l;
+    const from = l.lastIndexOf("-----BEGIN"), to = l.lastIndexOf("-----END");
+    if (from !== to) key = from > to;
+    return "(가림: 비밀값처럼 보임)";
+  }).join("\n");
+}
+
 export function scan(diff) {
   const hits = []; let file = null, line = 0, inside = false;   // 머리글은 @@ 앞에만 있다: "++ "로 시작하는 줄을 더하면 머리글처럼 보인다
   for (const raw of diff.split("\n")) {

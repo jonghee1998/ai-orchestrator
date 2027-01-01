@@ -28,7 +28,7 @@ export function outside(files, card, done, answers) {
   return files.filter((f) => PROTECTED.some((p) => p.test(f)) || !(inCard(card.paths, f) || FIGURE_FILE.test(f) || extra.includes(f) || (tests && TEST_FILE.test(f) && !MEMO_FILE.test(f))));
 }
 
-const countTests = (diff) => (diff.match(/^\+\s*(?:(?:test|it)(?:\.\w+)?\(|(?:async\s+)?def test_)/gm) ?? []).length - (diff.match(/^-\s*(?:(?:test|it)(?:\.\w+)?\(|(?:async\s+)?def test_)/gm) ?? []).length;
+const countTests = (diff) => (diff.match(/^[+-]\s*(?:(?:test|it)(?:\.\w+)?\(|(?:async\s+)?def test_)/gm) ?? []).reduce((n, l) => n + (l[0] === "+" ? 1 : -1), 0);
 
 /** done.json의 네 답: 아니오 → 예로만. */
 export const raise = (answers, done) => Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, v || done?.answers?.[k] === true]));

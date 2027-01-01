@@ -3,11 +3,11 @@ import { spawn } from "node:child_process";
 
 const PASS = ["PATH", "HOME", "USER", "LANG", "TMPDIR", "RUNNER_TEMP", "VIRTUAL_ENV", "CI"];
 
-/** each(기록, 멈추기)는 기록 하나마다 부르고, 참을 내면 모아 둔다. → { code: 끝 코드(우리가 멈췄으면 null), events, err: 오류 글의 끝 } */
+/** each(기록)는 기록 하나마다 부르고, 참을 내면 모아 둔다. → { code: 끝 코드(우리가 멈췄으면 null), events, err: 오류 글의 끝 } */
 export const start = (bin, args, prompt, { cwd = process.cwd(), minutes, pass = [], set = {}, each }) => new Promise((done) => {
   const env = { ...Object.fromEntries([...PASS, ...pass].filter((k) => process.env[k]).map((k) => [k, process.env[k]])), ...set };
   const p = spawn(bin, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] }), events = []; let rest = "", err = "", cut = false;
-  const stop = () => { cut = true; p.kill("SIGTERM"); }, timer = setTimeout(stop, minutes * 60_000);
+  const timer = setTimeout(() => { cut = true; p.kill("SIGTERM"); }, minutes * 60_000);
   p.stdout.on("data", (d) => {
     const lines = (rest + d).split("\n"); rest = lines.pop();
     for (const l of lines) { let e; try { e = JSON.parse(l); } catch { continue; } if (e && each(e)) events.push(e); }   // JSON이 아닌 줄은 넘긴다

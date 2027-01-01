@@ -26,6 +26,16 @@ test("안 된 것이 줄어드는 동안은 이어 가고, 두 번 연달아 안
   assert.deepEqual(no.gh.log, ["run make", "run make", "orch:human"]);
   assert.ok(no.gh.comments.some((c) => c.body.includes("까닭") && c.body.includes("- e") && c.body.includes("- f")));
 });
+test("앞서 보낸 것이 그대로인지 알면 그것으로 본다: 다 고치고 새것이 나온 것은 나아진 것, 수만 줄고 같은 것이 남은 것은 아닌 것", async () => {
+  const go = async (...steps) => (await run(steps.map(([sent, again]) => ({ where: "fix", left: Array(sent).fill("x"), again: Array(again).fill("x") })))).gh.log.map((l) => l === "run make").lastIndexOf(true) + 1;
+  for (const [what, steps, rounds] of [
+    ["퀀트 845: 세 번 모두 새 지적", [[1, 0], [1, 0], [1, 0]], 3],
+    ["퀀트 867: 둘이 그대로 → 하나 고침 → 다시 망가짐", [[2, 0], [2, 2], [1, 1], [1, 1]], 4],
+    ["867에서 하나가 끝내 안 고쳐졌다면", [[2, 0], [2, 2], [1, 1], [1, 1], [1, 1]], 4],
+    ["퀀트 857: 여섯 → 셋 → 넷, 모두 새것", [[6, 0], [3, 0], [4, 0]], 3],
+    ["A를 고치면 B가, B를 고치면 A가", [[1, 0], [1, 0], [1, 1], [1, 1]], 3],
+  ]) assert.equal(await go(...steps), rounds, what);
+});
 test("끊겨서 못 셀 때는 남긴 것이 늘었는지로 보고, 무엇을 세는지끼리만 견준다", async () => {
   assert.deepEqual((await run([{ size: 100 }, { size: 900 }, { size: 900 }, { left: ["a"], where: "gate" }])).gh.log, Array(4).fill("run make"));
   assert.equal((await run([{ size: 0 }, { size: 0 }])).gh.log.at(-1), "orch:human");

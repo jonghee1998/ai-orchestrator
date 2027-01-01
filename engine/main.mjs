@@ -15,7 +15,7 @@ import { OUTSIDE, gate, git, lay, raise, readJson, restore } from "./gate.mjs";
 import { SHIP_LOST, shipped, waitCi } from "./runs.mjs";
 import { MINUTES, linked } from "./tests.mjs";
 import { REVIEWS, allow, company, models, nameOf, paused, remember } from "./switches.mjs";
-import { hide, scan } from "./secrets.mjs";
+import { hide, hideLines, scan } from "./secrets.mjs";
 import { compare, placesOf, publish as publishPhotos } from "./photos.mjs";
 import { desk, wake } from "./desk.mjs";
 import { LABEL, ask, branchOf, finalText, note, readState, saveState, spent } from "./state.mjs";
@@ -47,9 +47,11 @@ function closeLook(card, s) {
 }
 
 /** 낸 것을 만들기로 돌려보낸다. 횟수와 까닭은 여기서만 센다. */
-function sendBack(gh, card, s, findings, fail, to) {
-  s.findings = findings; s.fails = [...(s.fails ?? []), { sha: s.sha, round: s.round, ...fail }]; s.round += 1; closeLook(card, s);
-  return goOn(gh, n, s, { phase: "make", ...to });
+function sendBack(gh, card, s, { review = [], ci = [], photo = [], again = [], tests = [] }, to) {
+  const before = (k, x) => s.fails?.some((f) => f[k]?.includes(x)), runs = [...ci.map((x) => `자동 검사 '${x}' 실패`), ...tests];
+  const still = [...again, ...photo.filter((x) => before("photo", x)), ...(ci.some((x) => before("ci", x)) ? runs : [])];   // 검수의 지적은 말이 바뀌어 검수자가 가리고, 나머지는 이름으로 안다
+  s.findings = [...review, ...photo]; s.fails = [...(s.fails ?? []), { sha: s.sha, round: s.round, review, ci, photo }]; s.round += 1; closeLook(card, s);
+  return goOn(gh, n, s, { phase: "make", left: [...s.findings, ...runs], again: still, ...to });
 }
 /** 사용량 한도가 풀릴 때까지 그대로 둔다. desk가 그때 이어서 한다. */
 const hold = (gh, s, until, when) => { Object.assign(s, { until, held: Date.now() }); return saveState(gh, n, note(s, `${when} 사용량 한도. ${kst(until)}에 풀리면 이어서 해요`)); };
@@ -96,7 +98,7 @@ const steps = {
       git(["add", "-A"]);
       const hits = scan(git(["diff", "--cached", "--unified=0", base, ...mine])), done = readJson(".orch/done.json");
       const real = new Map(hits.map((h) => [h.file, fs.readFileSync(h.file)]));
-      for (const [f, text] of real) fs.writeFileSync(f, String(text).split("\n").map((l, i) => (hits.some((h) => h.file === f && h.line === i + 1) ? hide(l) : l)).join("\n"));
+      for (const [f, text] of real) fs.writeFileSync(f, hideLines(String(text), hits.filter((h) => h.file === f).map((h) => h.line)));
       save("work.patch", diff());
       for (const [f, text] of real) fs.writeFileSync(f, text);
       if (done) save("done.json", hide(done));
@@ -219,7 +221,7 @@ const steps = {
       if (got?.until) return hold(gh, s, got.until, "검수 중");
       return goOn(gh, n, s, { phase: "check", why: "검수가 안 끝나 남은 데부터 이어서 봄", left: verdict?.unseen });
     }
-    const findings = verdict.findings.filter((f) => REASONS[f?.reason]).map((f) => `[${REASONS[f.reason]}] ${f.where ?? ""} ${f.what}`);
+    const real = verdict.findings.filter((f) => REASONS[f?.reason]), findings = real.map((f) => `[${REASONS[f.reason]}] ${f.where ?? ""} ${f.what}`);
     s.notes = [...(s.notes ?? []), ...(verdict.notes ?? []), ...verdict.findings.filter((f) => !REASONS[f?.reason]).map((f) => f?.what)].filter(Boolean).map((x) => String(x).slice(0, 300)).slice(-12);
     const ci = await waitCi(gh, s, findings.length ? 0 : end), failed = ci.ok === false;   // 돌려보낼 것이 있으면 자동 검사를 기다리지 않는다
     if (findings.length && ci.open && ci.run) await gh.post(`/actions/runs/${ci.run}/cancel`, {}, { token: env.READ_TOKEN }).catch(() => null);
@@ -231,12 +233,12 @@ const steps = {
     if (failed) note(s, `자동 검사 실패: ${ci.names.join(", ")}`);
     if (findings.length || failed) {
       s.ci = failed ? ci.log : "";
-      return sendBack(gh, card, s, findings, { review: findings, ci: failed ? ci.names : [] }, { where: "fix", why: `${s.round + 1}번째로 고치러 감`, left: [...findings, ...(failed ? [...ci.names.map((x) => `자동 검사 '${x}' 실패`), ...ci.failed] : [])] });
+      return sendBack(gh, card, s, { review: findings, again: findings.filter((_, i) => real[i].again === true), ...(failed && { ci: ci.names, tests: ci.failed }) }, { where: "fix", why: `${s.round + 1}번째로 고치러 감` });
     }
     s.findings = []; s.ci = ""; passed(s, "check", "ci", "lost");
     if (s.ok.final !== s.sha) {   // 합치기 전 물음은 한 번에: 달라진 사진과 되돌리기 어려운 일
       const shot = await compare(gh, ci.run, s.base, a.see ? placesOf(s.done) : [], end), photo = shot.changed.length && (shot.base || a.see);
-      if (shot.unseen.length) return sendBack(gh, card, s, shot.unseen, { photo: shot.unseen }, { where: "photo", why: "바뀐 화면이 사진에 안 찍혀 찍는 장면을 더하러 감", left: shot.unseen });   // 사진에 없으면 여쭐 수 없다
+      if (shot.unseen.length) return sendBack(gh, card, s, { photo: shot.unseen }, { where: "photo", why: "바뀐 화면이 사진에 안 찍혀 찍는 장면을 더하러 감" });   // 사진에 없으면 여쭐 수 없다
       if (photo || r.askMerge) return ask(gh, n, s, "final", finalText({
         photo: photo && `${a.see ? "바뀐 화면을 봐 주세요." : "화면이 그대로일 줄 알았는데 달라졌어요. 봐 주세요."}\n\n${await publishPhotos(gh, n, s.sha, shot)}\n\n${changedWords(first.card, s)}`,
         risk: r.askMerge && `되돌리기 어려운 일이라 합치기 전에 여쭤요.\n- ${s.done.summary}\n- 바뀐 것: https://github.com/${gh.repo}/pull/${s.pr}/files`,

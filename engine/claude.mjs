@@ -91,7 +91,7 @@ export async function talk(mode, prompt, file, { resume, minutes, wrap, look, ru
 }
 /**
  * 낼 파일이 나올 때까지 한 모델과 같은 대화를 잇는다. 시간이 다 되어 가면 본 데까지 적게 한다. → { until, auth, shut, session, cut, missing, quit }
- * 턴이 다 됐는지, 시간이 다 됐는지, 안 내고 끝냈는지(quit)는 여기서만 다룬다. 턴이 모자라 끊긴 것은 더 하면 되지만, 스스로 끝낸 것이 STUCK번 이어지고 그사이 만든 것(look)도 그대로면 더 불러도 같다.
+ * 턴이 다 됐는지, 시간이 다 됐는지, 안 내고 끝냈는지(quit)는 여기서만 다룬다. 턴이 모자라면 더 하면 되지만, 스스로 끝내기를 STUCK번 잇고 만든 것(look)도 그대로면 더 불러도 같다.
  */
 async function stay(mode, prompt, file, { model, resume, minutes, wrap = "", look = () => "", run }) {
   const end = Date.now() + minutes * 60_000, left = () => (end - Date.now()) / 60_000, last = MODES[mode].wrap;

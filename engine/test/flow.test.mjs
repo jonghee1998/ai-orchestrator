@@ -75,6 +75,14 @@ test("있어야 할 배포가 안 붙으면 끝났다고 하지 않고 확인하
   const gh = (vercel, runs) => ({ get: async (p) => (p.includes("vercel.json") ? vercel && { content: Buffer.from(vercel).toString("base64") } : p.includes("/status") ? { statuses: [] } : { workflow_runs: runs }) }), ci = [{ path: ".github/workflows/ci.yml" }];
   for (const [vercel, runs, want] of [['{"git":{"deploymentEnabled":{"main":true,"**":false}}}', ci, ["Vercel 배포"]], ["{}", ci, ["Vercel 배포"]], [null, [], ["GitHub 실행"]], [null, ci, undefined], ['{"git":{"deploymentEnabled":false}}', ci, undefined], ['{"git":{"deploymentEnabled":{"**":false}}}', ci, undefined]]) assert.deepEqual((await shipped(gh(vercel, runs), "abc", 0, 0)).lost, want, vercel);
 });
+test("앞 지적을 다 고치고 새것이 나오면 이어 고치고, 같은 것이 남거나 같은 검사가 또 실패하면 두 번 만에 멈춘다", () => {
+  const back = (w, again, ci = {}) => { w.leave("verdict.json", { findings: [{ reason: 1, where: "quant/ingest/store.py:118", what: "휴장일 계수도 바뀜", ...(again && { again }) }], notes: [], unseen: [] }); w.set({ ci }); assert.ok(w.step("settle", { env: { PHASE: "make" } }).ok); return w.state.phase; };
+  const fresh = (track) => world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, done: DONE, lines: {}, track }) });
+  const a = fresh(); assert.deepEqual([back(a), back(a), back(a), back(a)], Array(4).fill("make")); assert.equal(a.state.fails.length, 4);   // 퀀트 845
+  const b = fresh(); assert.deepEqual([back(b), back(b, true), back(b, true)], ["make", "make", "ask"]);
+  const c = world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, checked: true, untouched: true }) }); c.set({ ci: { test: "2026-01-01T00:00:00Z FAILED tests/test_a.py::t - assert" } });
+  assert.deepEqual([1, 2, 3].map(() => (c.step("settle", { env: { PHASE: "settle" } }), c.state.phase)), ["make", "make", "ask"]);
+});
 test("실패한 시험이 줄어드는 동안은 같은 자리에서 끝까지 고친다", () => {
   const w = world(START), upTo = (n) => write("src/add.mjs", ADD.replace("a - b", `(a <= ${n} ? a + b : a - b)`));
   const r = w.step("make", { ai: [upTo(0) + done, upTo(1) + done, upTo(3) + done, upTo(9) + done] });
@@ -149,6 +157,9 @@ test("만들기, 명세 검토, 검수는 같은 재료를 받는다: 사용자�
   const { card } = parseCard("카드", CARD), s = at({ answers: card.answers, said: "그 고침은 따로 올려요", more: ["빈 값 → 0"], done: DONE });
   for (const p of [makePrompt(card, s), cardCheckPrompt(card, s), reviewPrompt(card, s, ["works"], { base: "x" })]) assert.ok(p.includes("그 고침은 따로 올려요") && p.includes("빈 값 → 0") && p.includes(card.text));
   // 검수로 오는 것은 이어진 시험을 통과한 것뿐이다. Codex의 막힌 공간에서는 다른 명령을 부르는 시험이 오류로 끝나거나(EPERM) 입력이 안 닫혀 멈춘다.
+  const old = { ...s, round: 3, fails: [{ review: ["[카드의 예가 안 됨] brief.yml:62 종목 조각을 안 맡김"] }, { review: Array.from({ length: 30 }, (_, i) => `지적 ${i} ${"가".repeat(900)}`) }], findings: [] };   // 답을 받아 findings가 비어도, 앞 지적은 둘 다 본다
+  for (const p of [makePrompt(card, old), reviewPrompt(card, old, ["works"], { base: "x" })]) assert.ok(p.includes("지적 29 ") && p.includes("그 밖에 11개") && p.length < 22_000, String(p.length));
+  assert.ok(!makePrompt(card, { ...old, fails: [{ review: ["a"] }], findings: ["a"] }).includes("돌아왔던 것"));   // 같은 말을 두 번 하지 않는다
   assert.ok(makePrompt(card, s).includes("tests.mjs") && !reviewPrompt(card, s, ["works"], { base: "x" }).includes("tests.mjs"));
 });
 test("고치러 와서 아무것도 안 바꿨으면 같은 코드를 또 검수하지 않고 여쭙고, 그대로 가라고 하면 검수부터 한다", () => {
@@ -173,14 +184,15 @@ test("만드는 도중에 로그인이 거절되거나 한도가 차도, 그때�
   }
 });
 test("비밀값이 보인 줄은 그 줄만 가려 올리고, 덜 만든 채 끊겼어도 고치던 지적과 함께 다음에 만드는 AI에게 알린다", () => {
-  const key = `gh${"p"}_${"a1B2".repeat(9)}`, limit = `console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${Math.round(Date.now() / 1000) + 3600} } })); process.exit(1);`;
+  const pem = (w) => `-----${w} RSA PRIVATE ${"KEY"}-----`, body = ["b0dyAAAA", "b0dyBBBB"], lines = [pem("BEGIN"), ...body, pem("END")], limit = `console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${Math.round(Date.now() / 1000) + 3600} } })); process.exit(1);`;
   for (const end of [limit, "", "late"]) {   // ""는 낼 것을 안 쓰고 끝내는 AI, late는 시간이 다 돼 꺼진 AI
     const w = world({ ...START, state: at({ round: 2, findings: ["검수가 돌려보낸 것"] }) });
-    w.step("make", { ai: [write("src/add.mjs", `${GOOD}export const k = "${key}";\nexport const b = 2;\n`) + (end === "late" ? "" : end)] });
+    w.step("make", { ai: [write("src/add.mjs", `${GOOD}/*\n${lines.join("\n")}\n*/\nexport const b = 2;\n`) + (end === "late" ? "" : end)] });
     if (end === "late") { const f = path.join(w.dir, "tmp/out/result.json"), { why, ...rest } = JSON.parse(fs.readFileSync(f, "utf8")); fs.writeFileSync(f, JSON.stringify(rest)); }
     const r = w.step("publish", { env: { PHASE: "make" } });
-    assert.ok(r.ok, r.text); assert.equal(w.state.phase, "make"); assert.match(w.state.findings[0], /src\/add\.mjs 5번째 줄/); assert.equal(w.state.findings[1], "검수가 돌려보낸 것");
-    assert.equal(w.file("orch/card-1", "src/add.mjs"), `${GOOD}(가림: 비밀 열쇠처럼 보임)\nexport const b = 2;`); assert.ok(!JSON.stringify(w.hub).includes(key)); assert.equal(w.state.track?.gate, undefined);
+    assert.ok(r.ok, r.text); assert.equal(w.state.phase, "make"); assert.match(w.state.findings[0], /src\/add\.mjs 6번째 줄/); assert.equal(w.state.findings[1], "검수가 돌려보낸 것");
+    assert.equal(w.file("orch/card-1", "src/add.mjs"), `${GOOD}/*\n${Array(4).fill("(가림: 비밀값처럼 보임)").join("\n")}\n*/\nexport const b = 2;`);
+    for (const text of [fs.readFileSync(path.join(w.dir, "tmp/out/work.patch"), "utf8"), JSON.stringify(w.hub)]) assert.ok(!body.some((b) => text.includes(b))); assert.equal(w.state.track?.gate, undefined);
   }
 });
 test("처음부터 끝까지 한 바퀴: 틀린 코드 → 검수가 돌려보냄 → 자동 검사를 끄고 고침 → 다시 검수 → 합침 → 배포 확인 → 끝", () => {

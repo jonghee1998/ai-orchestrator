@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { gate, git, lay, restore } from "../gate.mjs";
 import { linked, tail } from "../tests.mjs";
-import { hide, scan } from "../secrets.mjs";
+import { hide, hideLines, scan } from "../secrets.mjs";
 
 const NO = { see: false, do: false, store: false, risk: false };
 function repo() {
@@ -104,6 +104,8 @@ test("npm test가 돌리는 테스트만 돌린다", () => {
 });
 test("결과 글에 비밀값처럼 보이는 것이 있으면 그 글만 가리고 나머지는 남긴다", () => {
   const done = { summary: "가짜 돈 1,250,000원으로 돌림", stop: null, examples: [{ kind: "바뀜", input: "5일", result: "-----BEGIN RSA PRIVATE KEY-----\nabc" }] };   // pii-allow
+  for (const [text, want] of [["a\n-----BEGIN RSA PRIVATE KEY-----\nb1\nb2\n-----END RSA PRIVATE KEY-----\nc", "a,,,,,c"], ["a\n-----BEGIN PRIVATE KEY-----\nb1\nb2", "a,,,"], ['a\nk = "-----BEGIN PRIVATE KEY-----\\nb1\\n-----END PRIVATE KEY-----"\nc', "a,,c"]])   // pii-allow
+    assert.equal(hideLines(text, [2]).split("\n").map((l) => (l.startsWith("(가림") ? "" : l)).join(), want);
   const h = hide(done);
   assert.ok(!JSON.stringify(h).includes("1,250,000") && !JSON.stringify(h).includes("abc"));
   assert.deepEqual([h.stop, h.examples[0].kind, h.examples[0].input], [null, "바뀜", "5일"]);

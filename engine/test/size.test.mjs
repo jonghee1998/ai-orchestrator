@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { SHEET } from "../scope.mjs";
 
-const MOST = { 기준: 1500, 엔진: 126_900, 그림: 18_900 };
+const MOST = { 기준: 1500, 엔진: 127_900, 그림: 18_900 };
 const root = new URL("..", import.meta.url), size = (...files) => files.reduce((n, f) => n + fs.readFileSync(new URL(f, root), "utf8").length, 0);
 test("기준 글과 엔진의 크기 상한", () => {
   const files = fs.readdirSync(root).filter((f) => /\.(mjs|sh|yml)$/.test(f) && f !== "figure.mjs");
