@@ -6,7 +6,7 @@ import path from "node:path";
 import { gate, git, lay, restore } from "../gate.mjs";
 import { linked, runTests, tail } from "../tests.mjs";
 import { say } from "../next.mjs";
-import { hide, hideLines, scan } from "../secrets.mjs";
+import { RULES, hide, hideLines, scan, spots } from "../secrets.mjs";
 
 const NO = { see: false, do: false, store: false, risk: false };
 function repo() {
@@ -124,6 +124,16 @@ test("결과 글에 비밀값처럼 보이는 것이 있으면 그 글만 가리
   for (const k of [`ghp_${"a".repeat(40)}.tail`, `eyJ${"a".repeat(30)}.${"b".repeat(30)}.${"c".repeat(30)}`, "4111-1111-1111-1111"]) assert.match(hide(`앞 "${k}" 뒤`), /^앞 \(가림: [^)]*\) 뒤$/);   // pii-allow
   assert.equal(hide("번호 1234567890123456, 9,000원"), "번호 1234567890123456, 9,000원");
   assert.deepEqual([h.stop, h.examples[0].kind, h.examples[0].input], [null, "바뀜", "5일"]);
+});
+test("가린 글을 다시 훑으면 아무것도 안 걸리고, 걸렸던 값은 남지 않는다: 어느 값이 어떻게 붙어 있어도", () => {
+  const caught = ["4111-1111-1111-1111", "4111111111111111", "010-1234-5678", "900101-1234567", "15,000원", `eyJ${"a".repeat(30)}.${"b".repeat(30)}`, `ghp_${"a".repeat(36)}`, "-----BEGIN PRIVATE KEY-----\nb1\n-----END PRIVATE KEY-----", "postgres://u:s3cretpass@db.host/x"], plain = ["9,000원", "1234567890123456", "값"];   // pii-allow
+  assert.deepEqual(new Set(caught.flatMap((v) => spots(v).map((s) => s.name))), new Set(RULES.map(([name]) => name)));   // 규칙마다 하나는 있다
+  const all = [...caught, ...plain];
+  for (const a of all) for (const b of all) for (const c of all) for (const gap of ["", "→", ",", " ", "\n", '","']) {
+    const text = [a, b, c].join(gap), out = hide(text);
+    assert.deepEqual([spots(out), spots(text).filter((s) => out.includes(text.slice(s.from, s.to)))], [[], []], text);
+  }
+  assert.equal(hide("값 9,000원 → 15,000원으로"), "값 9,000원 → (가림: 금액(원)처럼 보임)");   // pii-allow
 });
 test("구조 그림이 있는 저장소: 바뀐 값은 그림에 저절로 들어가고, 설명 없는 새 규칙은 돌려준다", () => {
   const r = repo(), figure = { sections: [{ types: [], steps: [{ id: "a", name: "{DAYS}일", sub: "", by: "", sheet: [] }] }], common: [] };
