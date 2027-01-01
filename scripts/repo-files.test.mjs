@@ -85,3 +85,9 @@ test("안 쓰는 환경변수: 설정표와 예시에만 있는 이름. 설정�
   assert.throws(() => unusedEnvAt(dir), (e) => e?.code === "EISDIR");
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test("허브 자신의 next.config는 보안 헤더 네 가지를 모든 경로에 붙임(점검 목록과 실제 설정이 같음)", async () => {
+  const cfg = await import("../next.config.mjs");
+  assert.deepEqual(cfg.securityHeaders.map((h) => h.key), SEC_HEADERS);
+  assert.deepEqual(await cfg.default.headers(), [{ source: "/:path*", headers: cfg.securityHeaders }]);
+});
