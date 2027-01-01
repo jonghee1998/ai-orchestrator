@@ -34,7 +34,7 @@ const steps = {
 
   /** 만들 자리를 준비할지, 무엇을 깔지. */
   async prep() {
-    const { card, state, stopped } = await load(github());
+    const { card, state, stopped } = await load(github(), env.GITHUB_JOB === "review" ? "review" : "make");
     const a = answersOf(card, state), python = (p) => isFolder(p) || PYTHON_FILE.test(p);
     startClock();
     out({ go: !stopped && !!state, browser: !!a.see, python: [...card.paths, ...linked(card.paths, ".")].some(python) });   // 바꿀 곳이나 거기 이어진 시험에 파이썬이 있나

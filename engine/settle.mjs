@@ -10,7 +10,7 @@ import { remember } from "./switches.mjs";
 import { compare, publish as publishPhotos } from "./photos.mjs";
 import { wake } from "./desk.mjs";
 import { LABEL, ask, branchOf, did, finalText, mark, min, note, saveState, spent, unmake } from "./state.mjs";
-import { n, load, answersOf, toReview, begun, whole } from "./seat.mjs";
+import { n, load, answersOf, toReview, grew, begun, whole } from "./seat.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -21,7 +21,7 @@ function sendBack(gh, s, { review = [], ci = [], photo = [], tests = [] }, to) {
 }
 
 export async function settle() {
-  const gh = github(), end = Date.now() + CI_WAIT * 60_000, first = await load(gh), s = first.state, card = first.card;
+  const gh = github(), end = Date.now() + CI_WAIT * 60_000, first = await load(gh, "settle"), s = first.state, card = first.card;
   if (first.stopped || !s?.sha) return;
   const a = answersOf(card, s), r = route(a), need = toReview(card, s);
   await remember(gh, pay(s));
@@ -39,7 +39,7 @@ export async function settle() {
   if (findings.length && ci.open && ci.run) await gh.stop(ci.run).catch(() => null);
   if (!findings.length && ci.moved) return moved(gh, s);
   if (!findings.length && ci.open) return goOn(gh, n, s, { phase: "settle", where: "ci", why: ci.open, size: ci.size });
-  const now = await load(gh);   // 기다리는 동안 멈추거나 취소하셨을 수 있다
+  const now = await load(gh, "settle");   // 기다리는 동안 멈추거나 취소하셨을 수 있다
   if (now.stopped) return;
   if (failed) note(s, `자동 검사 실패: ${ci.names.join(", ")}`);
   if (findings.length || failed) {
@@ -47,8 +47,12 @@ export async function settle() {
     return sendBack(gh, s, { review: findings, ...(failed && { ci: ci.names, tests: ci.failed }) }, { where: "fix", why: `${s.round + 1}번째로 고치러 감` });
   }
   passed(s, "check", "ci", "lost");
-  if (!did(s, "final")) {   // 합치기 전 물음은 한 번에: 달라진 사진과 되돌리기 어려운 일
-    const shot = await compare(gh, ci.run, s.base, a.see ? s.done.places : [], end), photo = shot.changed.length && (shot.base || a.see);
+  const shot = !did(s, "final") && await compare(gh, ci.run, s.base, a.see ? s.done.places : [], end);
+  const last = await load(gh, "settle");   // 여쭙거나 합치기 바로 앞에서 한 번 더
+  if (last.stopped) return;
+  if (grew(last.card, s)) { unmake(s); note(s, "만든 뒤에 카드의 답이 바뀌어 다시 만들러 감"); return wake(gh, n, s, "make"); }
+  if (shot) {   // 합치기 전 물음은 한 번에: 달라진 사진과 되돌리기 어려운 일
+    const photo = shot.changed.length && (shot.base || a.see);
     if (shot.unseen.length) return sendBack(gh, s, { photo: shot.unseen }, { where: "photo", why: "바뀐 화면이 사진에 안 찍혀 찍는 장면을 더하러 감" });   // 사진에 없으면 여쭐 수 없다
     if (photo || r.askMerge) return ask(gh, n, s, "final", finalText({
       photo: photo && `${a.see ? "바뀐 화면을 봐 주세요." : "화면이 그대로일 줄 알았는데 달라졌어요. 봐 주세요."}\n\n${await publishPhotos(gh, n, s.sha, shot)}\n\n${changedWords(s)}`,
@@ -56,7 +60,6 @@ export async function settle() {
     }), photo ? LABEL.photo : LABEL.human, { then: "settle" });
     note(s, shot.found ? "화면 사진이 전과 같음" : "화면 사진 없음");
   }
-  if ((await load(gh)).stopped) return;   // 합치기 바로 앞에서 한 번 더
   const m = await merge(gh, s, { title: `${card.title} (#${s.pr})`, message: `카드 #${n}` });
   if (m.moved) return moved(gh, s);
   if (m.refused) return ask(gh, n, s, "stop", `GitHub가 합치기를 거절했어요: ${m.refused}`, LABEL.human, { then: "settle", go: "막는 것을 푼 뒤 다시 합치려면" });   // main이 그대로면 다시 내도 같다

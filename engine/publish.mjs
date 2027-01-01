@@ -4,7 +4,7 @@ import path from "node:path";
 import { github } from "./gh.mjs";
 import { OUT, pay } from "./meter.mjs";
 import { few, goOn, passed, say, take } from "./next.mjs";
-import { gate, git, lay, readJson, restore } from "./gate.mjs";
+import { gate, git, lay, raise, readJson, restore } from "./gate.mjs";
 import { remember } from "./switches.mjs";
 import { ADDED, scan } from "./secrets.mjs";
 import { LABEL, ask, branchOf, did, mark, note, saveState, unmake } from "./state.mjs";
@@ -16,7 +16,7 @@ const seatsFor = (go) => (go ? "[1]" : "[]");
 
 /** 새 컴퓨터에서 다시 걸러 올린다. 만든 AI가 돌던 자리에는 GitHub 쓰기 토큰이 없다. */
 export async function publish() {
-  const gh = github(), { card, state: s, stopped } = await load(gh);   // 내보내는 값(go) 없이 끝나면 뒤 자리는 돌지 않는다
+  const gh = github(), { card, state: s, stopped } = await load(gh, env.PHASE === "check" ? "recheck" : "publish");   // 내보내는 값(go) 없이 끝나면 뒤 자리는 돌지 않는다
   if (stopped || !s) return;
   if (env.PHASE === "check") return out({ go: true, who: seatsFor(toReview(card, s)) });
   const r = readJson(path.join(OUT, "result.json")); await remember(gh, pay(s));
@@ -29,7 +29,7 @@ export async function publish() {
     const made = git(["rev-parse", "HEAD"]).trim();
     git(["checkout", "-q", "--detach", base]); both = lay(made);   // 겹치면 표시가 든 채로 올린다: 옛 main 위의 것을 올리면 그사이 main의 워크플로가 바뀌었을 때 GitHub가 거절한다
   }
-  const g = gate({ card, answers: before, done: { ...done, answers: r?.answers ?? done.answers }, base, tests: false });
+  const g = gate({ card, answers: before, agreed: raise(card.answers, { answers: s.ok.rise }), done: { ...done, answers: r?.answers ?? done.answers }, base, tests: false });
   restore(base, g.outside);
   const hits = scan(git([...ADDED, "--cached", base]));
   if (hits.length) return ask(gh, n, s, "stop", `비밀값이나 개인정보처럼 보이는 것이 있어 올리지 않았어요: ${hitWords(hits)}`, LABEL.human, { go: "그대로 다시 만들려면" });
@@ -40,12 +40,13 @@ export async function publish() {
     s.sha = git(["rev-parse", "HEAD"]).trim(); s.base = base;
     if (!(r?.reused && did(s, "made"))) s.code = s.sha;   // AI가 손댔으면 새 이름: 앞서 한 검수와 승낙은 이 코드의 것이 아니다
   }
+  s.answers = g.answers;   // 다 못 만들고 끝나도 예가 된 답은 남는다
   // 덜 만들고 끊겼으면 고치던 것도 그대로 남는다. 가리고 올린 줄은 어디서 멈췄든 다음에 만드는 AI가 안다
   const count = ["left", "same"].includes(r?.end);   // 남은 것을 다 세고 끝났나
   if (r?.left?.length) s.findings = few(count ? r.left : [...r.left, ...(s.findings ?? [])]);
   const stat = git(["diff", "--shortstat", base]).trim(), lines = { add: Number(/(\d+) insertion/.exec(stat)?.[1] ?? 0), del: Number(/(\d+) deletion/.exec(stat)?.[1] ?? 0) };
   if (!await take(gh, n, s, r && { ...r, left: count ? r.left.map(say) : null }, { phase: "make", name: "만들기", size: lines.add + lines.del })) return;
-  Object.assign(s, { answers: g.answers, done, findings: [], ci: "" }); mark(s, "made");
+  Object.assign(s, { done, findings: [], ci: "" }); mark(s, "made");
   if (g.stop) return ask(gh, n, s, "rise", `${g.stop}${done.summary ? `\n- 만든 것: ${done.summary}` : ""}`);
   if (both.length) { unmake(s); return goOn(gh, n, s, { phase: "make", where: "both", why: "그사이 바뀐 main과 겹친 곳을 풀러 감", left: both }); }
   passed(s, "make", "gate", "lost", "both");

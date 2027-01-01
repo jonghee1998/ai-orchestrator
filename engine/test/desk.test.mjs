@@ -139,6 +139,12 @@ test("목록을 읽은 뒤에 여쭌 물음은, 목록에 남은 시작 라벨�
   const gh = fake([a]), get = gh.get; gh.get = async (p) => (p === "/issues/1" ? { ...a, labels: [{ name: "orch:human" }] } : get(p));
   await go(gh); assert.deepEqual(gh.log, []); assert.equal(readState(gh.comments.get(1), "me").phase, "ask");
 });
+test("라벨을 읽기 바로 앞에 적으신 말씀도 답으로 읽는다", async () => {
+  const a = issue(1, CARD, "orch:human", "orch:go"); a.comments = [{ id: 90, user: { login: "me" }, body: render(st({ phase: "ask", ask: { kind: "final", at: NOW - 1000, then: "settle" }, sha: "x", code: "x" }), NOW) }];
+  const gh = fake([a]), get = gh.get; gh.all = async (p) => structuredClone(await gh.get(p));
+  gh.get = async (p) => { if (p === "/issues/1") gh.comments.get(1).push({ id: 91, user: { login: "me" }, body: "더 진하게", created_at: new Date(NOW).toISOString() }); return get(p); };
+  await go(gh); assert.deepEqual(gh.log, ["run 1 make"]);
+});
 test("한 일은 그 일을 마친 코드의 이름으로만 안다: 이름이 바뀌면 모두 안 한 것이다", () => {
   const s = st({ sha: "a" }); assert.equal(did(s, "review"), false);   // 아직 낸 코드가 없음
   s.code = "a"; mark(s, "review"); mark(s, "final"); s.sha = "b"; assert.deepEqual(["made", "review", "final"].map((k) => did(s, k)), [false, true, true]);   // 얹기만 해서 커밋만 바뀜

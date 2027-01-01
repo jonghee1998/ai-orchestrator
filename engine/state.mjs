@@ -6,8 +6,9 @@ export const LABEL = { go: "orch:go", run: "orch:run", done: "orch:done", human:
 export const branchOf = (n) => `orch/card-${n}`;
 /** 카드가 있을 수 있는 단계 모두. */
 export const PHASES = ["make", "check", "settle", "ask", "done", "cancelled"];
-/** 자리가 일하는 단계인가. 여쭙고 기다리거나 끝난 작업은 누가 옛 실행을 다시 돌려도 나아가지 않는다. */
-export const working = (s) => PHASES.slice(0, 3).includes(s?.phase);
+/** 자리마다 도는 단계. 그 단계가 아니거나 쉬는 중(held)인 작업은 누가 옛 실행을 다시 돌려도 나아가지 않는다. */
+const TURN = { make: ["make"], publish: ["make"], recheck: ["check"], review: ["check"], settle: ["check", "settle"] };
+export const turn = (s, seat) => TURN[seat].includes(s?.phase) && !s.held;
 export const newState = (now) => ({ v: 1, phase: "make", round: 1, t0: now, waited: 0, cost: 0, ok: {}, log: [] });
 
 /** 엔진이 쓴 댓글만 믿는다(공개 저장소라 누구나 같은 모양의 댓글을 달 수 있다). */

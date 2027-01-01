@@ -51,18 +51,19 @@ function formProblems(card, answers, done) {
  */
 /** 올리는 자리가 스스로 되돌리는 것이라, 남아도 돌려보내지 않는 종류. */
 export const OUTSIDE = "카드에 없는 파일";
-export function gate({ card, answers: before, done, base, cwd = process.cwd(), tests = true }) {
-  const problems = [], add = (kind, ...texts) => problems.push(...texts.map((text) => ({ kind, text }))), figure = refresh(cwd), files = changed(base, cwd), out = { files, look: null, stop: null, open: [] };
+export function gate({ card, answers: before, agreed = before, done, base, cwd = process.cwd(), tests = true }) {
+  const problems = [], add = (kind, ...texts) => problems.push(...texts.map((text) => ({ kind, text })));
   let answers = raise(before, done);
-  add("구조 그림", ...figure);
-  const outs = outside(files, card, done, answers);
+  const now = () => { const files = changed(base, cwd), outs = outside(files, card, done, answers); return { outs, inside: files.filter((f) => !outs.includes(f)) }; };
+  add("구조 그림", ...refresh(cwd));
+  const first = now(), ran = tests && !done?.stop && first.inside.length ? runTests(linked(first.inside, cwd), cwd) : { failed: [], open: [] };
+  const { outs, inside } = now(), out = { look: null, stop: null, open: ran.open };   // 시험이 코드를 다시 쓰기도 하니, 무엇이 바뀌었는지는 시험이 끝난 뒤의 것으로 본다
   if (done?.stop) return { ...out, answers, problems, outside: outs, stop: String(done.stop) };
   add("적은 것", ...formProblems(card, answers, done));
-  if (!files.length) add("적은 것", "바뀐 파일이 없어요");
+  if (!inside.length) add("적은 것", "바뀐 파일이 없어요");
   if (outs.length) add(OUTSIDE, `${outs.slice(0, 10).join(", ")}를 바꿨어요. 원래대로 되돌린다. ${BEYOND}`);
-  const inside = files.filter((f) => !outs.includes(f));
   if (!answers.store && inside.some((f) => STORE_FILE.test(f) && !TEST_FILE.test(f))) answers.store = true;
-  const newer = ["store", "risk"].filter((k) => answers[k] && !before[k]);
+  const newer = ["store", "risk"].filter((k) => answers[k] && !agreed[k]);
   if (newer.length) out.stop = `만들어 보니 ${newer.map((k) => (k === "store" ? "저장된 것의 모양" : "되돌리기 어려운 것")).join("과 ")}도 바뀌어요. 이대로 이어 갈까요?`;
   if (tests && !answers.do && !answers.store && !answers.risk) {
     out.look = notOnlyLook(inside.map((file) => ({ file, before: show(base, file, cwd), after: show(":0", file, cwd) })), cwd);
@@ -70,10 +71,7 @@ export function gate({ card, answers: before, done, base, cwd = process.cwd(), t
   }
   const max = route(answers).maxTests, made = countTests(git(["diff", "--cached", "--unified=0", base, "--", ...(inside.length ? inside : ["."])], { cwd }));
   if (made > max) add("새 테스트", max ? `새 테스트가 ${made}개예요. 많아야 ${max}개로 줄여 주세요` : `이 일에는 새 테스트를 쓰지 않아요(${made}개 더함)`);
-  if (tests && inside.length) {
-    const t = runTests(linked(inside, cwd), cwd);
-    add("테스트", ...t.failed); out.open = t.open;
-  }
+  add("테스트", ...ran.failed);
   return { ...out, answers, problems, outside: outs };
 }
 

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { newState, render } from "../state.mjs";
@@ -92,10 +93,10 @@ test("있어야 할 배포가 안 붙으면 끝났다고 하지 않고 확인하
   for (const [vercel, runs, want] of [['{"git":{"deploymentEnabled":{"main":true,"**":false}}}', ci, ["Vercel 배포"]], ["{}", ci, ["Vercel 배포"]], [null, [], ["GitHub 실행"]], [null, ci, undefined], ['{"git":{"deploymentEnabled":false}}', ci, undefined], ['{"git":{"deploymentEnabled":{"**":false}}}', ci, undefined]]) assert.deepEqual((await shipped(gh(vercel, runs), "abc", 0, 0)).lost, want, vercel);
 });
 test("되돌아온 수가 두 번 연달아 안 줄거나 같은 검사가 또 실패하면 멈춰서 여쭙는다", () => {
-  const w = world({ ...START, state: at({ phase: "settle", sha: "x", code: "x", pr: 5, done: DONE, lines: {} }) }), back = () => { w.leave("result.json", { end: "done", verdict: FOUND }); assert.ok(w.step("settle", { env: { PHASE: "make" } }).ok); return w.state.phase; };
+  const w = world({ ...START, state: at({ phase: "settle", sha: "x", code: "x", pr: 5, done: DONE, lines: {} }) }), back = () => { w.turn({ phase: "settle" }); w.leave("result.json", { end: "done", verdict: FOUND }); assert.ok(w.step("settle", { env: { PHASE: "make" } }).ok); return w.state.phase; };
   w.set({ ci: {} }); assert.deepEqual([back(), back(), back()], ["make", "make", "ask"]); assert.equal(w.state.fails.length, 3);
   const c = world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, code: "x", seen: { review: "x" } }) }); c.set({ ci: { test: "2026-01-01T00:00:00Z FAILED tests/test_a.py::t - assert" } });
-  assert.deepEqual([1, 2, 3].map(() => (c.step("settle", { env: { PHASE: "settle" } }), c.state.phase)), ["make", "make", "ask"]);
+  assert.deepEqual([1, 2, 3].map(() => (c.turn({ phase: "settle" }), c.step("settle", { env: { PHASE: "settle" } }), c.state.phase)), ["make", "make", "ask"]);
 });
 test("실패한 시험이 줄어드는 동안은 같은 자리에서 끝까지 고친다", () => {
   const w = world(START), upTo = (n) => write("src/add.mjs", ADD.replace("a - b", `(a <= ${n} ? a + b : a - b)`));
@@ -105,7 +106,7 @@ test("실패한 시험이 줄어드는 동안은 같은 자리에서 끝까지 �
 test("자동 검사도 실패한 시험의 수로 센다", () => {
   const ci = (n) => ({ test: Array.from({ length: n }, (_, i) => `2026-01-01T00:00:00Z FAILED tests/test_a.py::t${i} - assert`).join("\n") });
   const w = world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, code: "x", seen: { review: "x" } }) });
-  for (const n of [10, 6, 2]) { w.set({ ci: ci(n) }); assert.ok(w.step("settle", { env: { PHASE: "settle" } }).ok); assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches make", `${n}개`); }
+  for (const n of [10, 6, 2]) { w.turn({ phase: "settle" }); w.set({ ci: ci(n) }); assert.ok(w.step("settle", { env: { PHASE: "settle" } }).ok); assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches make", `${n}개`); }
 });
 test("시계는 하나: 앞에서 시간을 다 써도 만든 것을 남기고, 만드는 도중 끊겨도 남는다", () => {
   const w = world(START); fs.writeFileSync(path.join(w.dir, "tmp", "started"), String(Date.now() - 141 * 60_000));
@@ -196,7 +197,7 @@ test("고치러 와서 아무것도 안 바꿨으면 같은 코드를 또 검수
 test("AI가 물은 것에 이어 가라고만 하셔도, 다음 AI는 무엇에 대한 답인지 안다", async () => {
   const w = world(START); w.step("make", { ai: [write(".orch/done.json", JSON.stringify({ ...DONE, stop: "색은 파랑으로 할까요?" }))] }); w.step("publish", { env: { PHASE: "make" } });
   assert.deepEqual([w.state.phase, w.state.ask.kind, w.state.ask.what], ["ask", "stop", "색은 파랑으로 할까요?"]);
-  const s = w.state; await ACTS.answer({ label() {}, patch() {}, dispatch() {} }, { n: 1, comments: [], state: s }, { owner: "me", now: Date.now() });
+  const s = w.state; await ACTS.answer({ label() {}, patch() {}, dispatch() {}, all: async () => [] }, { n: 1, state: s }, { owner: "me", now: Date.now() });
   assert.match(s.said, /파랑으로 할까요\?\n→ 이대로/); assert.deepEqual([s.phase, s.ask], ["make", undefined]);
 });
 /**
@@ -216,7 +217,7 @@ function course() {
     moveMain: (text = "새 일") => w.set({ main: w.commit({ "app/globals.css": `/* ${text} */` }) }),
     async answer(said) {
       const s = w.state, now = Date.now() + 1000;
-      await ACTS.answer({ label() {}, patch() {}, dispatch() {} }, { n: 1, comments: said ? [{ user: { login: "me" }, body: said, created_at: new Date(now).toISOString() }] : [], state: s }, { owner: "me", now });
+      await ACTS.answer({ label() {}, patch() {}, dispatch() {}, all: async () => (said ? [{ user: { login: "me" }, body: said, created_at: new Date(now).toISOString() }] : []) }, { n: 1, state: s }, { owner: "me", now });
       w.set({ comments: [{ id: 1, user: { login: "me" }, body: render(s) }], labels: ["orch:run"] }); return s.phase;
     },
     merged: () => w.hub.log.some((l) => l.endsWith("/merge")) && w.state.merged,
@@ -265,6 +266,11 @@ test("여쭙고 기다리거나 끝난 작업은 옛 실행을 다시 돌려도 
     const w = world({ ...START, state: at({ phase, ask: { kind: "final", then: "settle", at: 1 }, sha: "x", code: "x", pr: 5, done: DONE, lines: {}, seen: { review: "x", final: "x" } }) });
     w.leave("result.json", { end: "done", verdict: { ...FOUND, findings: [] } });
     const r = w.step(name, { env: { PHASE: "settle", WHO: "1" }, ai: [GOODS, PASS] }); assert.ok(r.ok, r.text); assert.deepEqual([w.hub.log, w.state.phase, w.state.merged], [[], phase, undefined], `${phase} ${name}`);
+    if (name === "review") assert.equal(r.calls, 0);
+  }
+  for (const more of [{ phase: "make" }, { phase: "settle", held: 1 }]) {   // 다시 만드는 중이거나, 멈췄다가 아직 시작하라고 안 하신 것
+    const w = world({ ...START, state: at({ sha: "x", code: "x", pr: 5, done: DONE, lines: {}, seen: { review: "x", final: "x" }, ...more }) });
+    assert.ok(w.step("settle", { env: { PHASE: "settle" } }).ok); assert.deepEqual(w.hub.log, [], JSON.stringify(more));
   }
 });
 test("판정은 이 자리의 AI가 쓴 것만 받고, 모양을 달리 적어도 지적과 못 본 것이 사라지지 않는다", () => {
@@ -276,6 +282,33 @@ test("판정은 이 자리의 AI가 쓴 것만 받고, 모양을 달리 적어�
   for (const f of [{ reason: "동작", where: "a:1", what: "안 됨" }, { where: "a:1", what: "안 됨" }, "a:1 안 됨"]) {
     const s = world({ ...START, state: at({ phase: "settle", sha: "x", code: "x", pr: 5, done: DONE, lines: {} }) }); s.leave("result.json", { end: "done", verdict: { ...FOUND, findings: [f] } });
     assert.ok(s.step("settle", { env: { PHASE: "check" } }).ok); assert.deepEqual([s.state.phase, s.state.merged], ["make", undefined]); assert.match(s.state.findings[0].text, /안 됨/);
+  }
+});
+test("판정을 적은 뒤라도 검수가 도중에 끊겼으면 끝까지 본 것이 아니다", () => {
+  const w = world({ ...START, state: at({ phase: "check", sha: "x", code: "x", done: DONE, answers: { do: true } }) });
+  w.step("review", { env: { WHO: "1" }, ai: [PASS, `${PASS} console.log(JSON.stringify({ type: "result", is_error: true, session_id: "s" })); process.exit(1);`] });
+  assert.deepEqual([w.out("result.json").end, w.out("result.json").verdict.unseen.length], ["more", 3]);
+});
+test("남은 것이 있어 다시 만들 때도, 예가 된 답은 남아 있다가 여쭙는다", () => {
+  const x = course(); x.w.set({ issue: { ...x.w.hub.issue, body: WORK } });
+  x.make(Array(6).fill(GOODS + write(".orch/done.json", JSON.stringify({ ...DONE, answers: { risk: true }, examples: [] })))); assert.equal(x.w.state.phase, "make");
+  x.make(make(GOODS)); assert.equal(x.w.state.ask?.kind, "rise");   // 다음 AI는 그 답을 안 적음
+});
+test("만든 뒤에 카드의 답을 예로 바꾸시면, 합치지 않고 그 답에 맞춰 다시 만든다", () => {
+  const w = world({ ...START, body: RISK, state: at({ phase: "settle", sha: "x", code: "x", pr: 5, done: DONE, lines: {}, answers: { see: false, do: true, store: false, risk: false }, seen: { made: "x", review: "x" } }) });
+  assert.ok(w.step("settle", { env: { PHASE: "settle" } }).ok); assert.deepEqual([w.state.phase, w.state.merged, w.state.seen.made], ["make", undefined, undefined]);
+});
+test("앞서 만든 갈래를 못 읽었으면 없는 것으로 보고 새로 만들지 않는다", () => {
+  const w = world({ ...START, state: at({ sha: "x", code: "x" }) }), real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+  fs.writeFileSync(path.join(w.dir, "bin", "git"), `#!/bin/sh\ncase " $* " in *" fetch "*|*" ls-remote "*) exit 128;; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
+  const r = w.step("make", { ai: make(GOODS) }); assert.deepEqual([r.ok, r.calls], [false, 0]);
+});
+test("자동 검사 기록의 비밀값은 실패한 시험의 이름에 들었든, 잘리는 자리에 걸렸든 댓글에 남지 않는다", () => {
+  const phone = ["010", "1234", "5678"].join("-"), card = "4242".repeat(4);
+  const w = world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, code: "x", seen: { review: "x" } }) });
+  for (let pad = 1975; pad < 1992; pad += 4) {
+    w.turn({ phase: "settle", track: {} }); w.set({ ci: { test: `2026-01-01T00:00:00Z FAILED tests/test_a.py::t[${phone}] - assert ${"가 ".repeat((pad - 55) / 2)}${card}` } });
+    assert.ok(w.step("settle", { env: { PHASE: "settle" } }).ok); const text = w.hub.comments.map((c) => c.body).join("\n"); assert.ok(!text.includes(phone)); assert.ok(!text.includes("42424242"), String(pad));
   }
 });
 /** 자리가 끝나는 모양(next.mjs의 ENDS)마다, 만들기와 검수가 같은 것을 남기고 같은 일이 일어나나. */

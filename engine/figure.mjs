@@ -31,7 +31,7 @@ export function match(what, engine, told) {
 const QUIET = {
   "단계 설명에 말로 적음": ["SHEET", "ACTS", "LOOK", "OUTSIDE", "TEST_FILE", "MEMO_FILE", "PYTHON_FILE", "SCREEN_FILE", "LOOK_FILE", "CODE_FILE", "RUN_FILE", "STORE_FILE", "FIGURE_FILE", "COMMAND_MS", "RUN", "SWITCH", "SHUT", "SAID", "ENDS", "KEY", "BEYOND", "GO"],
   "보안: 무엇을 어떤 모양으로 거르는지 알리면 피해 가기 쉬움": ["PROTECTED", "SKIP", "HASH", "ADDED", "PASS", "READ", "AUTH"],
-  "프로그램끼리 쓰는 이름과 모양이라 볼 것이 없음": ["LABEL", "PHASES", "MARK", "RE", "WORKFLOW", "BRANCH", "HUB", "API", "OUT", "HOME", "LOCKED", "BIN", "STARTED", "OK", "ENGINE_FILE", "TESTS", "KINDS", "ONE_THREAD", "PNG_MAGIC", "CHANNELS", "SOURCE", "MADE", "NUMBER", "NAMED", "UNNAMED"],
+  "프로그램끼리 쓰는 이름과 모양이라 볼 것이 없음": ["LABEL", "PHASES", "TURN", "MARK", "RE", "WORKFLOW", "BRANCH", "HUB", "API", "OUT", "HOME", "LOCKED", "BIN", "STARTED", "OK", "ENGINE_FILE", "TESTS", "KINDS", "ONE_THREAD", "PNG_MAGIC", "CHANNELS", "SOURCE", "MADE", "NUMBER", "NAMED", "UNNAMED"],
   "잘못 읽은 값을 거르는 상한이라 평소에는 닿지 않음": ["WEEK", "AHEAD", "MAX", "MAX_PIXELS", "UNSEEN", "ROOM", "LAST"],
   "SEATS와 usable()로 이미 나옴": ["MODELS", "NEXT"],
 };

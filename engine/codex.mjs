@@ -9,6 +9,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { SHUT, readLines, start } from "./ai.mjs";
 import { keep } from "./meter.mjs";
+import { hide } from "./secrets.mjs";
 
 const HOME = path.join(os.homedir(), ".codex"), AUTH = path.join(HOME, "auth.json"), LOCKED = path.join(os.homedir(), ".orch", "codex-auth.enc");
 /** 로그인을 새로 받는 나이(일). Codex는 8일이 지나면 스스로 새로 받으려 하므로 그 전에 받아 둔다. */
@@ -56,7 +57,7 @@ export async function codex(mode, prompt, { model, resume, minutes, cwd, bin = "
   const args = ["exec", ...(resume ? ["resume", resume] : ["-s", "workspace-write"]), "--json", "--skip-git-repo-check", "-m", model, "-c", `model_reasoning_effort="${EFFORT}"`, ...(resume ? ["-c", 'sandbox_mode="workspace-write"'] : []), "-"];
   const { code, events, err } = await start(bin, args, prompt, { cwd, minutes, each: (e) => { if (e.type === "item.completed") console.log(`[codex] ${e.item?.type}`); return true; } }), r = readRun(events, code);
   keep({ total: () => ({ cost: 0, tokens: r.tokens, week: null }) });
-  console.log(`[codex] 끝 코드 ${code} 토큰 ${Math.round(r.tokens / 1000)}천(다시 읽음 ${Math.round(r.again / 1000)}천) ${SHUT[r.shut] ?? ""} ${r.ok ? "" : mask(err).slice(-200)}`);
+  console.log(`[codex] 끝 코드 ${code} 토큰 ${Math.round(r.tokens / 1000)}천(다시 읽음 ${Math.round(r.again / 1000)}천) ${SHUT[r.shut] ?? ""} ${r.ok ? "" : hide(mask(err)).slice(-200)}`);
   return { ...r, until: r.shut === "limit" ? resetOf(await ask("account/rateLimits/read", {}, { bin })) ?? Date.now() + 30 * 60_000 : null };   // 풀리는 때를 못 읽으면 30분 뒤에 다시
 }
 /** 풀어 둔 로그인을 지운다: 다른 AI가 볼 까닭이 없다. 내 컴퓨터의 로그인은 건드리지 않는다. */

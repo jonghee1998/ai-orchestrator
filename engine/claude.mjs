@@ -77,19 +77,20 @@ const RUN = { Claude: claude, Codex: codex };
 /**
  * 자리의 일을 맡긴다. 앞 모델의 회사가 막히면(한도, 로그인, 켜지지 않음) 다음 회사의 모델이 처음부터 맡는다.
  * prompt는 글이거나, 맡는 모델에 따라 달라지면 모델 → 글.
- * → { end: 어떻게 끝났나(next.mjs의 ENDS 가운데 done·more·none·limit·login), why, until, session, by: 일한 모델, passed: 넘긴 까닭 }
+ * → { end: 어떻게 끝났나(next.mjs의 ENDS 가운데 done·more·none·limit·login), why, ok: 마지막 실행이 탈 없이 끝났나, until, session, by: 일한 모델, passed: 넘긴 까닭 }
  */
 export async function talk(mode, prompt, file, { resume, minutes, wrap, look, run, who = models(mode) } = {}) {
   const end = Date.now() + minutes * 60_000; let passed = "";
   for (let id = who[0]; ;) {
     if (isClaude(id)) logout();
     const r = await stay(mode, typeof prompt === "function" ? prompt(id) : prompt, file, { model: id, resume, minutes: (end - Date.now()) / 60_000, wrap, look, run: run ?? RUN[company(id)] });
-    const wrote = fs.existsSync(file), next = r.shut && !wrote && who.slice(who.indexOf(id) + 1).find((x) => company(x) !== company(id));
+    const wrote = fs.existsSync(file), next = r.shut && who.slice(who.indexOf(id) + 1).find((x) => company(x) !== company(id));
     if (!next) {
       const end = ["limit", "login"].includes(r.shut) ? r.shut : wrote ? "done" : r.shut ?? (r.quit ? "none" : "more");
       const why = r.shut ? `${company(id)} ${SHUT[r.shut]}` : r.quit ? `AI가 낼 것을 안 쓰고 끝냄: ${r.text ?? ""}`.slice(0, 200) : "시간이 다 됨";
-      return { end, why, until: r.until, session: r.session, by: id, passed };
+      return { end, why, ok: !!r.ok, until: r.until, session: r.session, by: id, passed };
     }
+    fs.rmSync(file, { force: true });   // 적다 막힌 것은 다음 모델이 처음부터 본다
     passed = `${company(id)} ${SHUT[r.shut]}`; console.log(`[검수] ${passed}: ${nameOf(next)}가 이어받음`);
     id = next;
   }

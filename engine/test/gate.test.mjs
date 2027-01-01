@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { gate, git, lay, raise, restore } from "../gate.mjs";
+import { changed, gate, git, lay, raise, restore } from "../gate.mjs";
 import { linked, runTests, tail } from "../tests.mjs";
 import { say } from "../next.mjs";
 import { parseCard } from "../card.mjs";
@@ -87,10 +87,20 @@ test("보이는 것만이라던 일이 겉만 바뀐 게 아니면 검수로 보
   r.put("src/add.mjs", "export const add = (a, b) => b + a;\n");
   assert.equal(go(r, c, only).answers.do, true);
 });
+test("시험이 코드를 다시 쓰면, 겉만 바뀌었는지는 다시 쓴 뒤의 것으로 본다", () => {
+  const r = repo(); r.put("test/ui.test.mjs", 'import fs from "node:fs"; fs.readFileSync("src/ui.css"); fs.writeFileSync("src/add.mjs", "export const add = () => 0;\\n");\n');
+  r.base = git(["add", "-A"], r) || git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "2"], r) || git(["rev-parse", "HEAD"], r).trim(); r.put("src/ui.css", "a { color: blue }\n");
+  assert.equal(go(r, card(["src/ui.css", "src/add.mjs"], { see: true }), { examples: [ex("바뀜"), ex("다른 곳")] }).answers.do, true);
+});
+test("카드 밖 파일만 바꾼 것은 바뀐 것이 없는 것이다", () => {
+  const r = repo(); r.put("src/other.mjs", "export const x = 2;\n");
+  assert.match(go(r, card(["src/add.mjs"], { do: true })).problems.join("\n"), /바뀐 파일이 없어요/);
+});
 test("만드는 AI는 네 답을 예로만 바꾼다", () => {
   const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => b + a;\n");
   const g = go(r, card(["src/add.mjs"], { do: true }), { ...DONE, answers: { see: true, do: false, risk: true } });
   assert.deepEqual([g.answers.see, g.answers.do], [true, true]); assert.match(g.stop, /되돌리기 어려운 것/);
+  assert.match(go(r, { ...card(["src/add.mjs"], { do: true }), answers: { ...NO, do: true, risk: true } }, DONE, { agreed: { ...NO, do: true } }).stop, /되돌리기 어려운 것/);   // 앞서 예가 됐지만 아직 안 여쭌 답
 });
 test("도중에 카드를 고쳐 네 답이 안 읽히면, 모르는 것은 예로 본다", () => {
   assert.deepEqual([raise({}), raise({ ...NO, store: undefined }, { answers: { see: true } })], [{ see: true, do: true, store: true, risk: true }, { ...NO, see: true, store: true }]);
@@ -152,6 +162,7 @@ test("결과 글에 비밀값처럼 보이는 것이 있으면 그 글만 가리
   for (const [text, want] of [["a\n-----BEGIN RSA PRIVATE KEY-----\nb1\nb2\n-----END RSA PRIVATE KEY-----\nc", "a,,,,,c"], ["a\n-----BEGIN PRIVATE KEY-----\nb1\nb2", "a,,,"], ['a\nk = "-----BEGIN PRIVATE KEY-----\\nb1\\n-----END PRIVATE KEY-----"\nc', "a,,c"]])   // pii-allow
     assert.equal(hideLines(text, [2]).split("\n").map((l) => (l.startsWith("(가림") ? "" : l)).join(), want);
   const h = hide(done);
+  assert.deepEqual(Object.keys(hide({ [["010", "1234", "5678"].join("-")]: 1, 이름: 2 })), ["(가림: 휴대폰 번호처럼 보임)", "이름"]);
   assert.ok(!JSON.stringify(h).includes("1,250,000") && !JSON.stringify(h).includes("abc")); assert.match(h.summary, /^가짜 돈 \(가림[^)]*\(원\)처럼 보임\) 돌림$/);
   for (const k of [`ghp_${"a".repeat(40)}.tail`, `eyJ${"a".repeat(30)}.${"b".repeat(30)}.${"c".repeat(30)}`, "4111-1111-1111-1111"]) assert.match(hide(`앞 "${k}" 뒤`), /^앞 \(가림: [^)]*\) 뒤$/);   // pii-allow
   assert.equal(hide("번호 1234567890123456, 9,000원"), "번호 1234567890123456, 9,000원");
@@ -174,7 +185,7 @@ test("구조 그림이 있는 저장소: 바뀐 값은 그림에 저절로 들�
   const r = repo(), figure = { sections: [{ types: [], steps: [{ id: "a", name: "{DAYS}일", sub: "", by: "", sheet: [] }] }], common: [] };
   r.put("src/add.mjs", "export const DAYS = 3;\n"); r.put("docs/figure-source.json", JSON.stringify({ figure, code: { numbers: ["src/*.mjs"] }, rules: {} }));
   const c = card(["src/add.mjs"], { do: true }), g = go(r, c, DONE, { tests: false });
-  assert.deepEqual([g.problems, g.outside, g.files], [[], [], ["docs/figure-source.json", "docs/figure.json", "src/add.mjs"]]);
+  assert.deepEqual([g.problems, g.outside, changed(r.base, r.cwd)], [[], [], ["docs/figure-source.json", "docs/figure.json", "src/add.mjs"]]);
   r.put("src/add.mjs", "export const DAYS = 3;\nexport const TRIES = 2;\n");
   assert.match(go(r, c).problems.join(), /TRIES.*설명이 없어요/);
 });

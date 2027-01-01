@@ -13,9 +13,11 @@ import { branchOf, did } from "./state.mjs";
 import { n, save, load, answersOf, checksCard } from "./seat.mjs";
 
 export async function make() {
-  const { card, state: s } = await load(github());
+  const { card, state: s } = await load(github(), "make");
   const base = git(["rev-parse", "HEAD"]).trim(), branch = `origin/${branchOf(n)}`;
-  const started = git(["fetch", "-q", "origin", `+refs/heads/${branchOf(n)}:refs/remotes/${branch}`], { ok: true }) !== null, conflict = started && lay(branch).length > 0;
+  const started = git(["ls-remote", "--heads", "origin", `refs/heads/${branchOf(n)}`]).trim() !== "";   // 갈래가 없는 것과 못 읽은 것은 다르다: 못 읽었으면 여기서 멈춰 다시 한다(없는 줄 알고 새로 만들면 앞서 만든 것을 덮는다)
+  if (started) git(["fetch", "-q", "origin", `+refs/heads/${branchOf(n)}:refs/remotes/${branch}`]);
+  const conflict = started && lay(branch).length > 0;
   if (did(s, "made") && started && !conflict && git(["rev-parse", branch]).trim() === s.sha) {   // 더 만들 것이 없다: 지금 main에 얹기만 한다. 갈래가 적어 둔 것과 다르면 올린 뒤 적기 전에 끊긴 것이라 AI가 다시 본다
     save("work.patch", git(["diff", "--cached", "--binary", base]));
     save("done.json", s.done); return save("result.json", { end: "done", base, reused: true, left: [], answers: s.answers });

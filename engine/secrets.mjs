@@ -29,7 +29,7 @@ export const spots = (all, text = all.replace(HASH, (h) => "x".repeat(h.length))
 /** 글 묶음에서 그 자리를, 띄어쓰기 없이 붙어 있는 글자까지 가린다. */
 export function hide(x) {
   if (Array.isArray(x)) return x.map(hide);
-  if (x && typeof x === "object") return Object.fromEntries(Object.entries(x).map(([k, v]) => [k, hide(v)]));
+  if (x && typeof x === "object") return Object.fromEntries(Object.entries(x).map(([k, v]) => [hide(k), hide(v)]));
   if (typeof x === "number") return Number.isInteger(x) && spots(String(x)).length ? hide(String(x)) : x;   // 소수는 셈한 값이지 번호가 아니다
   if (typeof x !== "string") return x;
   let out = "", at = 0;

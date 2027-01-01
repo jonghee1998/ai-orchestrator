@@ -62,6 +62,8 @@ export function world({ body, files, state }) {
     },
     get hub() { return JSON.parse(fs.readFileSync(hub, "utf8")); },
     set(x) { fs.writeFileSync(hub, JSON.stringify({ ...w.hub, ...x })); },
+    /** 상태의 몇 칸만 바꿔 다음 차례로 넘긴 것처럼. */
+    turn(x) { w.set({ comments: w.hub.comments.map((c) => (c.id === 1 ? { ...c, body: render({ ...w.state, ...x }) } : c)) }); },
     get state() { return readState(w.hub.comments, "me"); },
     /** 새 컴퓨터에서 단계 하나를 돌린다. 앞 자리가 남긴 것(tmp/out)은 이어진다. ai: 부를 때마다 차례로 하는 일(자바스크립트). */
     step(name, { env = {}, ai = [], ref = "main" } = {}) {

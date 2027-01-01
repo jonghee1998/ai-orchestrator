@@ -47,9 +47,9 @@ export async function desk(gh, { owner, now = Date.now(), log = console.log }) {
   const runs = [...new Map(listed.flatMap((r) => r.workflow_runs).map((r) => [r.id, r])).values()];
   const cards = [];
   for (const i of [...seen.values()].sort((a, b) => a.number - b.number)) {
-    const comments = await gh.all(`/issues/${i.number}/comments`), state = readState(comments, owner);
+    const state = readState(await gh.all(`/issues/${i.number}/comments`), owner);
     const { labels } = state?.phase === "ask" ? await gh.get(`/issues/${i.number}`) : i;   // 목록을 읽은 뒤에 여쭌 것이면 목록의 라벨은 그 물음의 답이 아니다
-    cards.push({ n: i.number, issue: i, comments, open: i.state === "open", labels: labels.map((l) => l.name), state, runs: runs.filter((r) => Number(runName.exec(r.display_title)?.[1]) === i.number) });
+    cards.push({ n: i.number, issue: i, open: i.state === "open", labels: labels.map((l) => l.name), state, runs: runs.filter((r) => Number(runName.exec(r.display_title)?.[1]) === i.number) });
   }
   for (const c of cards) { const active = c.runs.filter((r) => r.status !== "completed"); c.active = active.length ? active : null; }
   for (const c of cards) {
@@ -76,10 +76,11 @@ export const ACTS = {
     await wake(gh, c.n, s, "make", now);
   },
   async answer(gh, c, { owner, now }) {
-    const s = c.state, { kind, at, what, then } = s.ask, said = owned(c.comments, owner, at) || (what && `${what}\n→ 이대로 이어 간다`);   // AI가 물은 것에 이어 가라고만 하셔도 답이다
+    const s = c.state, { kind, at, what, then } = s.ask, said = owned(await gh.all(`/issues/${c.n}/comments`), owner, at) || (what && `${what}\n→ 이대로 이어 간다`);   // 라벨을 본 뒤에 다시 읽는다: 라벨보다 먼저 적으신 말씀을 놓치지 않게. AI가 물은 것에 이어 가라고만 하셔도 답이다
     resume(s, now);
     if (said) { s.said = [s.said, said].filter(Boolean).join("\n\n").slice(-6000); s.findings = []; for (const k of ["seen", "merged", "again"]) delete s[k]; }   // 뜻이 달라졌으니 같은 코드라도 다시 본다. 합친 뒤의 답이면 새 main에서 새로 만든다
     if (kind === "before") s.ok.before = true;   // 코드가 아니라 카드에 대한 답
+    if (kind === "rise") s.ok.rise = s.answers;   // 여쭌 그 답까지만. 뒤에 또 바뀌면 다시 여쭙는다
     if (kind === "final" && !said) mark(s, "final");   // 보신 그 코드에만
     s.track = {};
     note(s, said ? "답을 받아 고침" : "이어서 하라는 답을 받음");

@@ -55,7 +55,7 @@ export async function compare(gh, runId, base, places = [], end = 0) {
 export async function publish(gh, n, sha, { changed, before, after }) {
   const rows = [], tree = [], dir = `card-${n}/${sha.slice(0, 7)}`;
   const put = async (name, side, buf) => {
-    if (!buf || buf.length > MAX || !/^[\w.-]+$/.test(name)) return null;
+    if (!buf || buf.length > MAX) return null;
     const { sha: blob } = await gh.post("/git/blobs", { content: buf.toString("base64"), encoding: "base64" });
     tree.push({ path: `${dir}/${side}-${name}`, mode: "100644", type: "blob", sha: blob });
     return `${dir}/${side}-${name}`;
@@ -70,6 +70,6 @@ export async function publish(gh, n, sha, { changed, before, after }) {
   const commit = await gh.post("/git/commits", { message: `photos: card #${n}`, tree: (await gh.post("/git/trees", { tree })).sha, parents: [] });
   if (tip) await gh.patch(`/git/refs/heads/${BRANCH}`, { sha: commit.sha, force: true });
   else await gh.post("/git/refs", { ref: `refs/heads/${BRANCH}`, sha: commit.sha });
-  const img = (p) => (p ? `<img src="https://raw.githubusercontent.com/${gh.repo}/${commit.sha}/${p}" width="260">` : "(없음)");
+  const img = (p) => (p ? `<img src="https://raw.githubusercontent.com/${gh.repo}/${commit.sha}/${p.split("/").map(encodeURIComponent).join("/")}" width="260">` : "(없음)");
   return `| 전 | 뒤 |\n|---|---|\n${rows.map(([, a, b]) => `| ${img(a)} | ${img(b)} |`).join("\n")}${changed.length > SHOW ? `\n\n달라진 사진은 모두 ${changed.length}장이에요.` : ""}`;
 }

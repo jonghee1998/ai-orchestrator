@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { compare, diffShots } from "../photos.mjs";
+import { compare, diffShots, publish } from "../photos.mjs";
 import { shotRuns } from "../runs.mjs";
 
 /** 2×2 RGB 사진. level이 다르면 같은 그림이라도 파일 바이트가 다르다. */
@@ -42,4 +42,8 @@ test("바뀌어 보인다고 적은 화면이 사진에서 그대로거나 안 �
   assert.deepEqual((await look({ screen: "새 장면", shot: "note-390.png" })).changed, ["note-390.png", "menu-390.png"]);   // 바뀐 화면을 먼저 보여 드린다
   kept.pr = zip({ "menu-390.png": B }); assert.match((await look({ screen: "종목 화면", shot: "stock-390.png" })).unseen[0].text, /찍히지 않음/);   // 전에는 있던 사진이 사라진 것은 본 것이 아니다
   assert.deepEqual((await compare(gh, "pr", "b")).unseen, []);   // 보이는 것이 안 바뀌는 일
+});
+test("사진 이름이 한글이어도 보여 드린다", async () => {
+  const gh = { repo: "me/r", get: async () => null, post: async () => ({ sha: "s" }), patch: async () => ({}) }, one = new Map([["첫 화면-webkit-390.png", png(A, 0)]]);
+  assert.match(await publish(gh, 1, "abcdefgh", { changed: [...one.keys()], before: one, after: one }), /<img src="https:\/\/raw[^" ]+\/before-%EC[^" ]+\.png"/);
 });

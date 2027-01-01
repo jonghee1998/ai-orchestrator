@@ -46,9 +46,9 @@ test("검수: 둘 다 막히면 Claude가 풀리는 때를 기다리고, Claude�
 test("로그인 값은 어느 토막이든 자리 밖으로 나가지 않는다", async () => {
   const b = (n, k) => Array.from({ length: n }, (_, i) => "abcDEF0123456789-_xyzQRS"[(i * k + n) % 24]).join("");
   const tokens = { id_token: `eyJ${b(40, 7)}.eyJ${b(300, 5)}.${b(80, 11)}`, access_token: `eyJ${b(40, 13)}.${b(200, 17)}.${b(80, 19)}`, refresh_token: `rt_${b(43, 5)}.${b(43, 7)}`, account_id: "12345678-90ab-cdef-1234-567890abcdef" };
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "home-")), bin = path.join(home, "codex"), was = process.env.HOME;
+  const phone = ["010", "1234", "5678"].join("-"), home = fs.mkdtempSync(path.join(os.tmpdir(), "home-")), bin = path.join(home, "codex"), was = process.env.HOME;
   fs.mkdirSync(path.join(home, ".codex")); fs.writeFileSync(path.join(home, ".codex/auth.json"), JSON.stringify({ tokens, last_refresh: "2026-12-26T00:00:00Z" }));
-  fs.writeFileSync(bin, `#!/bin/sh\necho '${tokens.refresh_token}' >&2\nexit 1\n`, { mode: 0o755 });
+  fs.writeFileSync(bin, `#!/bin/sh\necho '${tokens.refresh_token} ${phone}' >&2\nexit 1\n`, { mode: 0o755 });
   const said = [], log = console.log; console.log = (x) => said.push(x);
   try {   // 로그인 자리는 불러올 때 정해지므로 따로 부른다
     process.env.HOME = home;
@@ -57,7 +57,7 @@ test("로그인 값은 어느 토막이든 자리 밖으로 나가지 않는다"
     const leak = Object.values(tokens).flatMap((t) => [t, t.slice(0, 40), t.slice(9, 30), `앞 글자 ${t}뒤`]);
     const text = one.mask(JSON.stringify({ findings: leak, where: "scripts/a-long-file-name.mjs:12" }));
     for (const t of Object.values(tokens)) for (let i = 0; i + 20 <= t.length; i++) assert.ok(!text.includes(t.slice(i, i + 20)) && !said.join("").includes(t.slice(i, i + 20)));
-    assert.match(text, /a-long-file-name/);
+    assert.match(text, /a-long-file-name/); assert.ok(!said.join("").includes(phone));
   } finally { console.log = log; process.env.HOME = was; }
   assert.equal(mask("eyJ 그대로", []), "eyJ 그대로");
 });
