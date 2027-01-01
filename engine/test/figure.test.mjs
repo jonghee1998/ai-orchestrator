@@ -29,7 +29,7 @@ test("엔진 값을 바꾸면 그림이 따라 바뀐다", () => {
   const now = said(figure());
   for (const [file, from, to, want] of [
     ["claude.mjs", "make: 150", "make: 90", "한 번에 최대 1시간 30분"], ["tests.mjs", "MINUTES = 8", "MINUTES = 12", "최대 12분 실행"], ["next.mjs", "CI_WAIT = 35", "CI_WAIT = 50", "한 번에 최대 50분"],
-    ["next.mjs", "dollars: 10", "dollars: 15", "$30에서"], ["next.mjs", "STUCK = 2", "STUCK = 3", "세 번 연속"], ["switches.mjs", "gpt-6.3-", "gpt-9.9-", "검수: GPT-9.9 Astra"], ["switches.mjs", "opus-5-6", "opus-9-9", "Opus 9.9"], ["codex.mjs", "LOGIN_DAYS = 5", "LOGIN_DAYS = 6", "6일마다 자동으로 갱신"], ["switches.mjs", 'make: "sonnet"', 'make: "opus"', "구현: Opus"],
+    ["next.mjs", "dollars: 80", "dollars: 70", "$140에서"], ["next.mjs", "STUCK = 2", "STUCK = 3", "세 번 연속"], ["switches.mjs", "gpt-6.3-", "gpt-9.9-", "검수: GPT-9.9 Astra"], ["switches.mjs", "opus-5-6", "opus-9-9", "Opus 9.9"], ["codex.mjs", "LOGIN_DAYS = 5", "LOGIN_DAYS = 6", "6일마다 자동으로 갱신"], ["switches.mjs", 'make: "sonnet"', 'make: "opus"', "구현: Opus"],
     ["caller/orch.yml", "*/20 ", "*/30 ", "30분마다 멈춘 작업"], ["claude.mjs", "FIX = 10", "FIX = 15", "15분을 더 써서"], ["secrets.mjs", '["주민등록번호"', '["여권번호"', "여권번호"], ["meter.mjs", "opus: [4,", "opus: [7,", "입력 $7"], ["photos.mjs", "SHOW = 6", "SHOW = 9", "최대 9장"], ["shots.mjs", '"크롬", 390', '"크롬", 412', "크롬 412"], ["week.mjs", "CAP = 50", "CAP = 45", "않으면 45%"],
     ["scope.mjs", "a.do ? 6", "a.do ? 8", "새 테스트 최대 8개"], ["scope.mjs", '".sql"', '".ddl"', ".ddl"], ["scope.mjs", "more: 3", "more: 5", "완료 조건을 최대 5개"],
   ]) { assert.ok(!now.includes(want), want); assert.ok(said(after(file, from, to)).includes(want), want); }
