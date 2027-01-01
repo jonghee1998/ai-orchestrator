@@ -31,7 +31,8 @@ import { applySwitchAll } from "@/lib/orch/switchAll";
 import { claudeLive, claudeToken } from "@/lib/orch/liveUsage";
 import { codexLive, pollDeviceLogin, startDeviceLogin } from "@/lib/orch/codexLive";
 import { GitHubError, approveCard, checkIdea, createIdea, describeGitHubError, readToken, readWeeklyLock, refreshUsageIfStale, requestUsageRun, writeSwitch, writeToken, writeWeekMemo, writeWeeklyCap } from "@/lib/orch/github";
-import { pickWeekReading, validCap, weeklyLockView, type WeekReading, type WeeklyLockView } from "@/lib/orch/weeklyLock";
+import { newest } from "@/lib/orch/week";
+import { validCap, weeklyLockView, type WeekReading, type WeeklyLockView } from "@/lib/orch/weeklyLock";
 import type { ClaudeLiveView } from "@/lib/orch/model";
 import { clearRepoCache, readRepoCached, readWeeklyLockCached } from "@/lib/orch/repoCache";
 import { awaitWeekMemoIdle, syncWeekMemo } from "@/lib/orch/weekMemoSync";
@@ -75,8 +76,8 @@ function liveWeekReading(live: ClaudeLiveView | null): WeekReading | null {
  * syncWeekMemo 가 실제로 쓸 때만 반영해 메모 시각을 되돌리지 않는다(Codex 지적, run 666 수정 2회차).
  */
 function liveMemoDecision(liveReading: WeekReading | null, readings: WeekReading[]): { reading: WeekReading; skip?: "same" | "newer"; memo?: WeekReading } | null {
-  if (!liveReading || !pickWeekReading([liveReading])) return null;
-  const best = pickWeekReading(readings);
+  if (!liveReading || !newest([liveReading])) return null;
+  const best = newest(readings);
   if (!best) return { reading: liveReading };
   const same = liveReading.pct === best.pct && Date.parse(liveReading.resetsAt) === Date.parse(best.resetsAt);
   if (same) return { reading: liveReading, skip: "same", memo: best };
@@ -142,8 +143,8 @@ async function handleAction(b: Record<string, unknown>): Promise<Response> {
     const repos = dashboardRepos(process.env);
     const [week, live] = await Promise.all([readWeeklyLock(repos, process.env), claudeLive(process.env)]);
     const liveReading = liveWeekReading(live);
-    // GET 과 같은 규칙으로 한 번만 고른다. 저장 문자열 헬퍼는 Date.now() 를 다시 평가해 경계에서 7일 대체가 날 수 있어 쓰지 않는다.
-    const pick = pickWeekReading(liveReading ? [...week.readings, liveReading] : week.readings);
+    // GET 과 같은 규칙으로 한 번만 고른다.
+    const pick = newest(liveReading ? [...week.readings, liveReading] : week.readings);
     if (!pick) return NextResponse.json({ error: "week_unknown" }, { status: 503, headers: NOSTORE });
     const stored = `${pct}@${new Date(Date.parse(pick.resetsAt)).toISOString()}`;
     // 2.104.6: 엔진을 깨우기 전에 실시간 값을 허브 메모에 맞춘다. 실패해도 저장·깨우기는 한다. 값이 없어도 진행 중인 메모 쓰기는 기다린다.

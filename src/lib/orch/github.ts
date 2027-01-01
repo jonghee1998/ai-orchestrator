@@ -12,7 +12,8 @@ import type { PatchNote } from "@/lib/patchnotes";
 import { FigureFormatError, parseFigure, type Figure } from "./figure";
 import { FIGURE_MAX_BYTES, SELF_REPO, USAGE_RETRY_MS, appFromEnv, parseAppLink, type RoadmapApp, type DeployMode, deployEveryFromVars, isSelfRepo, parseRoadmap, parseUsage, sortRuns, switchesFromVars, usageStale, type Idea, type OrchRun, type RepoView, type Roadmap, type UsageRefresh, type UsageView, parsePatchNotes, parseAiJobs, type AiJob, type IssueLike } from "./model";
 import { isCard, parseCardRun, type CardComment } from "./card";
-import { HUB_REPO, SANDBOX_REPO, WEEKLY_CAP_LABEL, WEEKLY_MEMO_LABEL, parseWeekMemo, weekMemo, type WeekReading } from "./weeklyLock";
+import { HUB_REPO, SANDBOX_REPO, WEEKLY_CAP_LABEL, WEEKLY_MEMO_LABEL, type WeekReading } from "./weeklyLock";
+import { memo, read } from "./week";
 import { etagKey, limitedUntil, readJsonKeeping, savedAnswer } from "./githubHttp";
 import { formatKstShort } from "../time/kst";
 import { IDEA_PREFIX, MAX_MINE, isIdeaCandidate, parseIdea, type IdeaIssue } from "./ideas";
@@ -607,7 +608,7 @@ export async function readWeeklyLock(repos: readonly string[], env: Env, f: Fetc
     catch { return ""; }
   };
   const [capRaw, ...memos] = await Promise.all([label(HUB_REPO, WEEKLY_CAP_LABEL), ...all.map((r) => label(r, WEEKLY_MEMO_LABEL))]);
-  return { capRaw: capRaw.trim(), readings: memos.map(parseWeekMemo).filter((r): r is WeekReading => !!r) };
+  return { capRaw: capRaw.trim(), readings: memos.map(read).filter((r): r is WeekReading => !!r) };
 }
 
 async function putLabel(f: Fetch, token: string, repo: string, name: string, description: string): Promise<void> {
@@ -619,7 +620,7 @@ async function putLabel(f: Fetch, token: string, repo: string, name: string, des
   }
 }
 
-/** 잠금 %를 허브에 저장(value = capValue 결과)하고 모든 저장소 엔진을 깨운다 — 잠금이 풀렸으면 대기 중인 작업이 이어지게. */
+/** 잠금 %를 허브에 저장(value = "%@그 주가 끝나는 때")하고 모든 저장소 엔진을 깨운다 — 잠금이 풀렸으면 대기 중인 작업이 이어지게. */
 export async function writeWeeklyCap(value: string, repos: readonly string[], env: Env, f: Fetch = fetch): Promise<{ woke: string[] }> {
   const token = writeToken(env);
   if (!token) throw new GitHubError(503, "ORCH_GITHUB_TOKEN not configured");
@@ -635,5 +636,5 @@ export async function writeWeeklyCap(value: string, repos: readonly string[], en
 export async function writeWeekMemo(r: WeekReading, env: Env, f: Fetch = fetch): Promise<boolean> {
   const token = writeToken(env);
   if (!token) return false;
-  try { await putLabel(f, token, HUB_REPO, WEEKLY_MEMO_LABEL, weekMemo(r)); return true; } catch { return false; }
+  try { await putLabel(f, token, HUB_REPO, WEEKLY_MEMO_LABEL, memo(r)); return true; } catch { return false; }
 }
