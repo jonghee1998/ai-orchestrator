@@ -250,7 +250,10 @@ const steps = {
     catch (e) {
       if (![405, 409].includes(e.status)) throw e;
       const pr = await gh.get(`/pulls/${s.pr}`);   // 합쳐졌는데 답만 못 받았을 수 있다
-      if (!pr.merged) return moved(gh, s);
+      if (!pr.merged) {
+        if ((await gh.get("/git/ref/heads/main")).object.sha !== s.base) return moved(gh, s);
+        s.back = "settle"; return ask(gh, n, s, "stop", `GitHub가 합치기를 거절했어요: ${e.message}\n\n막는 것을 풀고 \`${LABEL.go}\`를 붙여 주세요.`);   // main이 그대로면 다시 내도 같다
+      }
       s.merged = pr.merge_commit_sha;
     }
     s.mergedAt = Date.now();
@@ -260,7 +263,7 @@ const steps = {
   },
 };
 
-/** 합친 뒤. 배포까지 본 다음에만 끝났다고 한다. 초록은 그 저장소의 배포가 스스로 하는 확인까지 통과했다는 뜻이고, 화면이 맞는지까지는 아니다. */
+/** 합친 뒤. 배포까지 본 다음에만 끝났다고 한다. 초록은 그 저장소의 배포가 스스로 하는 확인까지만이다: 화면이 맞는지는 모른다. */
 async function ship(gh, s, end) {
   if (s.again) { for (const id of s.again) await gh.post(`/actions/runs/${id}/rerun-failed-jobs`, {}, { token: env.READ_TOKEN }).catch(() => null); delete s.again; await sleep(10_000); }
   const r = await shipped(gh, s.merged, end);

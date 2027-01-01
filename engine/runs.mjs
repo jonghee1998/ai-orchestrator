@@ -36,7 +36,7 @@ export async function waitCi(gh, { sha, pr }, end) {
   return { ok: false, run: run.id, names: bad.map((j) => j.name), failed: [...new Set(logs.flatMap(failures))], log: bad.slice(0, 3).map((j, i) => `[${j.name}]\n${tail(logs[i], 2000)}\n`).join("") };
 }
 
-/** main의 사진이 있을 실행들, 이 커밋의 것부터 옛것으로. 이 커밋을 찍는 중이면 사진을 찍는 작업만 기다린다(다른 검사는 안 기다린다). */
+/** main의 사진이 있을 실행들, 이 커밋의 것부터 옛것으로. 이 커밋을 찍는 중이면 사진을 찍는 작업만 기다린다. */
 export async function shotRuns(gh, sha, end) {
   let list = [];
   await until(end, async () => {
@@ -58,7 +58,7 @@ function vercelOn(text) {
 }
 /**
  * main에 합쳐진 커밋의 배포. 배포는 그 커밋을 올린 일로 돈 워크플로(ci 빼고)와 Vercel의 상태다.
- * 무엇이 있어야 하나는 짐작하지 않는다: 워크플로는 ci와 한꺼번에 생기니 ci가 보이면 나머지도 다 생긴 것이고(조건이 안 맞아 안 생긴 것은 배포할 것이 없는 변경), Vercel은 vercel.json이 말한다.
+ * 무엇이 있어야 하나: 워크플로는 ci와 한꺼번에 생기니 ci가 보이면 나머지도 다 생긴 것이고(안 생긴 것은 배포할 것이 없는 변경), Vercel은 vercel.json이 말한다.
  * → { ok, all: [{ name, done, ok, url, run }] } 또는 있어야 할 것이 안 붙으면 { lost: [이름] }, 아직이면 { open: 까닭, size }
  */
 export async function shipped(gh, sha, end, lost = Date.now() + SHIP_LOST * 60_000) {

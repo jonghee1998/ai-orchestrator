@@ -7,7 +7,7 @@ export const MODELS = { fable: "claude-fable-5-2", opus: "claude-opus-5-6", sonn
 const SWITCH = { astra: "codex", sol: "codex" };
 export const isClaude = (id) => id.startsWith("claude-");
 export const company = (id) => (isClaude(id) ? "Claude" : "Codex");
-/** 카드의 자리마다 바라는 모델. 자리 이름은 claude.mjs의 MODES와 같다. review는 만들기 전에 명세를 보는 일도 한다. 누가 검수하나는 이 표와 NEXT, 스위치로만 정한다. */
+/** 카드의 자리마다 바라는 모델. 자리 이름은 claude.mjs의 MODES와 같다. review는 만들기 전에 명세를 보는 일도 한다. */
 export const SEATS = { make: "sonnet", review: "astra" };
 /** 어느 회사의 AI가 검수하면 몇 개가 무엇을 보나. 묶음 하나가 검수 하나이고, 안의 이름은 scope.mjs의 LOOKS. */
 export const REVIEWS = { Codex: [["works", "broke"]], Claude: [["works"], ["broke"]] };
@@ -18,7 +18,7 @@ const on = (v, d = true) => (v == null || String(v).trim() === "" ? d : ["on", "
 
 export const paused = (env = process.env) => on(env.ORCH_PAUSED, false);
 export const usable = (want, env) => NEXT[want].filter((m) => on(env[`ORCH_${(SWITCH[m] ?? m).toUpperCase()}`])).map((m) => MODELS[m]);
-/** 카드의 자리가 지금 쓸 모델, 바라는 차례로. 앞의 것이 한도에 닿으면 claude.mjs의 talk가 다른 회사의 다음 것으로 잇는다. 하던 일은 끝까지 가므로, 도는 동안 모두 껐어도 바라던 것을 쓴다. */
+/** 카드의 자리가 지금 쓸 모델, 바라는 차례로. 앞의 것이 한도에 닿으면 talk가 다른 회사의 다음 것으로 잇는다. 하던 일은 끝까지 가므로, 모두 껐어도 바라던 것을 쓴다. */
 export const models = (seat, env = process.env) => { const l = usable(SEATS[seat], env); return l.length ? l : [MODELS[SEATS[seat]]]; };
 /** claude-opus-1-2 → Opus 1.2, gpt-1.2-name → GPT-1.2 Name */
 export const nameOf = (id) => {

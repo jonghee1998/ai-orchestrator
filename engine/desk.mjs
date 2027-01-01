@@ -39,7 +39,7 @@ export async function desk(gh, { owner, now = Date.now(), log = console.log }) {
   const seen = new Map();
   for (const l of ["cancel", "run", "go", "human", "photoOk"]) for (const i of await gh.all(`/issues?state=open&labels=${encodeURIComponent(LABEL[l])}`)) if (!i.pull_request && i.user?.login === owner) seen.set(i.number, i);
   for (const i of await gh.get(`/issues?state=closed&labels=${encodeURIComponent(LABEL.run)}&per_page=20`)) if (!i.pull_request && i.user?.login === owner) seen.set(i.number, i);
-  // 작업 사이를 건너는 실행은 상태로 고른 두 목록 어디에도 안 잡힐 때가 있어, 고르지 않은 최근 목록을 함께 본다. 상태로 고른 것은 오래전에 만든 실행을 다시 돌릴 때를 위한 것이다.
+  // 작업 사이를 건너는 실행은 상태로 고른 목록에 안 잡힐 때가 있어 최근 목록도 본다. 상태로 고른 것은 오래된 실행을 다시 돌릴 때를 위한 것이다.
   const listed = await Promise.all(["", "status=queued&", "status=in_progress&"].map((q) => gh.get(`/actions/workflows/${WORKFLOW}/runs?${q}per_page=100`)));
   const runs = [...new Map(listed.flatMap((r) => r.workflow_runs).map((r) => [r.id, r])).values()];
   const cards = [];

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 export const OUT = path.join(process.env.RUNNER_TEMP ?? "/tmp", "out");
-/** 100만 토큰의 값(달러): 새로 읽음, 저장하며 읽음(5분), 저장된 것 읽음, 씀. Claude Code가 주는 비용은 쓰지 않는다: 고정해 둔 판이 모르는 새 모델은 틀린 값으로 셈한다(Opus 5.6은 절반). */
+/** 100만 토큰의 값(달러): 새로 읽음, 저장하며 읽음(5분), 저장된 것 읽음, 씀. Claude Code가 주는 비용은 안 쓴다: 고정해 둔 판이 모르는 새 모델은 틀린다(Opus 5.6은 절반). */
 export const PRICE = { opus: [4, 5, 0.2, 20], sonnet: [2, 2.5, 0.1, 10], fable: [8, 10, 0.2, 40], haiku: [0.1, 0.125, 0.01, 0.5] };
 const KINDS = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"];
 const size = (u) => KINDS.reduce((n, k) => n + (u[k] ?? 0), 0);

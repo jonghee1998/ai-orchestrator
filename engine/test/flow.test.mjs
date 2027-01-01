@@ -58,6 +58,13 @@ test("검수가 돌려보내면 자동 검사를 기다리지 않고 끄고 바�
   x.leave("verdict.json", { ...FOUND, findings: [] }); x.set({ cut: true }); x.step("settle", { env: { PHASE: "make" } });
   assert.equal(x.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches settle"); assert.deepEqual(x.state.verdict.findings, []);   // 본 것은 남는다
 });
+test("합치기를 거절당하면, main이 바뀐 것은 맞춰서 다시 내고 그대로면 되풀이하지 않고 여쭙는다", () => {
+  for (const [main, want] of [["new", "make"], ["old", "ask"]]) {
+    const w = world({ ...START, state: at({ phase: "settle", sha: "x", base: "old", pr: 5, done: DONE, lines: {}, checked: true, untouched: true }) }); w.set({ refuse: "Required review is missing", main });
+    const r = w.step("settle", { env: { PHASE: "settle" } }); assert.ok(r.ok, r.text); assert.equal(w.state.phase, want); assert.equal(w.state.merged, undefined);
+    if (want === "ask") { assert.equal(w.state.back, "settle"); assert.match(w.hub.comments.at(-1).body, /Required review is missing/); }
+  }
+});
 test("합친 뒤 배포가 초록인 것을 보고 나서만 끝났다고 한다", () => {
   const ready = { ...START, state: at({ phase: "settle", sha: "x", pr: 5, done: DONE, lines: {}, checked: true, untouched: true }) }, run = (o) => ({ id: 30, workflow_id: 3, name: "deploy", path: ".github/workflows/deploy.yml", html_url: "https://x/30", status: "completed", conclusion: "success", created_at: "1", ...o });
   const go = (x) => { const w = world(ready); w.set(x); const r = w.step("settle", { env: { PHASE: "settle" } }); assert.ok(r.ok, r.text); assert.equal(w.state.merged, "abc"); return w; };

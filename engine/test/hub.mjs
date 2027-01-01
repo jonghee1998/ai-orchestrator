@@ -26,6 +26,7 @@ if (FILE) {
       if (is(/^\/actions\/workflows\/ci\.yml\/runs/)) return { workflow_runs: [{ id: 9, status: "completed", ...(w.slow && { status: "in_progress" }), conclusion: w.cut ? "cancelled" : w.ci ? "failure" : "success" }] };
       if (is(/^\/actions\/runs\/9\/jobs/)) return { jobs: w.cut ? [{ id: 0, name: "test", conclusion: "cancelled", completed_at: "2026-01-01T00:00:00Z" }] : Object.keys(w.ci ?? {}).map((name, id) => ({ id, name, conclusion: "failure", completed_at: "2026-01-01T00:00:00Z" })) };
       if ((m = is(/^\/actions\/jobs\/(\d+)\/logs/))) return Object.values(w.ci)[m[1]];
+      if (is(/^\/git\/ref\/heads\/main/)) return { object: { sha: w.main } };
       if (is(/artifacts/)) return { artifacts: [] };
     }
     w.log.push(`${method} ${p}${b?.inputs ? ` ${b.inputs.phase}` : ""}`);
@@ -33,14 +34,14 @@ if (FILE) {
     if (is(/^\/issues\/1\/comments/)) { w.comments.push({ id: w.comments.length + 1, user: me, body: b.body, created_at: new Date().toISOString() }); return w.comments.at(-1); }
     if (is(/^\/issues\/1\/labels$/)) w.labels = [...new Set([...w.labels, ...b.labels])];
     if ((m = is(/^\/issues\/1\/labels\/(.+)/))) w.labels = w.labels.filter((l) => l !== decodeURIComponent(m[1]));
-    if (is(/\/merge$/)) return { sha: "abc" };
+    if (is(/\/merge$/)) return w.refuse ? new Response(JSON.stringify({ message: w.refuse }), { status: 405 }) : { sha: "abc" };
     if (is(/^\/pulls$/)) { w.pr = true; return { number: 5 }; }
     return {};
   };
   globalThis.fetch = async (url, { method, body }) => {
     const x = answer(method, url.replace("https://api.github.com/repos/me/r", ""), body && JSON.parse(body));
     fs.writeFileSync(FILE, JSON.stringify(w));
-    return new Response(typeof x === "string" ? x : JSON.stringify(x), { status: 200 });
+    return x instanceof Response ? x : new Response(typeof x === "string" ? x : JSON.stringify(x), { status: 200 });
   };
 }
 
