@@ -99,7 +99,7 @@ test("되돌아온 수가 두 번 연달아 안 줄거나 같은 검사가 또 �
 test("실패한 시험이 줄어드는 동안은 같은 자리에서 끝까지 고친다", () => {
   const w = world(START), upTo = (n) => write("src/add.mjs", ADD.replace("a - b", `(a <= ${n} ? a + b : a - b)`));
   const r = w.step("make", { ai: [upTo(0) + done, upTo(1) + done, upTo(3) + done, upTo(9) + done] });
-  assert.equal(r.calls, 4, r.text); assert.deepEqual([w.out("result.json").left, w.out("result.json").returns], [[], 3]);
+  assert.equal(r.calls, 4, r.text); assert.deepEqual(w.out("result.json").left, []);
 });
 test("자동 검사도 실패한 시험의 수로 센다", () => {
   const ci = (n) => ({ test: Array.from({ length: n }, (_, i) => `2026-01-01T00:00:00Z FAILED tests/test_a.py::t${i} - assert`).join("\n") });
@@ -158,6 +158,16 @@ test("AI가 돈 뒤에는 그때 본 이번 주 사용량을 적는다", () => {
 test("바꿀 곳이 화면뿐이어도 이어진 시험이 파이썬이면 파이썬을 깐다", () => {
   const python = (more) => world({ body: CARD, files: { ...files, ...more }, state: at() }).step("prep").out.python;
   assert.deepEqual([python({}), python({ "tests/test_a.py": 'open("app/globals.css")\n' })], ["false", "true"]);
+});
+test("안 쓸 준비는 하지 않는다: 파이썬과 글만 바꾸는 일의 npm 부품, 만들기 전 점검이 없는 만드는 자리의 Codex 로그인", () => {
+  const prep = (spot, { risk = false, more, job = "make", see = false } = {}) => {
+    const body = WORK.replace("`src/add.mjs`", spot), w = world({ body, files, state: at({ answers: { risk, see }, more }) }), to = path.join(w.dir, "env");
+    assert.ok(w.step("prep", { env: { GITHUB_JOB: job, GITHUB_ENV: to } }).ok); return fs.readFileSync(to, "utf8").match(/(?<=NPM=|LOGIN=)\w+/g).join(" ");
+  };
+  assert.equal(prep("`quant/a.py`, `docs/LAB.md`, `docs/figure-source.json`, `.github/`"), "false false");
+  for (const spot of ["`quant/a.py`, `lib/a.ts`", "`quant/ingest/`", "`content/3.json`"]) assert.equal(prep(spot), "true false", spot);
+  assert.equal(prep("`quant/a.py`", { see: true }), "true false");
+  assert.equal(prep("`quant/a.py`", { risk: true }), "false true"); assert.equal(prep("`quant/a.py`", { risk: true, more: [] }), "false false"); assert.equal(prep("`quant/a.py`", { job: "review" }), "false true");
 });
 test("만들기, 명세 검토, 검수의 글에는 언제나 낼 파일이 적혀 있다", () => {
   const { card } = parseCard("카드", CARD);

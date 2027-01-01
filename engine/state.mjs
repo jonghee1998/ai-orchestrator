@@ -17,7 +17,7 @@ export function readState(comments, owner) {
   return null;
 }
 
-const min = (ms) => Math.round(ms / 6000) / 10;
+export const min = (ms) => Math.round(ms / 6000) / 10;
 export const spent = (s, now) => min(now - s.t0 - s.waited);
 
 export function render(s, now = Date.now()) {

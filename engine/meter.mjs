@@ -3,9 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 
 export const OUT = path.join(process.env.RUNNER_TEMP ?? "/tmp", "out");
-/** 100만 토큰의 값(달러): 새로 읽음, 저장하며 읽음(5분), 저장된 것 읽음, 씀. Claude Code가 주는 비용은 안 쓴다: 고정해 둔 판이 모르는 새 모델은 틀린다(Opus 5.6은 절반). */
-export const PRICE = { opus: [4, 5, 0.2, 20], sonnet: [2, 2.5, 0.1, 10], fable: [8, 10, 0.2, 40], haiku: [0.1, 0.125, 0.01, 0.5] };
-const KINDS = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens"];
+/** 100만 토큰의 값(달러): KINDS의 차례로 새로 읽음, 씀, 저장된 것 읽음, 저장하며 읽음(5분). Claude Code가 주는 비용은 안 쓴다: 고정해 둔 판이 모르는 새 모델은 틀린다(Opus 5.6은 절반). */
+export const PRICE = { opus: [4, 20, 0.2, 5], sonnet: [2, 10, 0.1, 2.5], fable: [8, 40, 0.2, 10], haiku: [0.1, 0.5, 0.01, 0.125] };
+const KINDS = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"];   // 하루 기록(scripts/speed.mjs)도 이 차례로 읽는다
 const size = (u) => KINDS.reduce((n, k) => n + (u[k] ?? 0), 0);
 const family = (model) => Object.keys(PRICE).find((k) => model.includes(k)) ?? "opus";
 const price = (model, u) => { const p = PRICE[family(model)]; return KINDS.reduce((n, k, i) => n + (u[k] ?? 0) * p[i], 0) / 1e6; };
@@ -63,8 +63,7 @@ export function spentOf(role, raw, env = process.env) {
   const u = r.usage, turns = r.num_turns ?? 0, sec = Math.round((r.duration_ms ?? 0) / 1000);
   return {
     text: `${role}: ${main} · $${sum(price).toFixed(2)} · 토큰 ${Math.round(sum((_, x) => size(x)) / 1000)}천 · ${turns}번 · ${sec}초`,
-    artifact: !role ? "" : ["orch-tokens", role, main, ...KIND_ORDER.map((k) => u[k] ?? 0), turns, sec, env.GITHUB_JOB ?? "job", env.GITHUB_RUN_ATTEMPT ?? 1, `w1h${u.cache_creation?.ephemeral_1h_input_tokens ?? 0}`].join("_"),
+    artifact: !role ? "" : ["orch-tokens", role, main, ...KINDS.map((k) => u[k] ?? 0), turns, sec, env.GITHUB_JOB ?? "job", env.GITHUB_RUN_ATTEMPT ?? 1, `w1h${u.cache_creation?.ephemeral_1h_input_tokens ?? 0}`].join("_"),
     week,
   };
 }
-const KIND_ORDER = ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"];   // 하루 기록(scripts/speed.mjs)이 읽는 차례

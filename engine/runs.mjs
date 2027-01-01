@@ -1,6 +1,5 @@
 // 커밋 하나에 GitHub가 돌린 것을 보는 단 한 곳: 합치기 전의 자동 검사, 견줄 main의 사진, 합친 뒤의 배포.
 import path from "node:path";
-import { cutFirst } from "./next.mjs";
 import { failures, tail } from "./tests.mjs";
 
 /** 합친 커밋에 있어야 할 배포가 이만큼(분) 지나도 안 붙으면 확인하지 못한 것으로 본다. */
@@ -14,7 +13,9 @@ async function until(end, look) {
     await new Promise((f) => setTimeout(f, 10_000));
   }
 }
-const jobsOf = (gh, id) => gh.all(`/actions/runs/${id}/jobs?filter=latest`, "jobs"), passed = (x) => ["success", "skipped"].includes(x.conclusion);
+const passed = (x) => ["success", "skipped"].includes(x.conclusion), jobsOf = (gh, id) => gh.all(`/actions/runs/${id}/jobs?filter=latest`, "jobs");
+/** 자동 검사가 틀려서가 아니라 끊겨서 멈췄나: 맨 먼저 멈춘 것을 본다(하나가 끊기면 뒤에 모으는 검사는 실패로 적힌다). */
+export const cutFirst = (jobs) => jobs.filter((j) => !passed(j)).sort((a, b) => Date.parse(a.completed_at) - Date.parse(b.completed_at))[0]?.conclusion !== "failure";
 
 /** PR의 자동 검사를 end까지 기다린다(0이면 지금 모습만 보고 아무것도 안 건드린다). → { ok, run, names, log } 또는 main과 충돌해 안 뜨면 { moved }, 아직이면 { open: 까닭, size: 된 검사 수, run } */
 export async function waitCi(gh, { sha, pr }, end) {

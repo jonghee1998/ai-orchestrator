@@ -30,7 +30,7 @@ export async function wake(gh, n, s, phase, now = Date.now(), run = null) {
   s.phase = phase; s.sent = now; delete s.until;
   await saveState(gh, n, s);
   if (run) await gh.rerun(run);
-  else await gh.dispatch(WORKFLOW, { issue: String(n), phase });
+  else await gh.dispatch({ issue: String(n), phase });
 }
 const owned = (list, owner, since) => list.filter((c) => c.user?.login === owner && Date.parse(c.created_at) > since && !/^<!--|^🤖/.test(c.body)).map((c) => c.body.trim()).join("\n\n").slice(0, 6000);
 
@@ -75,7 +75,6 @@ const ACTS = {
   async answer(gh, c, { owner, now }) {
     const s = c.state, { kind, at } = s.ask, said = owned(c.comments, owner, at);
     s.waited += now - at; delete s.ask; const back = s.back; delete s.back;
-    if (kind === "card") { s.phase = "make"; delete s.ok.before; }
     if (said) { s.said = [s.said, said].filter(Boolean).join("\n\n").slice(-6000); s.findings = []; for (const k of ["reuse", "checked", "merged", "again"]) delete s[k]; }   // 합친 뒤의 답이면 새 main에서 새로 만든다
     if (["before", "rise"].includes(kind)) s.ok[kind] = true;
     if (kind === "final" && !said) s.ok.final = s.sha;   // 보신 그 코드에만
@@ -84,6 +83,7 @@ const ACTS = {
     const phase = said ? "make" : kind === "final" ? "settle" : back ?? "make";
     if (kind === "rise" && !said) s.reuse = "rise";
     if (kind === "card") {   // 카드를 고쳤을 수 있으니 처음부터 다시 읽는다
+      s.phase = "make"; delete s.ok.before;
       await gh.label(c.n, [], [LABEL.human]);
       return ACTS.start(gh, c, { now });
     }

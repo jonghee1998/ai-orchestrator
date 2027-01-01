@@ -19,7 +19,6 @@ test("한도가 풀리는 때를 읽는다", () => {
   assert.equal(u(limit("rejected", sec + 60, { five: { status: "rejected", resetsAt: sec + 300 }, week: { status: "allowed", resetsAt: sec + 9e5 } }), fail("x")), NOW + 300_000);
   assert.equal(u(limit("rejected", sec + 60), limit("allowed", sec + 60)), null);
   assert.equal(u(limit("rejected", sec + 60), { type: "result", is_error: false }), null);
-  assert.equal(u(fail(`Claude AI usage limit reached|${sec + 120}`)), NOW + 120_000);
   assert.equal(u(limit("rejected", sec + 30 * 86400), fail("x")), null);
 });
 test("자리의 시계는 워크플로의 한도와 같다", () => {
@@ -28,7 +27,7 @@ test("자리의 시계는 워크플로의 한도와 같다", () => {
 });
 test("로그인 거절", () => {
   const r = readRun([{ type: "system", session_id: "s1" }, { type: "result", is_error: false }]);
-  assert.deepEqual([r.ok, r.session, r.cut], [true, "s1", false]);
+  assert.deepEqual([r.ok, r.session], [true, "s1"]);
   assert.equal(readRun([fail("OAuth token has expired")]).auth, true);
 });
 test("비용: 토큰으로 셈해, 도중에 끊겨도 그때까지 쓴 것이 남는다", () => {
@@ -43,7 +42,7 @@ test("비용: 토큰으로 셈해, 도중에 끊겨도 그때까지 쓴 것이 �
   assert.equal(s.cost.toFixed(3), "3.414"); assert.equal(s.tokens, 2_012_005);
 });
 test("값 표가 상황판의 것과 같다(옛 엔진을 지울 때 하나로)", () => {
-  for (const [k, [i, w, r, o]] of Object.entries(PRICE)) { const p = OLD[k]; assert.deepEqual([i, w, r, o], [p.in, p.cw, p.cr, p.out]); }
+  for (const [k, [i, o, r, w]] of Object.entries(PRICE)) { const p = OLD[k]; assert.deepEqual([i, w, r, o], [p.in, p.cw, p.cr, p.out]); }
 });
 test("카드 밖에서 돈 것: 하루 기록이 모으는 이름은 옛 도구와 같고, 비용은 보조 AI까지 토큰으로 센다", () => {
   const usage = { input_tokens: 18, output_tokens: 72185, cache_read_input_tokens: 797180, cache_creation_input_tokens: 770307, cache_creation: { ephemeral_1h_input_tokens: 0 } };

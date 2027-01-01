@@ -31,8 +31,8 @@ export function match(what, engine, told) {
 const QUIET = {
   "단계 설명에 말로 적음": ["SHEET", "ACTS", "LOOK", "OUTSIDE", "TEST_FILE", "MEMO_FILE", "STORE_FILE", "FIGURE_FILE", "COMMAND_MS", "RUN", "SWITCH", "SHUT"],
   "보안: 무엇을 어떤 모양으로 거르는지 알리면 피해 가기 쉬움": ["PROTECTED", "SKIP", "PASS", "READ", "AUTH"],
-  "프로그램끼리 쓰는 이름과 모양이라 볼 것이 없음": ["LABEL", "PHASES", "MARK", "RE", "WORKFLOW", "BRANCH", "HUB", "API", "OUT", "HOME", "LOCKED", "BIN", "STARTED", "OK", "ENGINE_FILE", "TESTS", "KINDS", "KIND_ORDER", "ONE_THREAD", "RUNS", "PNG_MAGIC", "CHANNELS", "SOURCE", "MADE", "NUMBER", "NAMED", "UNNAMED"],
-  "잘못 읽은 값을 거르는 상한이라 평소에는 닿지 않음": ["WEEK", "AHEAD", "MAX", "MAX_PIXELS", "UNSEEN", "ROOM"],
+  "프로그램끼리 쓰는 이름과 모양이라 볼 것이 없음": ["LABEL", "PHASES", "MARK", "RE", "WORKFLOW", "BRANCH", "HUB", "API", "OUT", "HOME", "LOCKED", "BIN", "STARTED", "OK", "ENGINE_FILE", "TESTS", "KINDS", "ONE_THREAD", "RUNS", "PNG_MAGIC", "CHANNELS", "SOURCE", "MADE", "NUMBER", "NAMED", "UNNAMED"],
+  "잘못 읽은 값을 거르는 상한이라 평소에는 닿지 않음": ["WEEK", "AHEAD", "MAX", "MAX_PIXELS", "UNSEEN", "ROOM", "LAST"],
   "SEATS와 usable()로 이미 나옴": ["MODELS", "NEXT"],
 };
 const read = (f) => fs.readFileSync(new URL(f, import.meta.url), "utf8");
@@ -94,7 +94,7 @@ const AGAIN = {
 const DESKS = { make: ["구현", "비용이 적은 모델"], review: ["검수", "버그를 더 잘 찾고 만든 AI와 회사가 다른 모델"] };
 const models = (seat) => usable(SEATS[seat], {}).map(nameOf);
 const uses = (seat) => { const [first, ...rest] = models(seat); return `${first}. ${isClaude(usable(SEATS[seat], {})[0]) ? "상황판에서 끄면" : "상황판에서 끄거나 한도가 차면"} ${rest.join(", ")}`; };
-const costs = () => [...new Set(Object.keys(SEATS).flatMap((k) => usable(SEATS[k], {})))].filter(isClaude).map((id) => { const [input, , , output] = PRICE[Object.keys(PRICE).find((k) => id.includes(k))]; return `${nameOf(id)} 입력 $${input}, 출력 $${output}`; }).join(" / ");
+const costs = () => [...new Set(Object.keys(SEATS).flatMap((k) => usable(SEATS[k], {})))].filter(isClaude).map((id) => { const [input, output] = PRICE[Object.keys(PRICE).find((k) => id.includes(k))]; return `${nameOf(id)} 입력 $${input}, 출력 $${output}`; }).join(" / ");
 const maker = (seat) => (isClaude(usable(SEATS[seat], {})[0]) ? "Claude" : "Codex");
 const APP = "GitHub Actions", APART = "구현과 별도 세션";
 

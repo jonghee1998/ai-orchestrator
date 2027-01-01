@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { gate, git, lay, restore } from "../gate.mjs";
-import { linked, tail } from "../tests.mjs";
+import { linked, runTests, tail } from "../tests.mjs";
 import { hide, hideLines, scan } from "../secrets.mjs";
 
 const NO = { see: false, do: false, store: false, risk: false };
@@ -99,6 +99,13 @@ test("비밀값과 개인정보를 찾고, 값은 돌려주지 않는다", () =>
   for (const l of ["전화 010-1234-5678 // pii-allow", "const a = 1", "9,000원", "0000000000000090", "postgres://postgres:postgres@localhost/x"]) assert.deepEqual(scan(d(l)), [], l);
 });
 test("긴 기록에서 실패한 곳만 뽑는다", () => assert.match(tail(["ok 1", ...Array(50).fill("줄"), "not ok 2 - 더하기", "  expected: 3"].join("\n")), /^줄\nnot ok 2[\s\S]*expected: 3$/));
+test("npm 부품을 미리 안 깐 자리에서도, 그것을 쓰는 시험은 깔고 돌린다. 안 쓰는 시험은 그냥 돈다", () => {
+  const r = repo(), run = () => runTests(["test/a.test.mjs"], r.cwd, 1), had = () => fs.existsSync(path.join(r.cwd, "node_modules"));
+  r.put("package.json", '{"type":"module","scripts":{"test":"node --test test/*.test.mjs"},"dependencies":{"b":"file:b"}}'); r.put("b/package.json", '{"name":"b","version":"1.0.0","type":"module","exports":"./i.js"}'); r.put("b/i.js", "export default 1;");
+  r.put("package-lock.json", '{"lockfileVersion":3,"requires":true,"packages":{"":{"dependencies":{"b":"file:b"}},"b":{"version":"1.0.0"},"node_modules/b":{"resolved":"b","link":true}}}');
+  r.put("test/a.test.mjs", 'import test from "node:test"; test("a", () => {});'); assert.deepEqual([run().failed, had()], [[], false]);
+  r.put("test/a.test.mjs", 'import "b"; import test from "node:test"; test("a", () => {});'); assert.deepEqual([run().failed, had()], [[], true]);
+});
 test("npm test가 돌리는 테스트만 돌린다", () => {
   const r = repo(); r.put("test/db/add.test.mjs", 'import "../../src/add.mjs"; throw new Error("DB 없음");\n');
   r.put("package.json", '{"type":"module","scripts":{"test":"npm run test:node && pytest","test:node":"node --test test/*.test.mjs"}}');

@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { start } from "./ai.mjs";
+import { readLines, start } from "./ai.mjs";
 import { keep } from "./meter.mjs";
 
 const HOME = path.join(os.homedir(), ".codex"), AUTH = path.join(HOME, "auth.json"), LOCKED = path.join(os.homedir(), ".orch", "codex-auth.enc");
@@ -19,15 +19,9 @@ export const EFFORT = "medium";
 /** app-server에 하나 묻는다. */
 export const ask = (method, params = {}, { bin = "codex", ms = 45_000 } = {}) => new Promise((done) => {
   const p = spawn(bin, ["app-server"], { stdio: ["pipe", "pipe", "ignore"] }), say = (m) => p.stdin.write(`${JSON.stringify(m)}\n`);
-  const end = (v) => { clearTimeout(timer); p.kill(); done(v); }, timer = setTimeout(() => end(null), ms); let rest = "";
+  const end = (v) => { clearTimeout(timer); p.kill(); done(v); }, timer = setTimeout(() => end(null), ms);
   p.on("error", () => end(null)); p.stdin.on("error", () => {});
-  p.stdout.on("data", (d) => {
-    const lines = (rest + d).split("\n"); rest = lines.pop();
-    for (const l of lines) {
-      let m; try { m = JSON.parse(l); } catch { continue; }
-      if (m.id === 0) { say({ method: "initialized" }); say({ id: 1, method, params }); } else if (m.id === 1) end(m.result ?? null);
-    }
-  });
+  readLines(p.stdout, (m) => { if (m.id === 0) { say({ method: "initialized" }); say({ id: 1, method, params }); } else if (m.id === 1) end(m.result ?? null); });
   say({ id: 0, method: "initialize", params: { clientInfo: { name: "orch", title: "orch", version: "3" } } });
 });
 
@@ -63,7 +57,7 @@ export async function codex(mode, prompt, { model, resume, minutes, cwd, bin = "
   const { code, events, err } = await start(bin, args, prompt, { cwd, minutes, each: (e) => { if (e.type === "item.completed") console.log(`[codex] ${e.item?.type}`); return true; } }), r = readRun(events, code);
   keep({ total: () => ({ cost: 0, tokens: r.tokens, week: null }) });
   console.log(`[codex] 끝 코드 ${code} 토큰 ${Math.round(r.tokens / 1000)}천(다시 읽음 ${Math.round(r.again / 1000)}천) ${r.shut} ${r.ok ? "" : mask(err).slice(-200)}`);
-  return { ...r, cut: code === null, until: r.shut === "사용량 한도" ? resetOf(await ask("account/rateLimits/read", {}, { bin })) ?? Date.now() + 30 * 60_000 : null };   // 풀리는 때를 못 읽으면 30분 뒤에 다시
+  return { ...r, until: r.shut === "사용량 한도" ? resetOf(await ask("account/rateLimits/read", {}, { bin })) ?? Date.now() + 30 * 60_000 : null };   // 풀리는 때를 못 읽으면 30분 뒤에 다시
 }
 /** 풀어 둔 로그인을 지운다: 다른 AI가 볼 까닭이 없다. 내 컴퓨터의 로그인은 건드리지 않는다. */
 export const logout = () => { if (process.env.GITHUB_ACTIONS) fs.rmSync(HOME, { recursive: true, force: true }); };

@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { cutFirst, goOn, track } from "../next.mjs";
+import { start } from "../ai.mjs";
+import { github } from "../gh.mjs";
+import { goOn, track } from "../next.mjs";
+import { cutFirst } from "../runs.mjs";
 import { talk } from "../claude.mjs";
 import { newState, readState } from "../state.mjs";
 import { MODELS, allow, closed, models, nameOf, remember } from "../switches.mjs";
@@ -13,7 +16,7 @@ import { failures, runners } from "../tests.mjs";
 
 const NOW = Date.parse("2026-12-26T07:00:00Z"), WEEK = "초기화 2026-12-31T15:00:00.000Z";
 function fake() {
-  const gh = { log: [], comments: [], async patch() {}, async label(_, add) { gh.log.push(...add); }, async dispatch(_, i) { gh.log.push(`run ${i.phase}`); },
+  const gh = { log: [], comments: [], async patch() {}, async label(_, add) { gh.log.push(...add); }, async dispatch(i) { gh.log.push(`run ${i.phase}`); },
     async post(_, b) { gh.comments.push({ id: gh.comments.length + 1, user: { login: "me" }, body: b.body }); return { id: gh.comments.length }; }, say: (n, b) => gh.post("", { body: `🤖 ${b}` }) };
   return gh;
 }
@@ -82,6 +85,17 @@ test("상황판 스위치와 주간 잠금", async () => {
   assert.match(await closed(gh, {}, NOW), /60%가 잠금 60%/);
   assert.match(await closed(gh, off, NOW), /모두 껐어요/);
   assert.equal(await closed({ get: async () => { throw new Error("못 읽음"); } }, {}, NOW), null);
+});
+test("AI가 띄워 둔 것이 남아 있거나 끄라는 말을 안 들어도, 자리는 끝나고 그때까지의 기록은 남는다", async () => {
+  const run = (sh, minutes) => start("bash", ["-c", `echo '{"a":1}'; ${sh}`], "", { minutes, each: () => true }), t0 = Date.now();
+  const [left, deaf] = await Promise.all([run("sleep 60 & exit 0", 1), run("trap '' TERM; for i in $(seq 60); do sleep 1; done", 0.01)]);
+  assert.deepEqual([left.code, left.events, deaf.code, deaf.events], [0, [{ a: 1 }], null, [{ a: 1 }]]); assert.ok(Date.now() - t0 < 20_000);
+});
+test("GitHub가 잠깐 안 될 때: 라벨은 붙을 때까지 다시 해 보고 붙은 다음에 뗀다. 댓글과 깨우기는 두 번 하지 않는다", async () => {
+  const said = [], fetchFn = async (url, { method }) => { said.push(`${method} ${url.split("/").at(-1)}`); return new Response("{}", { status: said.length < 3 ? 502 : 200 }); };
+  const gh = github({ repo: "me/r", read: "x", write: "x", fetchFn, waits: [1, 1] });
+  await gh.label(1, ["orch:human"], ["orch:run"]); assert.deepEqual(said, ["POST labels", "POST labels", "POST labels", "DELETE orch%3Arun"]);
+  said.length = 0; await assert.rejects(gh.say(1, "a"), /502/); assert.equal(said.length, 1);
 });
 test("시험을 어떻게 돌리는지는 그 저장소의 npm test에서 읽는다", () => {
   assert.deepEqual(runners({ scripts: { test: "npm run test:node && python3 -m pytest -q -n auto tests", "test:node": "node --experimental-strip-types --test tests/*.test.mjs", "test:db": "node --test tests/db/*.mjs" } }),

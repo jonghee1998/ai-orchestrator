@@ -24,14 +24,14 @@ runs:
       shell: bash
       run: echo "ORCH=$GITHUB_ACTION_PATH" >> "$GITHUB_ENV"
     # Codex 로그인. 열쇠(CODEX_AUTH_KEY)를 AI를 부르는 단계와 나눠 둔다. 새로 받는 것(FRESH)은 한 번에 하나만 도는 desk에서만.
-    - if: inputs.run == 'login' && env.FRESH != 'true'
+    - if: inputs.run == 'login' && env.ORCH_LOGIN != 'false' && env.FRESH != 'true'
       uses: actions/cache@v4
       with: { path: ~/.orch-codex, key: "orch-codex-0.177.1-${{ runner.os }}-${{ runner.arch }}" }
-    - if: inputs.run == 'login'
+    - if: inputs.run == 'login' && env.ORCH_LOGIN != 'false'
       uses: actions/cache/restore@v4
       with: { path: ~/.orch/codex-auth.enc, key: codex-auth-latest, restore-keys: codex-auth- }
     - id: login
-      if: inputs.run == 'login'
+      if: inputs.run == 'login' && env.ORCH_LOGIN != 'false'
       shell: bash
       run: node "$GITHUB_ACTION_PATH/codex.mjs" login
       env: { CODEX_CLI: 0.177.1 }

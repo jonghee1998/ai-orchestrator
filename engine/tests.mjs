@@ -68,7 +68,9 @@ export function runTests(tests, cwd, minutes = MINUTES) {
     if (!mine.length) continue;
     const [cmd, args] = r.tool === "node" ? ["node", [...r.flags, "--test", ...mine]] : ["python3", ["-m", "pytest", "-q", ...r.flags, ...mine]];
     const env = { ...process.env, ...ONE_THREAD, CI: "1", READ_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN: "", NODE_TEST_CONTEXT: undefined };
-    const x = spawnSync(cmd, args, { cwd, encoding: "utf8", timeout: Math.max(1000, end - Date.now()), maxBuffer: 1 << 26, env });
+    const run = (c, a) => spawnSync(c, a, { cwd, encoding: "utf8", timeout: Math.max(1000, end - Date.now()), maxBuffer: 1 << 26, env });
+    let x = run(cmd, args);
+    if (x.status && /Cannot find (package|module)/.test(x.stdout + x.stderr) && !fs.existsSync(path.join(cwd, "node_modules"))) { run("npm", ["ci", "--no-audit", "--no-fund"]); x = run(cmd, args); }   // 파이썬 일이라 미리 안 깐 부품을 쓰는 시험
     if (x.error?.code === "ETIMEDOUT") continue;
     for (const t of mine) open.delete(t);
     if (x.status !== 0) {

@@ -10,7 +10,7 @@ need() {   # need <이름> <분> <명령...> : 한 번 더 해 보고, 그래도
   printf '{"why":"부품(%s)을 깔지 못함"}' "$what" > "$RUNNER_TEMP/out/result.json"
   exit 1
 }
-if [ -f package-lock.json ]; then need npm 8 npm ci --no-audit --no-fund; fi
+if [ -f package-lock.json ] && [ "${ORCH_NPM:-}" != false ]; then need npm 8 npm ci --no-audit --no-fund; fi
 if [ "${PYTHON:-}" = true ] && [ -f requirements.txt ]; then
   venv="$HOME/.orch-venv"
   if ! [ -f "$venv/ok" ]; then
@@ -20,7 +20,4 @@ if [ "${PYTHON:-}" = true ] && [ -f requirements.txt ]; then
   fi
   echo "$venv/bin" >> "$GITHUB_PATH"; echo "VIRTUAL_ENV=$venv" >> "$GITHUB_ENV"
 fi
-if [ "${BROWSER:-}" = true ]; then
-  if ! [ -d node_modules/@playwright/test ]; then need 화면도구 5 npm install --no-save --no-package-lock @playwright/test@1.66.0; fi
-  need 크롬 16 bash "$(dirname "$0")/browser.sh" chromium
-fi
+if [ "${BROWSER:-}" = true ]; then need 크롬 16 bash "$(dirname "$0")/browser.sh" chromium; fi

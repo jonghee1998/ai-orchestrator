@@ -44,7 +44,7 @@ const OK = new Set(["allowed", "allowed_warning"]);
 const AUTH = /oauth token (has )?expired|invalid (api key|bearer token|x-api-key)|authentication_error|please run \/login|token (has been |was )?revoked/i;
 /** 실행 기록에서 결과·한도가 풀리는 때·로그인 거절을 읽는다. 8일보다 먼 때는 잘못 읽은 값으로 본다. */
 export function readRun(events, now = Date.now()) {
-  const out = { ok: false, cut: true, more: false, session: null, until: null, auth: false, text: "" };
+  const out = { ok: false, more: false, session: null, until: null, auth: false, text: "" };
   for (const e of events) {
     if (e.session_id) out.session = e.session_id;
     if (e.type === "rate_limit_event" && e.rate_limit_info) {
@@ -53,9 +53,7 @@ export function readRun(events, now = Date.now()) {
       out.until = !i.status || OK.has(String(i.status)) ? null : shut.length ? Math.max(...shut) : i.resetsAt * 1000 || null;
     }
     if (e.type === "result") {
-      out.ok = !e.is_error; out.cut = false; out.more = e.subtype === "error_max_turns"; out.text = String(e.result ?? "");
-      const old = e.is_error && /usage limit[^|]*\|(\d{9,11})/i.exec(out.text);
-      if (old) out.until = Number(old[1]) * 1000;
+      out.ok = !e.is_error; out.more = e.subtype === "error_max_turns"; out.text = String(e.result ?? "");
       if (e.is_error && AUTH.test(out.text)) out.auth = true;
       if (!e.is_error) out.until = null;
     }
@@ -64,8 +62,8 @@ export function readRun(events, now = Date.now()) {
   return out;
 }
 
-export async function claude(mode, prompt, { model = models(mode)[0], resume, minutes, cwd, bin = "claude" } = {}) {
-  const m = meter(), { code, events, err } = await start(bin, args(mode, model, resume), prompt, { cwd, minutes, pass: ["CLAUDE_CODE_OAUTH_TOKEN", "PLAYWRIGHT_BROWSERS_PATH"],
+async function claude(mode, prompt, { model, resume, minutes }) {
+  const m = meter(), { code, events, err } = await start("claude", args(mode, model, resume), prompt, { minutes, pass: ["CLAUDE_CODE_OAUTH_TOKEN", "PLAYWRIGHT_BROWSERS_PATH"],
     set: { DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_PROMPT_CACHE_TTL: "5m", BASH_DEFAULT_TIMEOUT_MS: COMMAND_MS, BASH_MAX_TIMEOUT_MS: COMMAND_MS },
     each: (e) => { if (m.add(e)) keep(m); if (e.type === "stream_event") return false; show(e, m); return true; } });
   const r = readRun(events);
@@ -90,7 +88,7 @@ export async function talk(mode, prompt, file, { resume, minutes, wrap, look, ru
   }
 }
 /**
- * 낼 파일이 나올 때까지 한 모델과 같은 대화를 잇는다. 시간이 다 되어 가면 본 데까지 적게 한다. → { until, auth, shut, session, cut, missing, quit }
+ * 낼 파일이 나올 때까지 한 모델과 같은 대화를 잇는다. 시간이 다 되어 가면 본 데까지 적게 한다. → { until, auth, shut, session, missing, quit }
  * 턴이 다 됐는지, 시간이 다 됐는지, 안 내고 끝냈는지(quit)는 여기서만 다룬다. 턴이 모자라면 더 하면 되지만, 스스로 끝내기를 STUCK번 잇고 만든 것(look)도 그대로면 더 불러도 같다.
  */
 async function stay(mode, prompt, file, { model, resume, minutes, wrap = "", look = () => "", run }) {
