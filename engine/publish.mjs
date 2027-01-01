@@ -6,7 +6,7 @@ import { OUT, pay } from "./meter.mjs";
 import { few, goOn, passed, say, take } from "./next.mjs";
 import { gate, git, lay, readJson, restore } from "./gate.mjs";
 import { remember } from "./switches.mjs";
-import { scan } from "./secrets.mjs";
+import { ADDED, scan } from "./secrets.mjs";
 import { LABEL, ask, branchOf, did, mark, note, saveState, unmake } from "./state.mjs";
 import { n, owner, out, load, answersOf, toReview } from "./seat.mjs";
 
@@ -31,7 +31,7 @@ export async function publish() {
   }
   const g = gate({ card, answers: before, done: { ...done, answers: r?.answers ?? done.answers }, base, tests: false });
   restore(base, g.outside);
-  const hits = scan(git(["diff", "--cached", "--unified=0", base]));
+  const hits = scan(git([...ADDED, "--cached", base]));
   if (hits.length) return ask(gh, n, s, "stop", `비밀값이나 개인정보처럼 보이는 것이 있어 올리지 않았어요: ${hitWords(hits)}`, LABEL.human, { go: "그대로 다시 만들려면" });
   const files = git(["diff", "--cached", "--name-only", base]).split("\n").filter(Boolean);
   if (files.length) {

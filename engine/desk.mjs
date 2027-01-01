@@ -47,8 +47,9 @@ export async function desk(gh, { owner, now = Date.now(), log = console.log }) {
   const runs = [...new Map(listed.flatMap((r) => r.workflow_runs).map((r) => [r.id, r])).values()];
   const cards = [];
   for (const i of [...seen.values()].sort((a, b) => a.number - b.number)) {
-    const comments = await gh.all(`/issues/${i.number}/comments`);
-    cards.push({ n: i.number, issue: i, comments, open: i.state === "open", labels: i.labels.map((l) => l.name), state: readState(comments, owner), runs: runs.filter((r) => Number(runName.exec(r.display_title)?.[1]) === i.number) });
+    const comments = await gh.all(`/issues/${i.number}/comments`), state = readState(comments, owner);
+    const { labels } = state?.phase === "ask" ? await gh.get(`/issues/${i.number}`) : i;   // 목록을 읽은 뒤에 여쭌 것이면 목록의 라벨은 그 물음의 답이 아니다
+    cards.push({ n: i.number, issue: i, comments, open: i.state === "open", labels: labels.map((l) => l.name), state, runs: runs.filter((r) => Number(runName.exec(r.display_title)?.[1]) === i.number) });
   }
   for (const c of cards) { const active = c.runs.filter((r) => r.status !== "completed"); c.active = active.length ? active : null; }
   for (const c of cards) {

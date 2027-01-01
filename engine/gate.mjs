@@ -5,7 +5,7 @@ import path from "node:path";
 import { inCard } from "./card.mjs";
 import { MADE, refresh } from "./explain.mjs";
 import { notOnlyLook } from "./look.mjs";
-import { BEYOND, ENGINE_FILE, EXAMPLES, FIGURE_FILE, MEMO_FILE, PROTECTED, STORE_FILE, TEST_FILE, needed, route } from "./scope.mjs";
+import { BEYOND, ENGINE_FILE, EXAMPLES, FIGURE_FILE, MEMO_FILE, PROTECTED, QUESTIONS, STORE_FILE, TEST_FILE, needed, route } from "./scope.mjs";
 import { linked, runTests } from "./tests.mjs";
 
 export const git = (args, { cwd, input, ok = false } = {}) => {
@@ -30,8 +30,8 @@ export function outside(files, card, done, answers) {
 
 const countTests = (diff) => (diff.match(/^[+-]\s*(?:(?:test|it)(?:\.\w+)?\(|(?:async\s+)?def test_)/gm) ?? []).reduce((n, l) => n + (l[0] === "+" ? 1 : -1), 0);
 
-/** done.json의 네 답: 아니오 → 예로만. */
-export const raise = (answers, done) => Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, v || done?.answers?.[k] === true]));
+/** 네 답: 아니오 → 예로만. 도중에 카드를 고쳐 답이 안 읽히면 모르는 것이라 예로 본다. */
+export const raise = (answers, done) => Object.fromEntries(QUESTIONS.map(({ key: k }) => [k, (answers[k] ?? true) || done?.answers?.[k] === true]));
 
 function formProblems(card, answers, done) {
   if (!done) return ["`.orch/done.json`이 없거나 JSON이 아니에요"];
@@ -55,10 +55,10 @@ export function gate({ card, answers: before, done, base, cwd = process.cwd(), t
   const problems = [], add = (kind, ...texts) => problems.push(...texts.map((text) => ({ kind, text }))), figure = refresh(cwd), files = changed(base, cwd), out = { files, look: null, stop: null, open: [] };
   let answers = raise(before, done);
   add("구조 그림", ...figure);
-  if (done?.stop) return { ...out, answers, problems, outside: [], stop: String(done.stop) };
+  const outs = outside(files, card, done, answers);
+  if (done?.stop) return { ...out, answers, problems, outside: outs, stop: String(done.stop) };
   add("적은 것", ...formProblems(card, answers, done));
   if (!files.length) add("적은 것", "바뀐 파일이 없어요");
-  const outs = outside(files, card, done, answers);
   if (outs.length) add(OUTSIDE, `${outs.slice(0, 10).join(", ")}를 바꿨어요. 원래대로 되돌린다. ${BEYOND}`);
   const inside = files.filter((f) => !outs.includes(f));
   if (!answers.store && inside.some((f) => STORE_FILE.test(f) && !TEST_FILE.test(f))) answers.store = true;

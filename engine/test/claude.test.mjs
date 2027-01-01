@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -8,6 +9,8 @@ import { PRICE, keep, meter, pay, spentOf } from "../meter.mjs";
 import { artifactName, summarizeTokens } from "../../scripts/orch/tokens.mjs";
 import { PRICE as OLD } from "../../scripts/speed.mjs";
 import { notOnlyLook } from "../look.mjs";
+
+let hasTs = true; try { createRequire(path.resolve("package.json")).resolve("typescript"); } catch { hasTs = false; }
 
 const NOW = 1_800_000_000_000, sec = NOW / 1000;
 const limit = (status, resetsAt, unifiedWindows) => ({ type: "rate_limit_event", rate_limit_info: { status, resetsAt, unifiedWindows } });
@@ -66,4 +69,8 @@ test("명령 막기: 지우기·옮기기·올리기는 어디에도 없고, 검
 test("겉만: 스타일 파일만이면 예, 가릴 수 없으면 아니오", () => {
   assert.equal(notOnlyLook([{ file: "a.css", before: "a", after: "b" }]), null);
   assert.match(notOnlyLook([{ file: "a.mjs", before: "a", after: "b" }]), /가릴 수 없음/);
+});
+test("겉만: 단추를 폼 밖으로 옮긴 것은 겉만이 아니다", { skip: !hasTs && "typescript를 안 깐 자리" }, () => {
+  const page = (a, b) => `export const A = () => <div><form onSubmit={send}>${a}</form>${b}</div>;\n`, see = (after) => notOnlyLook([{ file: "a.tsx", before: page("<button>보내기</button>", ""), after }]);
+  assert.ok(see(page("", "<button>보내기</button>"))); assert.equal(see(page("<button className=\"b\">보내기</button>", "")), null);
 });

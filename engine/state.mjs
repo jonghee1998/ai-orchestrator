@@ -6,6 +6,8 @@ export const LABEL = { go: "orch:go", run: "orch:run", done: "orch:done", human:
 export const branchOf = (n) => `orch/card-${n}`;
 /** 카드가 있을 수 있는 단계 모두. */
 export const PHASES = ["make", "check", "settle", "ask", "done", "cancelled"];
+/** 자리가 일하는 단계인가. 여쭙고 기다리거나 끝난 작업은 누가 옛 실행을 다시 돌려도 나아가지 않는다. */
+export const working = (s) => PHASES.slice(0, 3).includes(s?.phase);
 export const newState = (now) => ({ v: 1, phase: "make", round: 1, t0: now, waited: 0, cost: 0, ok: {}, log: [] });
 
 /** 엔진이 쓴 댓글만 믿는다(공개 저장소라 누구나 같은 모양의 댓글을 달 수 있다). */
@@ -61,7 +63,7 @@ const howTo = (go) => `${go} \`${LABEL.go}\`, 답이나 고칠 것이 있으면 
 /** 사용자에게 여쭙고 멈춘다. then: 말없이 이어 가라고 하시면 갈 단계(말씀이 있으면 언제나 만들기다). go: 이어 가라는 답의 뜻이 이 물음에서만 다를 때. what: AI가 물은 것(이어 가라고만 하셔도 다음 AI가 그 답을 안다). */
 export async function ask(gh, n, s, kind, text, label = LABEL.human, { then = "make", go = GO[kind], what } = {}) {
   if (!ASKS.includes(kind)) throw new Error(`모르는 물음: ${kind}`);
-  await gh.label(n, [], [LABEL.go, LABEL.photoOk]);   // 먼저 뗀다: 앞서 붙은 라벨이 이 물음의 답으로 읽히면 안 된다
+  await gh.label(n, [], [LABEL.go, LABEL.photoOk]);   // 먼저 뗀다: 앞서 붙은 라벨이 이 물음의 답으로 읽히면 안 된다.
   s.phase = "ask"; s.ask = { kind, at: Date.now(), then, ...(what && { what }) };
   note(s, `여쭤봄: ${text.split("\n")[0]}`);
   await gh.say(n, `${text}\n\n${howTo(go)}`);

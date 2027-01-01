@@ -260,6 +260,24 @@ test("보다 만 판정은 그 코드에만 쓴다", () => {
   const go = (code) => { const w = world({ ...START, state: at({ phase: "settle", sha: "y", code: "y", pr: 5, done: DONE, lines: {} }) }); w.leave("result.json", { end: "done", verdict: { ...FOUND, code, findings: [] } }); assert.ok(w.step("settle", { env: { PHASE: "check" } }).ok); return w; };
   assert.ok(!go("x").state.merged); assert.equal(go("x").state.phase, "check"); assert.ok(go("y").state.merged);
 });
+test("여쭙고 기다리거나 끝난 작업은 옛 실행을 다시 돌려도 나아가지 않는다", () => {
+  for (const phase of ["ask", "cancelled", "done"]) for (const name of ["make", "publish", "review", "settle"]) {
+    const w = world({ ...START, state: at({ phase, ask: { kind: "final", then: "settle", at: 1 }, sha: "x", code: "x", pr: 5, done: DONE, lines: {}, seen: { review: "x", final: "x" } }) });
+    w.leave("result.json", { end: "done", verdict: { ...FOUND, findings: [] } });
+    const r = w.step(name, { env: { PHASE: "settle", WHO: "1" }, ai: [GOODS, PASS] }); assert.ok(r.ok, r.text); assert.deepEqual([w.hub.log, w.state.phase, w.state.merged], [[], phase, undefined], `${phase} ${name}`);
+  }
+});
+test("판정은 이 자리의 AI가 쓴 것만 받고, 모양을 달리 적어도 지적과 못 본 것이 사라지지 않는다", () => {
+  const state = at({ phase: "check", sha: "x", code: "x", done: DONE, answers: { do: true } }), verdict = (o) => write(".orch/verdict.json", JSON.stringify({ findings: [], notes: [], ...o }));
+  const w = world({ ...START, files: { ...files, ".orch/verdict.json": JSON.stringify({ findings: [], notes: [], unseen: [] }) }, state }); w.step("review", { env: { WHO: "1" }, ai: Array(9).fill("1") });
+  assert.notEqual(w.out("result.json").end, "done", "저장소에 있던 판정을 받음");
+  const u = world({ ...START, state }); u.step("review", { env: { WHO: "1" }, ai: [verdict({ unseen: "환불 쪽" }), verdict({})] });
+  assert.deepEqual([u.out("result.json").end, u.out("result.json").verdict.unseen], ["more", ["환불 쪽"]]);
+  for (const f of [{ reason: "동작", where: "a:1", what: "안 됨" }, { where: "a:1", what: "안 됨" }, "a:1 안 됨"]) {
+    const s = world({ ...START, state: at({ phase: "settle", sha: "x", code: "x", pr: 5, done: DONE, lines: {} }) }); s.leave("result.json", { end: "done", verdict: { ...FOUND, findings: [f] } });
+    assert.ok(s.step("settle", { env: { PHASE: "check" } }).ok); assert.deepEqual([s.state.phase, s.state.merged], ["make", undefined]); assert.match(s.state.findings[0].text, /안 됨/);
+  }
+});
 /** 자리가 끝나는 모양(next.mjs의 ENDS)마다, 만들기와 검수가 같은 것을 남기고 같은 일이 일어나나. */
 const rejected = `console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${Math.round(Date.now() / 1000) + 3600} } })); process.exit(1);`;
 const STOPS = { limit: [rejected, 1, "", /사용량 한도/], login: [`console.log(JSON.stringify({ type: "result", is_error: true, session_id: "s", result: "OAuth token has expired" })); process.exit(1);`, 1, "ask", /Claude 로그인이 거절됐어요[^]*setup-token/],

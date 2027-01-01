@@ -9,7 +9,7 @@ import { raise } from "./gate.mjs";
 import { paused } from "./switches.mjs";
 import { hide } from "./secrets.mjs";
 import { halted } from "./desk.mjs";
-import { did, readState } from "./state.mjs";
+import { did, readState, working } from "./state.mjs";
 
 export const n = Number(process.env.ISSUE || 0), owner = process.env.GITHUB_REPOSITORY_OWNER;
 export const out = (o, to = process.env.GITHUB_OUTPUT) => { for (const [k, v] of Object.entries(o)) { console.log(`${k}=${v}`); if (to) fs.appendFileSync(to, `${k}=${v}\n`); } };
@@ -22,7 +22,7 @@ export async function load(gh) {
   const state = readState(await gh.all(`/issues/${n}/comments`), owner);
   const { card } = parseCard(issue.title, issue.body);
   const labels = issue.labels.map((l) => l.name);
-  return { issue, card, state, labels, stopped: !!halted({ labels, open: issue.state === "open", state }) || paused() };
+  return { issue, card, state, labels, stopped: !working(state) || !!halted({ labels, open: issue.state === "open", state }) || paused() };
 }
 export const answersOf = (card, s) => raise(card.answers, { answers: s?.answers });
 

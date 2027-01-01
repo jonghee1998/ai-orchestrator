@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { gate, git, lay, restore } from "../gate.mjs";
+import { gate, git, lay, raise, restore } from "../gate.mjs";
 import { linked, runTests, tail } from "../tests.mjs";
 import { say } from "../next.mjs";
 import { parseCard } from "../card.mjs";
@@ -11,7 +11,7 @@ import { cardCheckPrompt, makePrompt, reviewPrompt } from "../prompts.mjs";
 import { CHECKS, EXAMPLES, PROTECTED } from "../scope.mjs";
 import { REVIEWS } from "../switches.mjs";
 import { CARD } from "./fixture.mjs";
-import { RULES, hide, hideLines, scan, spots } from "../secrets.mjs";
+import { ADDED, RULES, hide, hideLines, scan, spots } from "../secrets.mjs";
 
 const NO = { see: false, do: false, store: false, risk: false };
 function repo() {
@@ -92,6 +92,9 @@ test("만드는 AI는 네 답을 예로만 바꾼다", () => {
   const g = go(r, card(["src/add.mjs"], { do: true }), { ...DONE, answers: { see: true, do: false, risk: true } });
   assert.deepEqual([g.answers.see, g.answers.do], [true, true]); assert.match(g.stop, /되돌리기 어려운 것/);
 });
+test("도중에 카드를 고쳐 네 답이 안 읽히면, 모르는 것은 예로 본다", () => {
+  assert.deepEqual([raise({}), raise({ ...NO, store: undefined }, { answers: { see: true } })], [{ see: true, do: true, store: true, risk: true }, { ...NO, see: true, store: true }]);
+});
 test("카드의 예는 수로 센다: 이름을 달리 적었다고 되돌리지 않고, 빠지면 되돌린다", () => {
   const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => b + a;\n");
   const c = { ...card(["src/add.mjs"], { do: true }), examples: [{ kind: "바뀜" }, { kind: "바뀜" }, { kind: "없을 때" }] }, told = (...k) => go(r, c, { examples: k.map(ex) }).problems;
@@ -107,6 +110,19 @@ test("만들기, 검수, 명세 점검은 같은 기준을 한 번씩 받고, �
   for (const t of [make, told]) for (const w of [EXAMPLES["없을 때"].what, EXAMPLES["다른 곳"].what, ...PROTECTED]) assert.ok(t.includes(w), w);
 });
 test("카드와 실제가 다르면 멈춘다", () => { const r = repo(); assert.equal(go(r, card(["src/add.mjs"], { do: true }), { stop: "지금 값이 달라요" }).stop, "지금 값이 달라요"); });
+test("물으며 멈춰도 카드 밖 파일은 되돌린다", () => {
+  const r = repo(); r.put(".github/workflows/x.yml", "a\n"); r.put("src/add.mjs", "export const add = 1;\n");
+  assert.deepEqual(go(r, card(["src/add.mjs"], { do: true }), { stop: "물음", extra: [{ path: ".github/workflows/x.yml", why: "필요" }] }).outside, [".github/workflows/x.yml"]);
+});
+test("이름이 한글인 시험도 이어진 시험으로 돌린다", () => {
+  const r = repo(); r.put("test/더하기.test.mjs", 'import "../src/add.mjs";\n'); assert.ok(linked(["src/add.mjs"], r.cwd).includes("test/더하기.test.mjs"));
+});
+test("바이너리로 보이거나 차이를 안 보이게 해 둔 파일의 비밀값도 찾고, 숫자로 적은 것도 가린다", () => {
+  const r = repo(), key = "ghp_" + "a".repeat(36); r.put("b.dat", `\0\0\n${key}\n`); r.put("c.txt", `${key}\n`); r.put(".gitattributes", "c.txt -diff\n"); git(["add", "-A"], { cwd: r.cwd });
+  assert.deepEqual(scan(git([...ADDED, "--cached", r.base], { cwd: r.cwd })).map((h) => h.file), ["b.dat", "c.txt"]);
+  const o = { phone: Number("10" + "12345678"), card: Number("4111" + "111111111111"), t0: 1767312000000, usd: 1.25 }, h = hide(o);
+  assert.match(h.card, /가림/); assert.deepEqual([h.t0, h.usd], [o.t0, o.usd]);
+});
 test("비밀값과 개인정보를 찾고, 값은 돌려주지 않는다", () => {
   const d = (l) => `+++ b/a.js\n@@ -0,0 +5 @@\n+${l}`;
   for (const [l, name] of [["const k = 'ghp_" + "a".repeat(36) + "'", "비밀 열쇠"], ["-----BEGIN RSA PRIVATE KEY-----", "비밀 열쇠"], ["전화 010-1234-5678", "휴대폰 번호"], ["postgres://u:s3cretpass@db.host/x", "비밀번호가 든 주소"], ["합계 1,250,000원", "금액(원)"]])   // pii-allow

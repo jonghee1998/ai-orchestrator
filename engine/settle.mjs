@@ -31,8 +31,8 @@ export async function settle() {
   const verdict = need ? begun(s) : { findings: [], notes: [], unseen: [] };
   if (!whole(verdict)) return take(gh, n, s, got && { ...got, left: verdict?.unseen }, { phase: "check", name: "검수" });
   delete s.verdict;   // 끝까지 본 것은 아래에서 지적이나 통과로 남는다
-  const findings = verdict.findings.filter((f) => CHECKS[f?.reason]).map((f) => ({ kind: CHECKS[f.reason].name, text: `${f.where ?? ""} ${f.what}` }));
-  s.notes = [...(s.notes ?? []), ...(verdict.notes ?? []), ...verdict.findings.filter((f) => !CHECKS[f?.reason]).map((f) => f?.what)].filter(Boolean).map((x) => String(x).slice(0, 300)).slice(-12);
+  const findings = verdict.findings.map((f) => ({ kind: CHECKS[f?.reason]?.name ?? "검수 지적", text: `${f?.where ?? ""} ${f?.what ?? JSON.stringify(f)}` }));   // 참고는 notes에 적게 했으니, 번호를 달리 적었어도 지적은 지적이다
+  s.notes = [...(s.notes ?? []), ...(verdict.notes ?? [])].filter(Boolean).map((x) => String(x).slice(0, 300)).slice(-12);
   if (need && !findings.length) mark(s, "review");
   if (need) note(s, findings.length ? `검수에서 ${findings.length}개로 돌아옴: ${[...new Set(findings.map((f) => f.kind))].join(", ")} · ${verdict.by}` : `검수 통과 · ${verdict.by}`);
   const ci = await waitCi(gh, s, findings.length ? 0 : end), failed = ci.ok === false;   // 돌려보낼 것이 있으면 자동 검사를 기다리지 않는다

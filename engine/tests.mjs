@@ -38,7 +38,7 @@ const calls = (f) => {
 };
 /** 바뀐 시험 파일과, 바뀐 코드를 부르거나 읽는 시험 파일. 바뀐 시험이 먼저다. */
 export function linked(files, cwd) {
-  const all = execFileSync("git", ["ls-files", "-c", "-o", "--exclude-standard"], { cwd, encoding: "utf8", maxBuffer: 1 << 26 }).split("\n")
+  const all = execFileSync("git", ["ls-files", "-z", "-c", "-o", "--exclude-standard"], { cwd, encoding: "utf8", maxBuffer: 1 << 26 }).split("\0")
     .filter((f) => RUN_FILE.test(f) && fs.existsSync(path.join(cwd, f)));
   const code = files.filter((f) => !RUN_FILE.test(f) && CODE_FILE.test(f)).map(calls);
   const says = (t) => { const text = fs.readFileSync(path.join(cwd, t), "utf8"); return code.some((c) => c.test(text)); };
@@ -82,9 +82,9 @@ export function runTests(tests, cwd, minutes = MINUTES) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  const cwd = process.cwd(), git = (...a) => execFileSync("git", a, { cwd, encoding: "utf8" }).split("\n").filter(Boolean);
+  const cwd = process.cwd(), git = (...a) => execFileSync("git", a, { cwd, encoding: "utf8" }).split(/[\0\n]/).filter(Boolean);
   const asked = process.argv.slice(2), base = git("merge-base", "HEAD", "origin/main")[0];
-  const picked = asked.length ? asked : linked([...new Set([...git("diff", "--name-only", base), ...git("ls-files", "-o", "--exclude-standard")])], cwd);
+  const picked = asked.length ? asked : linked([...new Set([...git("diff", "--name-only", "-z", base), ...git("ls-files", "-z", "-o", "--exclude-standard")])], cwd);
   const t0 = Date.now(), { failed, open } = runTests(picked, cwd);
   console.log(failed.length ? failed.join("\n\n") : `실패 없음(${picked.length - open.length}개 파일, ${Math.round((Date.now() - t0) / 1000)}초)`);
   if (open.length) console.log(`아직 안 끝남(자동 검사가 끝까지 봄): ${open.join(", ")}`);

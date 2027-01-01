@@ -1,6 +1,7 @@
 // 커밋 하나에 GitHub가 돌린 것을 보는 단 한 곳: 합치기 전의 자동 검사, 견줄 main의 사진, 합친 뒤의 배포.
 import path from "node:path";
 import { WORKFLOW } from "./gh.mjs";
+import { hide } from "./secrets.mjs";
 import { failures, tail } from "./tests.mjs";
 
 /** 합친 커밋에 있어야 할 배포가 이만큼(분) 지나도 안 붙으면 확인하지 못한 것으로 본다. */
@@ -36,7 +37,7 @@ export async function waitCi(gh, { sha, pr }, end) {
     return { open: "자동 검사가 도중에 끊겨 끊긴 것만 다시 돌림", size, run: run.id };
   }
   const bad = all.filter((j) => j.conclusion === "failure"), logs = await Promise.all(bad.map((j) => gh.get(`/actions/jobs/${j.id}/logs`, { raw: true }).then((b) => b.toString().replace(/^\S+Z /gm, ""), () => "기록을 못 읽음")));
-  return { ok: false, run: run.id, names: bad.map((j) => j.name), failed: [...new Set(logs.flatMap(failures))], log: bad.slice(0, 3).map((j, i) => `[${j.name}]\n${tail(logs[i], 2000)}\n`).join("") };
+  return { ok: false, run: run.id, names: bad.map((j) => j.name), failed: [...new Set(logs.flatMap(failures))], log: hide(bad.slice(0, 3).map((j, i) => `[${j.name}]\n${tail(logs[i], 2000)}\n`).join("")) };
 }
 
 /** PR을 합친다. 지금 낸 커밋(sha)과 같을 때만. → { merged: 커밋 } 또는 main이 바뀌어 다시 얹어야 하면 { moved }, main은 그대로인데 거절하면 { refused: 까닭 } */

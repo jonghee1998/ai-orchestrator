@@ -12,8 +12,9 @@ export async function review() {
   const { card, state: s } = await load(github()), base = git(["merge-base", "origin/main", "HEAD"]).trim();
   fs.mkdirSync(".orch", { recursive: true });
   const file = ".orch/verdict.json", had = begun(s);   // 앞서 본 데까지는 다시 보지 않는다
-  const seats = (id) => (had ? [Object.keys(CHECKS)] : REVIEWS[company(id)]), list = (x) => (Array.isArray(x) ? x : []), parts = had ? [{ ...had, unseen: [] }] : [];
+  const seats = (id) => (had ? [Object.keys(CHECKS)] : REVIEWS[company(id)]), list = (x) => [x ?? []].flat(), parts = had ? [{ ...had, unseen: [] }] : [];
   let who = models("review"), i = 0, passed = "", r, v;
+  fs.rmSync(file, { force: true });   // 판정은 이 자리의 AI가 쓴 것뿐이다
   do {
     r = await talk("review", (id) => reviewPrompt(card, { ...s, answers: answersOf(card, s) }, seats(id)[i], { base, unseen: had?.unseen }), file, { who, minutes: left("review"), wrap: wrapPrompt(file, 'findings와 notes에는 지금까지 확인한 것만, "unseen": ["아직 못 본 것"]에는 남은 것을') });
     v = readJson(file); fs.rmSync(file, { force: true }); passed ||= r.passed; who = who.slice(who.indexOf(r.by));   // 막힌 회사는 다시 부르지 않는다

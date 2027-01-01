@@ -7,6 +7,7 @@ import { stuck, track } from "./next.mjs";
 import { codex, logout } from "./codex.mjs";
 import { company, isClaude, models, nameOf } from "./switches.mjs";
 import { MINUTES } from "./tests.mjs";
+import { hide } from "./secrets.mjs";
 import { ends } from "./week.mjs";
 
 const READ = ["Read", "Glob", "Grep", "LS"];
@@ -69,7 +70,7 @@ async function claude(mode, prompt, { model, resume, minutes }) {
     set: { DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_PROMPT_CACHE_TTL: "5m", BASH_DEFAULT_TIMEOUT_MS: COMMAND_MS, BASH_MAX_TIMEOUT_MS: COMMAND_MS },
     each: (e) => { if (m.add(e)) keep(m); if (e.type === "stream_event") return false; show(e, m); return true; } });
   const r = readRun(events, code);
-  if (!r.ok) console.log(`[claude] 끝 코드 ${code} ${err.slice(-300)}`);
+  if (!r.ok) console.log(`[claude] 끝 코드 ${code} ${hide(err).slice(-300)}`);
   return r;
 }
 const RUN = { Claude: claude, Codex: codex };
@@ -116,7 +117,7 @@ function show(e, m) {
   for (const c of Array.isArray(e.message?.content) ? e.message.content : []) {
     if (c.type === "tool_use") { console.log(`[claude] ${c.name}`); began.set(c.id, [Date.now(), String(c.input?.command ?? c.name)]); }
     const [at, what] = began.get(c.type === "tool_result" ? c.tool_use_id : null) ?? [Infinity];
-    if (Date.now() - at > 60_000) console.log(`[claude] ${Math.round((Date.now() - at) / 1000)}초 걸림: ${what.replace(/\s+/g, " ").slice(0, 160)}`);
+    if (Date.now() - at > 60_000) console.log(`[claude] ${Math.round((Date.now() - at) / 1000)}초 걸림: ${hide(what).replace(/\s+/g, " ").slice(0, 160)}`);
   }
   if (e.type === "result") console.log(`[claude] ${e.subtype} ${e.num_turns}번 $${m.total().cost.toFixed(2)}`);
 }

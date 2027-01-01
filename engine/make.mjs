@@ -8,7 +8,7 @@ import { againPrompt, cardCheckPrompt, makePrompt, wrapPrompt } from "./prompts.
 import { OUTSIDE, gate, git, lay, readJson } from "./gate.mjs";
 import { MINUTES } from "./tests.mjs";
 import { company } from "./switches.mjs";
-import { hideLines, scan } from "./secrets.mjs";
+import { ADDED, hideLines, scan } from "./secrets.mjs";
 import { branchOf, did } from "./state.mjs";
 import { n, save, load, answersOf, checksCard } from "./seat.mjs";
 
@@ -31,7 +31,7 @@ export async function make() {
   const diff = () => { git(["add", "-A"]); return git(["diff", "--cached", "--binary", base, ...mine]); }, before = diff();
   const put = (x) => {
     git(["add", "-A"]);
-    const hits = scan(git(["diff", "--cached", "--unified=0", base, ...mine])), done = readJson(".orch/done.json");
+    const hits = scan(git([...ADDED, "--cached", base, ...mine])), done = readJson(".orch/done.json");
     const real = new Map(hits.map((h) => [h.file, fs.readFileSync(h.file)])), left = [...hits.map(hitItem), ...(x.left ?? [])];
     for (const [f, text] of real) fs.writeFileSync(f, hideLines(String(text), hits.filter((h) => h.file === f).map((h) => h.line)));
     save("work.patch", diff());

@@ -26,6 +26,7 @@ function bones(ts, src) {
       if (ts.isJsxText(k)) continue;
       if (!ts.isJsxExpression(k)) screen(k); else if (k.expression && !plain(k.expression)) unit(k.expression);
     }
+    units.push("</>");   // 무엇의 안에 들었나: 단추를 폼 밖으로 옮기면 하는 일이 달라진다
   }
   unit(file);
   return JSON.stringify(units);

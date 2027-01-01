@@ -49,6 +49,7 @@ function fake(issues) {
       let m;
       if ((m = /^\/issues\?state=(\w+)&labels=([^&]+)/.exec(p))) return issues.filter((i) => i.state === m[1] && i.labels.some((l) => l.name === decodeURIComponent(m[2])));
       if ((m = /^\/issues\/(\d+)\/comments/.exec(p))) return comments.get(Number(m[1]));
+      if ((m = /^\/issues\/(\d+)$/.exec(p))) return find(m[1]);
       if (p.includes("/runs?per_page=")) return { workflow_runs: gh.past ?? [] };   // 고르지 않은 최근 목록
       if (p.includes("/runs?status=")) return { workflow_runs: p.includes("in_progress") ? gh.runs ?? [] : [] };
       throw new Error(p);
@@ -132,6 +133,11 @@ test("앞서 붙은 시작 라벨은 새 물음의 답이 되지 않는다", asy
   const seen = [], say = gh.say; gh.say = (n, b) => { seen.push(issues[0].labels.map((l) => l.name)); return say(n, b); };
   await ask(gh, 1, st(), "final", "합칠까요?");
   assert.ok(!seen[0].includes("orch:go"));
+});
+test("목록을 읽은 뒤에 여쭌 물음은, 목록에 남은 시작 라벨로 답한 것이 되지 않는다", async () => {
+  const a = issue(1, CARD, "orch:run", "orch:go"); a.comments = [{ id: 90, user: { login: "me" }, body: render(st({ phase: "ask", ask: { kind: "final", at: NOW, then: "settle" }, sha: "x", code: "x" }), NOW) }];
+  const gh = fake([a]), get = gh.get; gh.get = async (p) => (p === "/issues/1" ? { ...a, labels: [{ name: "orch:human" }] } : get(p));
+  await go(gh); assert.deepEqual(gh.log, []); assert.equal(readState(gh.comments.get(1), "me").phase, "ask");
 });
 test("한 일은 그 일을 마친 코드의 이름으로만 안다: 이름이 바뀌면 모두 안 한 것이다", () => {
   const s = st({ sha: "a" }); assert.equal(did(s, "review"), false);   // 아직 낸 코드가 없음
