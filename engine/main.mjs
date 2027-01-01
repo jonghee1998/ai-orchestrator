@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { github } from "./gh.mjs";
 import { parseCard } from "./card.mjs";
-import { CHECKS, MOST, needsReview, route } from "./scope.mjs";
+import { CHECKS, MOST, PYTHON_FILE, isFolder, needsNpm, needsReview, route } from "./scope.mjs";
 import { PRECHECK, left, startClock, talk } from "./claude.mjs";
 import { mask } from "./codex.mjs";
 import { OUT, pay, spentOf } from "./meter.mjs";
@@ -72,11 +72,11 @@ const steps = {
   /** 만들 자리를 준비할지, 무엇을 깔지. */
   async prep() {
     const { card, state, stopped } = await load(github());
-    const a = answersOf(card, state), some = (paths, kind) => paths.some((p) => kind.test(p) || !/\.[\w-]+$/.test(p));   // 폴더면 무엇이든 있을 수 있다
+    const a = answersOf(card, state), python = (p) => isFolder(p) || PYTHON_FILE.test(p);
     startClock();
-    out({ go: !stopped && !!state, browser: !!a.see, python: some([...card.paths, ...linked(card.paths, ".")], /\.py$/) });   // 바꿀 곳이나 거기 이어진 시험에 파이썬이 있나
-    // 안 쓸 것은 준비하지 않는다. npm 부품: 파이썬과 글만 바꾸는 일(그래도 쓰는 시험이 있으면 tests.mjs가 그때 깐다). Codex 로그인: 만들기 전 점검이 없는 만드는 자리.
-    out({ ORCH_NPM: a.see || some(card.paths.filter((p) => !/^(docs|\.github)\//.test(p)), /\.(?!(py|md)$)\w+$/), ORCH_LOGIN: env.GITHUB_JOB !== "make" || checksCard(a, state) }, env.GITHUB_ENV);
+    out({ go: !stopped && !!state, browser: !!a.see, python: [...card.paths, ...linked(card.paths, ".")].some(python) });   // 바꿀 곳이나 거기 이어진 시험에 파이썬이 있나
+    // 안 쓸 것은 준비하지 않는다. npm 부품: 파이썬과 글만 바꾸는 일(그래도 돌릴 시험이 있으면 tests.mjs가 그때 깐다). Codex 로그인: 만들기 전 점검이 없는 만드는 자리.
+    out({ ORCH_NPM: a.see || card.paths.some(needsNpm), ORCH_LOGIN: env.GITHUB_JOB !== "make" || checksCard(a, state) }, env.GITHUB_ENV);
   },
 
   async make() {

@@ -1,6 +1,8 @@
 // GitHub REST. 읽기는 저장소 토큰, 쓰기는 사용자 토큰(BOT_PAT)으로 한다. 토큰은 로그에 남기지 않는다.
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const API = "https://api.github.com";
+/** 저장소마다 있는 두 실행 파일의 이름: 엔진을 부르는 것과 자동 검사. */
+export const WORKFLOW = { engine: "orch.yml", ci: "ci.yml" };
 
 export function github({ repo = process.env.GITHUB_REPOSITORY, read = process.env.READ_TOKEN, write = process.env.BOT_PAT, fetchFn = fetch, waits = [2000, 8000, 30000] } = {}) {
   async function call(method, path, body, { raw = false, token, missing = false, again = method !== "POST" } = {}) {
@@ -48,7 +50,7 @@ export function github({ repo = process.env.GITHUB_REPOSITORY, read = process.en
     // 실행을 깨우고, 끊긴 자리만 다시 돌리고, 멈추는 것은 저장소 토큰으로(워크플로 권한 actions: write).
     rerun: (id) => gh.post(`/actions/runs/${id}/rerun-failed-jobs`, {}, { token: read }),
     stop: (id) => gh.post(`/actions/runs/${id}/cancel`, {}, { token: read }),
-    dispatch: (inputs) => gh.post("/actions/workflows/orch.yml/dispatches", { ref: "main", inputs }, { token: read }),
+    dispatch: (inputs) => gh.post(`/actions/workflows/${WORKFLOW.engine}/dispatches`, { ref: "main", inputs }, { token: read }),
   };
   return gh;
 }

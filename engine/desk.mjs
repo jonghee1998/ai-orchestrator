@@ -1,11 +1,11 @@
 // 다음에 할 일을 정하는 단 한 곳. 무슨 일로 깨어나든 지금 모습을 처음부터 읽고 정한다.
 import { parseCard } from "./card.mjs";
+import { WORKFLOW } from "./gh.mjs";
 import { goOn } from "./next.mjs";
 import { route } from "./scope.mjs";
 import { closed, paused } from "./switches.mjs";
 import { LABEL, ask, branchOf, newState, note, pause, readState, resume, saveState } from "./state.mjs";
 
-export const WORKFLOW = "orch.yml";
 const runName = /^card #(\d+) /;
 export const LOST_MS = 4 * 60_000;   // 깨운 실행이 목록에 보이기까지 기다려 주는 시간
 
@@ -39,7 +39,7 @@ export async function desk(gh, { owner, now = Date.now(), log = console.log }) {
   for (const l of ["cancel", "run", "go", "human", "photoOk"]) for (const i of await gh.all(`/issues?state=open&labels=${encodeURIComponent(LABEL[l])}`)) if (!i.pull_request && i.user?.login === owner) seen.set(i.number, i);
   for (const i of await gh.get(`/issues?state=closed&labels=${encodeURIComponent(LABEL.run)}&per_page=20`)) if (!i.pull_request && i.user?.login === owner) seen.set(i.number, i);
   // 작업 사이를 건너는 실행은 상태로 고른 목록에 안 잡힐 때가 있어 최근 목록도 본다. 상태로 고른 것은 오래된 실행을 다시 돌릴 때를 위한 것이다.
-  const listed = await Promise.all(["", "status=queued&", "status=in_progress&"].map((q) => gh.get(`/actions/workflows/${WORKFLOW}/runs?${q}per_page=100`)));
+  const listed = await Promise.all(["", "status=queued&", "status=in_progress&"].map((q) => gh.get(`/actions/workflows/${WORKFLOW.engine}/runs?${q}per_page=100`)));
   const runs = [...new Map(listed.flatMap((r) => r.workflow_runs).map((r) => [r.id, r])).values()];
   const cards = [];
   for (const i of [...seen.values()].sort((a, b) => a.number - b.number)) {

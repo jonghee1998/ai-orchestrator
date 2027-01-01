@@ -64,9 +64,24 @@ export const STORE_FILE = new RegExp(Object.values(STORE).map((r) => r.source).j
 export const FIGURE_FILE = /^docs\/figure(-source)?\.json$/;
 /** AI가 못 고치는 곳. */
 export const PROTECTED = [".github/", ".claude/", "scripts/orch/", "engine/"];
-export const TEST_FILE = /(^|\/)tests?(-[\w]+)?\/|\.(test|spec)\.[a-z]+$|(^|\/)test_[^/]+\.py$|_test\.py$/i;
-export const MEMO_FILE = /\.md$/i;
-/** '바꿀 곳' 밖의 파일. 만들 때 알리는 말과 거를 때 돌려주는 말이 같다. */
-export const BEYOND = `꼭 필요하면 extra에 까닭을 적는다(메모 .md와 ${PROTECTED.map((d) => `\`${d}\``).join(", ")}는 그래도 못 고친다)`;
 /** 일하면서 생기는 임시 파일. 올리지 않는다. */
 export const ENGINE_FILE = /^\.(orch|screens)\//;
+
+/** 파일의 종류. 이름을 보고 가리는 것은 여기뿐이다. */
+export const MEMO_FILE = /\.md$/i;
+export const PYTHON_FILE = /\.py$/;
+export const SCREEN_FILE = /\.[jt]sx$/;
+/** 모양뿐인 것. */
+export const LOOK_FILE = /\.(css|svg|png|webp|ico)$/;
+/** 시험이 부르거나 읽을 수 있는 것. */
+export const CODE_FILE = /\.(m?[jt]sx?|cjs|py|css|sql)$/;
+/** 돌리는 시험. 시험 폴더에 있는 도우미는 시험이 아니라 코드지만, 시험을 써도 되는 일이면 같이 고칠 수 있다(TEST_FILE). */
+export const RUN_FILE = /(^|\/)test_[^/]+\.py$|_test\.py$|\.(test|spec)\.(m?[jt]sx?|cjs)$/i;
+export const TEST_FILE = new RegExp(`(^|/)tests?(-[\\w]+)?/|\\.(test|spec)\\.[a-z]+$|${RUN_FILE.source}`, "i");
+/** 카드의 '바꿀 곳'은 폴더일 수도 있다: '/'로 끝나거나 확장자가 없는 것. 그 안에는 무엇이든 있을 수 있다. */
+export const isFolder = (p) => p.endsWith("/") || !/\.[\w-]+$/.test(p);
+/** npm 부품을 쓰는 일인가: 파이썬과 글 말고 다른 것을 바꾸나. */
+export const needsNpm = (f) => !/^(docs|\.github)\//.test(f) && !PYTHON_FILE.test(f) && !MEMO_FILE.test(f);
+
+/** '바꿀 곳' 밖의 파일. 만들 때 알리는 말과 거를 때 돌려주는 말이 같다. */
+export const BEYOND = `꼭 필요하면 extra에 까닭을 적는다(메모 .md와 ${PROTECTED.map((d) => `\`${d}\``).join(", ")}는 그래도 못 고친다)`;

@@ -1,6 +1,7 @@
 // 끝나지 않은 일을 다루는 단 한 곳. 만들기와 검수는 같은 모양(ENDS)으로 끝나고, 이어 갈지 기다릴지 멈출지는 여기서만 정한다.
 import { LABEL, ask, note, pause, saveState, spent } from "./state.mjs";
 import { wake } from "./desk.mjs";
+import { WORKFLOW } from "./gh.mjs";
 
 /**
  * 두 번 연달아 나아지지 않으면 멈춘다(검수는 볼 때마다 새것을 하나 더 찾기도 해서 한 번은 더 해 본다).
@@ -43,7 +44,7 @@ export const past = (s) => few((s.fails ?? []).flatMap((f) => f.review ?? []).fi
 export const ENDS = { done: null, left: "gate", same: "fix", more: null, none: "ready", gone: "gone", limit: null, login: null, ask: null };
 const KEY = {
   Claude: (gh) => `컴퓨터에서 \`claude setup-token\`으로 새 값을 만들어 https://github.com/${gh.repo}/settings/secrets/actions 의 CLAUDE_CODE_OAUTH_TOKEN에 넣어 주세요.`,
-  Codex: (gh) => `https://github.com/${gh.repo}/actions/workflows/orch.yml 을 phase에 login을 적어 돌려 다시 로그인해 주세요.`,
+  Codex: (gh) => `https://github.com/${gh.repo}/actions/workflows/${WORKFLOW.engine} 을 phase에 login을 적어 돌려 다시 로그인해 주세요.`,
 };
 const kst = (ms) => new Date(ms + 9 * 3600e3).toISOString().slice(5, 16).replace("T", " ");
 

@@ -7,6 +7,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { CODE_FILE, PYTHON_FILE, RUN_FILE } from "./scope.mjs";
 
 export const MINUTES = 8;
 const ONE_THREAD = { OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1", MKL_NUM_THREADS: "1" };   // 갈래끼리 CPU를 다투지 않게
@@ -25,22 +26,21 @@ export function runners(pkg) {
   });
 }
 const covers = (r, f) => (r.tool === "node"
-  ? !f.endsWith(".py") && r.globs.some((g) => path.matchesGlob(f, g))
-  : f.endsWith(".py") && (!r.dirs.length || r.dirs.some((d) => f === d || f.startsWith(d.replace(/\/?$/, "/")))));
+  ? !PYTHON_FILE.test(f) && r.globs.some((g) => path.matchesGlob(f, g))
+  : PYTHON_FILE.test(f) && (!r.dirs.length || r.dirs.some((d) => f === d || f.startsWith(d.replace(/\/?$/, "/")))));
 
-const RUNS = /(^|\/)test_[^/]+\.py$|_test\.py$|\.(test|spec)\.[a-z]+$/;   // 시험 폴더의 도우미는 시험이 아니라 코드다
 const lit = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** 그 파일을 부르거나 읽는 글. 이름만 같은 낱말은 아니다: 파이썬은 '폴더.이름'이나 import(`__init__.py`를 부르는 이름은 그 폴더), 나머지는 '이름.확장자'나 확장자 없는 import. */
 const calls = (f) => {
   const { name, base, dir } = path.parse(f.replace(/\/__init__\.py$/, ".py")), n = lit(name), up = lit(path.basename(dir));
-  if (!f.endsWith(".py")) return new RegExp(`(^|[^\\w])${lit(base)}($|[^\\w])|/${n}["'\`]`);
+  if (!PYTHON_FILE.test(f)) return new RegExp(`(^|[^\\w])${lit(base)}($|[^\\w])|/${n}["'\`]`);
   return new RegExp([`^\\s*(import|from) ${n}\\b`, ...(up ? [`\\b${up}[./]${n}\\b`, `\\b${up} import (\\([^)]*|[^\\n]*)\\b${n}\\b`] : [])].join("|"), "m");
 };
 /** 바뀐 시험 파일과, 바뀐 코드를 부르거나 읽는 시험 파일. 바뀐 시험이 먼저다. */
 export function linked(files, cwd) {
   const all = execFileSync("git", ["ls-files", "-c", "-o", "--exclude-standard"], { cwd, encoding: "utf8", maxBuffer: 1 << 26 }).split("\n")
-    .filter((f) => RUNS.test(f) && /\.(m?[jt]sx?|cjs|py)$/.test(f) && fs.existsSync(path.join(cwd, f)));
-  const code = files.filter((f) => !RUNS.test(f) && /\.(m?[jt]sx?|py|css|sql)$/.test(f)).map(calls);
+    .filter((f) => RUN_FILE.test(f) && fs.existsSync(path.join(cwd, f)));
+  const code = files.filter((f) => !RUN_FILE.test(f) && CODE_FILE.test(f)).map(calls);
   const says = (t) => { const text = fs.readFileSync(path.join(cwd, t), "utf8"); return code.some((c) => c.test(text)); };
   return [...all.filter((t) => files.includes(t)), ...all.filter((t) => !files.includes(t) && says(t))];
 }
@@ -61,7 +61,7 @@ export function failures(text) {
 
 /** → { failed: [실패한 시험마다 글 하나. 첫 글에 기록이 붙는다], open: [끝까지 못 본 시험 파일] }. 동시에 돌려 실패한 것을 혼자 다시 돌려 통과시키지 않는다. */
 export function runTests(tests, cwd, minutes = MINUTES) {
-  const file = path.join(cwd, "package.json"), pkg = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+  const has = (f) => fs.existsSync(path.join(cwd, f)), pkg = has("package.json") ? JSON.parse(fs.readFileSync(path.join(cwd, "package.json"), "utf8")) : {};
   const failed = [], open = new Set(tests), end = Date.now() + minutes * 60_000;
   for (const r of runners(pkg)) {
     const mine = tests.filter((t) => covers(r, t));
@@ -69,8 +69,8 @@ export function runTests(tests, cwd, minutes = MINUTES) {
     const [cmd, args] = r.tool === "node" ? ["node", [...r.flags, "--test", ...mine]] : ["python3", ["-m", "pytest", "-q", ...r.flags, ...mine]];
     const env = { ...process.env, ...ONE_THREAD, CI: "1", READ_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN: "", NODE_TEST_CONTEXT: undefined };
     const run = (c, a) => spawnSync(c, a, { cwd, encoding: "utf8", timeout: Math.max(1000, end - Date.now()), maxBuffer: 1 << 26, env });
-    let x = run(cmd, args);
-    if (x.status && /Cannot find (package|module)/.test(x.stdout + x.stderr) && !fs.existsSync(path.join(cwd, "node_modules"))) { run("npm", ["ci", "--no-audit", "--no-fund"]); x = run(cmd, args); }   // 파이썬 일이라 미리 안 깐 부품을 쓰는 시험
+    if (r.tool === "node" && has("package-lock.json") && !has("node_modules")) run("npm", ["ci", "--no-audit", "--no-fund"]);   // 파이썬 일이라 미리 안 깐 자리
+    const x = run(cmd, args);
     if (x.error?.code === "ETIMEDOUT") continue;
     for (const t of mine) open.delete(t);
     if (x.status !== 0) {

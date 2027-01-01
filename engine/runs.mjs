@@ -1,5 +1,6 @@
 // 커밋 하나에 GitHub가 돌린 것을 보는 단 한 곳: 합치기 전의 자동 검사, 견줄 main의 사진, 합친 뒤의 배포.
 import path from "node:path";
+import { WORKFLOW } from "./gh.mjs";
 import { failures, tail } from "./tests.mjs";
 
 /** 합친 커밋에 있어야 할 배포가 이만큼(분) 지나도 안 붙으면 확인하지 못한 것으로 본다. */
@@ -21,7 +22,7 @@ export const cutFirst = (jobs) => jobs.filter((j) => !passed(j)).sort((a, b) => 
 export async function waitCi(gh, { sha, pr }, end) {
   let run;
   const r = await until(end, async () => {
-    run = (await gh.get(`/actions/workflows/ci.yml/runs?head_sha=${sha}&event=pull_request&per_page=5`)).workflow_runs[0];
+    run = (await gh.get(`/actions/workflows/${WORKFLOW.ci}/runs?head_sha=${sha}&event=pull_request&per_page=5`)).workflow_runs[0];
     if (!run && (await gh.get(`/pulls/${pr}`)).mergeable === false) return { moved: true };
     return run?.status === "completed" ? {} : null;
   });
@@ -41,7 +42,7 @@ export async function waitCi(gh, { sha, pr }, end) {
 export async function shotRuns(gh, sha, end) {
   let list = [];
   await until(end, async () => {
-    list = (await gh.get("/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=30")).workflow_runs;
+    list = (await gh.get(`/actions/workflows/${WORKFLOW.ci}/runs?branch=main&event=push&per_page=30`)).workflow_runs;
     const mine = list.find((r) => r.head_sha === sha);
     if (!mine || mine.status === "completed") return true;
     const shooting = (await jobsOf(gh, mine.id)).filter((j) => /screens/.test(j.name));
@@ -68,7 +69,7 @@ export async function shipped(gh, sha, end, lost = Date.now() + SHIP_LOST * 60_0
   const last = async (r) => (r.conclusion !== "cancelled" ? r : (await gh.get(`/actions/workflows/${r.workflow_id}/runs?branch=main&event=push&per_page=30`)).workflow_runs.findLast((x) => x.created_at > r.created_at && x.conclusion !== "cancelled") ?? r);
   let all = [];
   const r = await until(end, async () => {
-    const runs = (await gh.get(`/actions/runs?head_sha=${sha}&event=push&per_page=100`)).workflow_runs, isCi = (x) => x.path.startsWith(".github/workflows/ci.yml"), { statuses } = await gh.get(`/commits/${sha}/status`);
+    const runs = (await gh.get(`/actions/runs?head_sha=${sha}&event=push&per_page=100`)).workflow_runs, isCi = (x) => x.path.startsWith(`.github/workflows/${WORKFLOW.ci}`), { statuses } = await gh.get(`/commits/${sha}/status`);
     all = [...(await Promise.all(runs.filter((x) => !isCi(x)).map(last))).map((x) => ({ name: x.name, done: x.status === "completed", ok: passed(x), url: x.html_url, run: x.id })),
       ...statuses.map((x) => ({ name: x.context, done: x.state !== "pending", ok: x.state === "success", url: x.target_url }))];
     const none = [!runs.some(isCi) && "GitHub 실행", vercel && !statuses.some((x) => /^vercel/i.test(x.context)) && "Vercel 배포"].filter(Boolean);

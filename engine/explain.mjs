@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { TEST_FILE } from "./scope.mjs";
 
 export const MADE = "docs/figure.json";
 const SOURCE = "docs/figure-source.json", ROOM = 65_536;   // ROOM: 상황판이 읽는 크기
@@ -15,7 +16,7 @@ const count = (s) => s.replaceAll("_", "").split("*").reduce((n, x) => n * Numbe
 
 /** 코드에 적힌 규칙: 이름 붙은 숫자, 한도, 예약, 저장하는 표, 화면. → Map(이름 → 값. 이름만으로 정해지면 null) */
 export function rulesOf(code, cwd) {
-  const out = new Map(), files = (globs = []) => globs.flatMap((g) => fs.globSync(g, { cwd })).map((f) => f.replaceAll("\\", "/")).filter((f) => !/test/.test(path.basename(f))).sort();
+  const out = new Map(), files = (globs = []) => globs.flatMap((g) => fs.globSync(g, { cwd })).map((f) => f.replaceAll("\\", "/")).filter((f) => !TEST_FILE.test(f)).sort();
   const read = (f) => fs.readFileSync(path.join(cwd, f), "utf8");
   for (const f of files(code.numbers)) {
     const t = read(f);

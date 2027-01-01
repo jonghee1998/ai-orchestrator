@@ -1,6 +1,7 @@
 // 겉만 바뀌었나: 글·모양을 지우고 남는 뼈대(계산·조건·부르는 함수·손잡이)가 전과 같은지 견준다. 헷갈리면 검수로 간다.
 import { createRequire } from "node:module";
 import path from "node:path";
+import { LOOK_FILE, MEMO_FILE, SCREEN_FILE } from "./scope.mjs";
 
 const LOOK = new Set(["className", "style", "alt", "title", "placeholder", "aria-label", "width", "height", "size", "color", "weight"]);
 
@@ -35,8 +36,8 @@ export function notOnlyLook(changes, cwd = process.cwd()) {
   let ts = null;
   try { ts = createRequire(path.join(cwd, "package.json"))("typescript"); } catch { /* 이 저장소에는 없음 */ }
   for (const { file, before, after } of changes) {
-    if (/\.(css|svg|png|webp|ico|md)$/.test(file)) continue;
-    if (!/\.[jt]sx$/.test(file) || !ts) return `${file}은 겉만 바뀌었는지 가릴 수 없음`;
+    if (LOOK_FILE.test(file) || MEMO_FILE.test(file)) continue;
+    if (!SCREEN_FILE.test(file) || !ts) return `${file}은 겉만 바뀌었는지 가릴 수 없음`;
     if (before == null || after == null) return `${file}이 새로 생기거나 지워짐`;
     if (bones(ts, before) !== bones(ts, after)) return `${file}에서 글·모양 말고 다른 것도 바뀜`;
   }
