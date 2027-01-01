@@ -51,7 +51,7 @@ ${material(card, s)}
 ## 맡은 것
 ${looks.length > 1 ? `두 가지를 모두 본다. 첫째, ${LOOKS[looks[0]]} 둘째, ${LOOKS[looks[1]]}` : `${LOOKS[looks[0]]} 나머지는 다른 검수자가 본다.`}
 바뀐 것: \`git diff ${from}...HEAD\`. 확인은 \`.orch/check.mjs\` 같은 짧은 프로그램으로 하고, 테스트가 필요하면 \`${TESTS} 파일...\`로 돌린다. 전체 테스트는 자동 검사가 돌린다.
-카드가 바라는 조건을 예와 '무엇을'의 말에서 스스로 모두 뽑고, 아래 목록에 빠진 것부터 돌려 본다. 하나를 찾아도 멈추지 말고 끝까지 본 뒤 한 번에 모두 적는다.
+하나를 찾아도 멈추지 말고 끝까지 본 뒤 한 번에 모두 적는다.
 만든 AI가 적은 결과(주장일 뿐 근거가 아니다):
 ${list((done?.examples ?? []).map((e) => `${e.kind}: ${e.example} — ${e.input} → ${e.result}`))}
 ${findings.length ? `\n앞서 돌려보낸 까닭이 고쳐졌는지부터 본다:\n${list(findings)}\n` : ""}${unseen?.length ? `\n앞서 보다가 시간이 다 됐다. 남은 이것만 본다:\n${list(unseen)}\n` : ""}
