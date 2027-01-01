@@ -4,8 +4,10 @@ import { wake } from "./desk.mjs";
 
 /** 두 번 연달아 나아지지 않으면 멈춘다(검수는 볼 때마다 새것을 하나 더 찾기도 해서 한 번은 더 해 본다). */
 export const STUCK = 2;
-/** 카드 하나가 여기에 닿으면 한 번 여쭙는다. 근거: 지금까지 가장 큰 일(퀀트 #818)이 355분, $83. */
-export const BIG = { minutes: 360, dollars: 80 };
+/** 카드 하나가 여기에 닿으면 한 번 여쭙는다. 근거: 시간은 지금까지 가장 긴 일(퀀트 #818) 355분, 돈은 12-26 뒤로 끝난 실제 작업 34개 가운데 가장 비싼 것 $8.79. */
+export const BIG = { minutes: 360, dollars: 10 };
+/** 그 물음까지 남은 돈. AI를 부르는 자리도 이만큼만 쓰고 손을 뗀다. */
+export const room = (s) => BIG.dollars * ((s.big ?? 0) + 1) - s.cost;
 /** 자동 검사를 한 번에 기다리는 분. 넘으면 안 끝난 것으로 넘겨 이어서 기다린다. */
 export const CI_WAIT = 35;
 
@@ -37,9 +39,9 @@ export async function goOn(gh, n, s, { phase, where = phase, why, left = null, s
   const how = `\n\n이어서 하려면 \`${LABEL.go}\`, 그만두려면 \`${LABEL.cancel}\`. 방향이 있으면 댓글로 적어 주세요.`;
   if (s.track[where].stuck >= STUCK) return ask(gh, n, s, "stuck", `이어서 해도 나아지지 않아 멈췄어요. ${why}.${rest}${how}`);
   const minutes = spent(s, now), times = (s.big ?? 0) + 1;
-  if (minutes >= BIG.minutes * times || s.cost >= BIG.dollars * times) {
-    s.big = times;
-    return ask(gh, n, s, "big", `지금까지 가장 컸던 일만큼 썼어요(${Math.round(minutes)}분, $${s.cost.toFixed(2)}). 나아지고는 있어요. 더 할까요?${rest}${how}`);
+  if (minutes >= BIG.minutes * times || room(s) <= 0) {
+    s.big = Math.floor(Math.max(minutes / BIG.minutes, s.cost / BIG.dollars));   // 다음 물음은 지금 쓴 것 위의 첫 눈금
+    return ask(gh, n, s, "big", `지금까지 끝난 일 가운데 가장 큰 것만큼 썼어요(${Math.round(minutes)}분, $${s.cost.toFixed(2)}). 나아지고는 있어요. 더 할까요?${rest}${how}`);
   }
   delete s.back;
   return wake(gh, n, s, phase, now, run);

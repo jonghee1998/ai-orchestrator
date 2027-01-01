@@ -100,6 +100,11 @@ test("낼 것을 안 쓰고 스스로 끝내면 두 번만 묻고 넘긴다: 만
   }
   assert.match(w.file("orch/card-1", "src/add.mjs"), /a \+ b/);
 });
+test("돈 상한은 하나: AI가 도는 도중에도 거기에 닿으면 손을 떼고, 만든 것을 남긴 채 한 번 여쭙는다", () => {
+  const w = world({ ...START, state: at({ cost: 9.5 }) }), eat = (id) => `console.log(JSON.stringify({ type: "assistant", session_id: "s", message: { id: "${id}", model: "claude-sonnet-5-5", usage: { output_tokens: 60000 }, content: [] } })); require("child_process").execSync("sleep 20");`;
+  const r = w.step("make", { ai: [write("src/add.mjs", GOOD) + eat("a"), eat("b")] }); assert.equal(r.calls, 1, r.text);   // $0.60을 쓰자마자 멈춤
+  assert.ok(w.step("publish", { env: { PHASE: "make" } }).ok); assert.deepEqual([w.state.phase, w.state.ask.kind, w.state.big], ["ask", "big", 1]); assert.match(w.file("orch/card-1", "src/add.mjs"), /a \+ b/);
+});
 test("만드는 동안 main의 워크플로 파일이 바뀌어도 지금 main 위에 올린다", () => {
   const w = world(START); w.strict();
   assert.ok(w.step("make", { ai: [write("src/add.mjs", GOOD) + done] }).ok);

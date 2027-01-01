@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { start } from "./ai.mjs";
-import { keep, meter } from "./meter.mjs";
+import { keep, meter, used } from "./meter.mjs";
 import { STUCK } from "./next.mjs";
 import { codex, logout } from "./codex.mjs";
 import { company, isClaude, models, nameOf } from "./switches.mjs";
@@ -64,10 +64,10 @@ export function readRun(events, now = Date.now()) {
   return out;
 }
 
-export async function claude(mode, prompt, { model = models(mode)[0], resume, minutes, cwd, bin = "claude" } = {}) {
+export async function claude(mode, prompt, { model = models(mode)[0], resume, minutes, dollars = Infinity, cwd, bin = "claude" } = {}) {
   const m = meter(), { code, events, err } = await start(bin, args(mode, model, resume), prompt, { cwd, minutes, pass: ["CLAUDE_CODE_OAUTH_TOKEN", "PLAYWRIGHT_BROWSERS_PATH"],
     set: { DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_PROMPT_CACHE_TTL: "5m", BASH_DEFAULT_TIMEOUT_MS: COMMAND_MS, BASH_MAX_TIMEOUT_MS: COMMAND_MS },
-    each: (e) => { if (m.add(e)) keep(m); if (e.type === "stream_event") return false; show(e, m); return true; } });
+    each: (e, stop) => { if (m.add(e)) { keep(m); if (used() >= dollars) stop(); } if (e.type === "stream_event") return false; show(e, m); return true; } });
   const r = readRun(events);
   if (!r.ok) console.log(`[claude] 끝 코드 ${code} ${err.slice(-300)}`);
   return r;
@@ -78,11 +78,11 @@ const RUN = { Claude: claude, Codex: codex };
  * prompt는 글이거나, 맡는 모델에 따라 달라지면 모델 → 글.
  * → stay의 답 + { by: 일한 모델, passed: 넘긴 까닭 }
  */
-export async function talk(mode, prompt, file, { resume, minutes, wrap, run, who = models(mode) } = {}) {
+export async function talk(mode, prompt, file, { resume, minutes, dollars, wrap, run, who = models(mode) } = {}) {
   const end = Date.now() + minutes * 60_000; let passed = "";
   for (let id = who[0]; ;) {
     if (isClaude(id)) logout();
-    const r = await stay(mode, typeof prompt === "function" ? prompt(id) : prompt, file, { model: id, resume, minutes: (end - Date.now()) / 60_000, wrap, run: run ?? RUN[company(id)] });
+    const r = await stay(mode, typeof prompt === "function" ? prompt(id) : prompt, file, { model: id, resume, minutes: (end - Date.now()) / 60_000, dollars, wrap, run: run ?? RUN[company(id)] });
     const shut = r.auth ? "로그인 안 됨" : r.until ? "사용량 한도" : r.shut, next = shut && r.missing && who.slice(who.indexOf(id) + 1).find((x) => company(x) !== company(id));
     if (!next) return { ...r, by: id, passed };
     passed = `${company(id)} ${shut}`; console.log(`[검수] ${passed}: ${nameOf(next)}가 이어받음`);
@@ -90,14 +90,14 @@ export async function talk(mode, prompt, file, { resume, minutes, wrap, run, who
   }
 }
 /**
- * 낼 파일이 나올 때까지 한 모델과 같은 대화를 잇는다. 시간이 다 되어 가면 본 데까지 적게 한다. → { until, auth, shut, session, cut, missing, quit }
+ * 낼 파일이 나올 때까지 한 모델과 같은 대화를 잇는다. dollars는 이 자리가 모두 합쳐 쓸 수 있는 돈. 시간이 다 되어 가거나 돈이 다 되면 본 데까지 적게 한다. → { until, auth, shut, session, cut, missing, quit }
  * 턴이 다 됐는지, 시간이 다 됐는지, 안 내고 끝냈는지(quit)는 여기서만 다룬다. 턴이 모자라 끊긴 것은 더 하면 되지만, 스스로 끝낸 것은 STUCK번이면 더 불러도 같다.
  */
-async function stay(mode, prompt, file, { model, resume, minutes, wrap = "", run }) {
+async function stay(mode, prompt, file, { model, resume, minutes, dollars = Infinity, wrap = "", run }) {
   const end = Date.now() + minutes * 60_000, left = () => (end - Date.now()) / 60_000, last = MODES[mode].wrap;
   let r = null, say = prompt, quit = 0;
-  while (left() > (r ? last : 0)) {
-    r = await run(mode, say, { model, resume: r?.session ?? resume, minutes: left() - last });
+  while (left() > (r ? last : 0) && used() < dollars) {
+    r = await run(mode, say, { model, resume: r?.session ?? resume, minutes: left() - last, dollars });
     if (r.until || r.auth || r.shut || !r.session || fs.existsSync(file)) return { ...r, missing: !fs.existsSync(file) };
     if (!r.more && ++quit >= STUCK) return { ...r, missing: true, quit: true };
     say = `아직 \`${file}\`이 없다. 하던 데서 이어서 마치고, 앞서 말한 모양으로 쓴다.`;

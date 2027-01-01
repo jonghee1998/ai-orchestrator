@@ -9,7 +9,7 @@ import { LOOKS, MOST, REASONS, needsReview, route } from "./scope.mjs";
 import { FIX, PRECHECK, claude, left, startClock, talk } from "./claude.mjs";
 import { mask } from "./codex.mjs";
 import { OUT, pay, spentOf } from "./meter.mjs";
-import { CI_WAIT, few, goOn, passed, track } from "./next.mjs";
+import { CI_WAIT, few, goOn, passed, room, track } from "./next.mjs";
 import { againPrompt, cardCheckPrompt, makePrompt, reviewPrompt, wrapPrompt } from "./prompts.mjs";
 import { OUTSIDE, gate, git, lay, raise, readJson, restore } from "./gate.mjs";
 import { SHIP_LOST, shipped, waitCi } from "./runs.mjs";
@@ -93,7 +93,7 @@ const steps = {
       return hits;
     };
     if (route(answers).cardCheck && !s.more) {
-      const file = ".orch/card-check.json", c = await talk("review", cardCheckPrompt(card, s), file, { minutes: Math.min(PRECHECK, left("make") / 2), wrap: wrapPrompt(file) }), found = readJson(file);
+      const file = ".orch/card-check.json", c = await talk("review", cardCheckPrompt(card, s), file, { minutes: Math.min(PRECHECK, left("make") / 2), dollars: room(s), wrap: wrapPrompt(file) }), found = readJson(file);
       if (!found) return save("result.json", { until: c.until, auth: c.auth, why: "카드 점검이 안 끝남" });
       more = (found.missing ?? []).slice(0, MOST.more).map(String);
       if (found.unclear) return save("result.json", { stop: String(found.unclear), more });
@@ -102,7 +102,7 @@ const steps = {
     const work = () => left("make") - MINUTES - FIX;   // 마지막 시험과 고치기에 쓸 것은 남겨 둔다
     let hits = [];
     for (let t; ; rounds++) {   // 프로그램이 거른 것은, 줄어드는 동안 같은 대화에서 고친다
-      r = await talk("make", prompt, ".orch/done.json", { resume: r?.session, minutes: work() });
+      r = await talk("make", prompt, ".orch/done.json", { resume: r?.session, minutes: work(), dollars: room(s) });
       hits = put();
       if (r.until || r.auth || r.missing) break;
       g = gate({ card, answers, done: readJson(".orch/done.json"), base });
@@ -189,7 +189,7 @@ const steps = {
     const seats = (id) => (had ? [Object.keys(LOOKS)] : REVIEWS[company(id)]), list = (x) => (Array.isArray(x) ? x : []), parts = had ? [{ ...had, unseen: [] }] : [];
     let who = models("review"), i = 0, passed = "", r, v;
     do {
-      r = await talk("review", (id) => reviewPrompt(card, { ...s, answers: answersOf(card, s) }, seats(id)[i], { base, unseen: had?.unseen }), file, { who, minutes: left("review"), wrap: wrapPrompt(file, 'findings와 notes에는 지금까지 확인한 것만, "unseen": ["아직 못 본 것"]에는 남은 것을') });
+      r = await talk("review", (id) => reviewPrompt(card, { ...s, answers: answersOf(card, s) }, seats(id)[i], { base, unseen: had?.unseen }), file, { who, minutes: left("review"), dollars: room(s), wrap: wrapPrompt(file, 'findings와 notes에는 지금까지 확인한 것만, "unseen": ["아직 못 본 것"]에는 남은 것을') });
       v = readJson(file); fs.rmSync(file, { force: true }); passed ||= r.passed; who = who.slice(who.indexOf(r.by));   // 막힌 회사는 다시 부르지 않는다
       if (!Array.isArray(v?.findings)) break;
       parts.push(v);

@@ -38,6 +38,8 @@ export function meter() {
 
 const plus = (l) => l.reduce((a, b) => ({ cost: a.cost + (b.cost ?? 0), tokens: a.tokens + (b.tokens ?? 0), week: b.week ?? a.week }), { cost: 0, tokens: 0, week: null });
 const runs = [];
+/** 이 자리에서 지금까지 쓴 돈. */
+export const used = () => plus(runs.map((r) => r.total())).cost;
 /** 이 자리에서 쓴 것 모두를 적어 둔다. */
 export function keep(m, dir = OUT, name = process.env.WHO ?? "make") {
   if (!runs.includes(m)) runs.push(m);
