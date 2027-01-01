@@ -58,6 +58,3 @@ export const TEST_FILE = /(^|\/)tests?(-[\w]+)?\/|\.(test|spec)\.[a-z]+$|(^|\/)t
 export const MEMO_FILE = /\.md$/i;
 /** 일하면서 생기는 임시 파일. 올리지 않는다. */
 export const ENGINE_FILE = /^\.(orch|screens)\//;
-
-/** 늘지 않게 막는 상한(engine/test/size.test.mjs가 지킨다). */
-export const LIMITS = { sheetChars: 1500, engineLines: 5500 };

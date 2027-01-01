@@ -25,9 +25,9 @@ export const MODES = {
 };
 /**
  * 한 자리의 시계는 하나다: 자리가 시작한 때(부품을 깔기 전)부터 next.yml의 timeout-minutes까지. 점검, 만들기, 시험, 고치기가 모두 여기서 남은 시간을 나눠 쓴다.
- * SAVE = 만든 것을 남기고 끝내는 데, FIX = 시간이 다 됐을 때 올리면 안 되는 값을 고치는 데 떼어 두는 시간. PRECHECK = 만들기 전 카드 점검의 한도.
+ * SAVE = 만든 것을 남기고 끝내는 데 떼어 두는 시간. PRECHECK = 만들기 전 카드 점검의 한도.
  */
-export const JOB = { make: 150, review: 60 }, SAVE = 8, FIX = 10, PRECHECK = 40;
+export const JOB = { make: 150, review: 60 }, SAVE = 8, PRECHECK = 40;
 const STARTED = path.join(process.env.RUNNER_TEMP ?? "/tmp", "started");
 export const startClock = (now = Date.now()) => fs.writeFileSync(STARTED, String(now));
 export const left = (job, now = Date.now()) => JOB[job] - SAVE - (now - (fs.existsSync(STARTED) ? Number(fs.readFileSync(STARTED, "utf8")) : now)) / 60_000;

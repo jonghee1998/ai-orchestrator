@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { HEADS } from "./card.mjs";
-import { FIX, JOB, MODES, PRECHECK, SAVE } from "./claude.mjs";
+import { JOB, MODES, PRECHECK, SAVE } from "./claude.mjs";
 import { EFFORT, LOGIN_DAYS } from "./codex.mjs";
 import { LOST_MS } from "./desk.mjs";
 import { PRICE } from "./meter.mjs";
@@ -34,7 +34,6 @@ const QUIET = {
   "프로그램끼리 쓰는 이름과 모양이라 볼 것이 없음": ["LABEL", "PHASES", "MARK", "RE", "WORKFLOW", "BRANCH", "HUB", "API", "OUT", "HOME", "LOCKED", "BIN", "STARTED", "OK", "ENGINE_FILE", "TESTS", "KINDS", "KIND_ORDER", "ONE_THREAD", "RUNS", "PNG_MAGIC", "CHANNELS", "SOURCE", "MADE", "NUMBER", "NAMED", "UNNAMED"],
   "잘못 읽은 값을 거르는 상한이라 평소에는 닿지 않음": ["WEEK", "AHEAD", "MAX", "MAX_PIXELS", "UNSEEN", "ROOM"],
   "SEATS와 usable()로 이미 나옴": ["MODELS", "NEXT"],
-  "엔진 글과 코드의 크기 상한. 작업에는 쓰지 않음": ["LIMITS"],
 };
 const read = (f) => fs.readFileSync(new URL(f, import.meta.url), "utf8");
 /** 코드에 적힌 대문자 이름의 값. */
@@ -125,7 +124,7 @@ function steps() {
         "완료 조건과 목표에 적힌 조건마다 실제로 넣은 값과 나온 결과를 적음. 완료 조건이 빠지면 돌려보냄", `지금 맞게 되는 경우 1개도 그대로인지 확인. ${TYPES.do.name} 변경이면 값이 없는 경우 1개도 확인`, "바뀐 파일이 없거나 새 테스트가 한도를 넘으면 돌려보냄", "한도 숫자, 예약, 저장하는 표, 화면이 바뀌었는데 그 프로젝트의 구조 그림에 설명이 없으면 돌려보냄. 그림의 숫자는 코드에서 다시 읽어 맞춤",
         "명세에 없는 파일 변경은 되돌림. 꼭 필요한 파일은 이유를 적으면 허용하고 완료 보고에 표시", "비밀값이나 개인정보가 있으면 올리지 않음", `찾는 것: ${[...new Set(RULES.map(([name]) => name))].join(", ")}`,
         "화면 작업인데 동작도 바뀌었으면 독립 검수 추가", "변경 유형은 추가만 가능. 구현 AI가 뺄 수는 없음", "PR을 올리기 전에 최신 main에 맞춰 새 컴퓨터에서 한 번 더 검사"],
-      stuck: ["저장이나 위험에 해당하는 변경이 새로 나오면 멈추고 질문", `비밀값은 시간이 다 돼도 ${time(FIX)}을 더 써서 고침. 그래도 남으면 그 파일을 빼고 다시 구현`, "마지막 검사에서도 비밀값이 나오면 멈추고 질문"] },
+      stuck: ["저장이나 위험에 해당하는 변경이 새로 나오면 멈추고 질문", "비밀값이 보이면 같은 AI가 바로 고침. 남으면 그 파일을 빼고 다시 구현", "마지막 검사에서도 비밀값이 나오면 멈추고 질문"] },
     review: { who: "ai", name: "독립 검수", sub: "만든 AI와 다른 AI", by: `${maker("review")} ${REVIEWS[maker("review")].length}개 (${APART})`, jobs: ["review"],
       rules: [`모델: ${uses("review")}`, ...Object.entries(REVIEWS).map(([who, l]) => `${who}가 검수하면 ${l.length}개: ${l.map((ks) => ks.map((k) => SEEN[k]).join(", ")).join(" / ")}`), "코드는 수정하지 않음. 실제로 돌려 봤거나 코드로 확인한 것만 반려", "이미 통과한 테스트는 다시 돌리지 않고, 조건마다 짧은 확인 프로그램을 짜서 돌림", `반려 사유는 ${many(Object.keys(REASONS).length)}: ${Object.keys(REASONS).map((k) => RETURNS[k]).join(", ")}`, "약한 테스트, 이름, 더 좋은 방법은 참고로만 남기고 통과", "명세의 조건을 스스로 모두 뽑아, 하나를 찾아도 멈추지 않고 끝까지 본 뒤 한 번에 반려", "구현 AI가 받은 명세, 추가된 조건, 사용자의 답을 똑같이 받음", "수정한 뒤 재검수는 앞서 반려된 사유가 고쳐졌는지부터 확인하고 전체를 다시 봄", `한 번에 최대 ${time(JOB.review)}. 넘으면 못 본 부분부터 이어서 검수`],
       stuck: ["반려되면 CI를 기다리지 않고 바로 사유를 갖고 구현으로", "수정하러 가서 바뀐 것이 없으면 다시 검수하지 않고 질문", "AI가 고치지 않고 최신 main에 맞추기만 했으면 재검수 생략. CI는 다시 실행"] },

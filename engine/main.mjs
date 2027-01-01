@@ -6,7 +6,7 @@ import path from "node:path";
 import { github } from "./gh.mjs";
 import { parseCard } from "./card.mjs";
 import { LOOKS, MOST, REASONS, needsReview, route } from "./scope.mjs";
-import { FIX, PRECHECK, claude, left, startClock, talk } from "./claude.mjs";
+import { PRECHECK, left, startClock, talk } from "./claude.mjs";
 import { mask } from "./codex.mjs";
 import { OUT, pay, spentOf } from "./meter.mjs";
 import { CI_WAIT, few, goOn, passed, room, track } from "./next.mjs";
@@ -107,7 +107,7 @@ const steps = {
       if (found.unclear) return save("result.json", { stop: String(found.unclear), more });
     }
     let prompt = makePrompt(card, { ...s, answers }, { more, conflict, started });
-    const work = () => left("make") - MINUTES - FIX;   // 마지막 시험과 고치기에 쓸 것은 남겨 둔다
+    const work = () => left("make") - MINUTES;   // 마지막 시험에 쓸 것은 남겨 둔다
     let hits = [];
     for (let t; ; rounds++) {   // 프로그램이 거른 것은, 줄어드는 동안 같은 대화에서 고친다
       r = await talk("make", prompt, ".orch/done.json", { resume: r?.session, minutes: work(), dollars: room(s) });
@@ -121,8 +121,6 @@ const steps = {
       if (t.stuck || work() < 15) break;
       prompt = againPrompt(few(bad));
     }
-    if (hits.length && r.session && !r.until && !r.auth)   // 시간이 다 됐어도, 올리면 안 되는 값은 만든 AI가 이 자리에서 고치고 끝낸다
-      await claude("make", againPrompt([hitText(hits)]), { resume: r.session, minutes: Math.min(FIX, left("make")) });
     if (g && !g.stop && s.findings?.length && s.sha && s.fails?.at(-1)?.sha === s.sha && diff() === before)   // 검수나 자동 검사가 돌려보낸 코드 그대로면, 또 보내지 않고 여쭌다
       return put({ same: true, stop: `돌려보낸 것을 고칠 수 없었어요. ${readJson(".orch/done.json")?.summary ?? ""}\n${few(s.findings, 5).map((f) => `- 돌려보낸 것: ${String(f).split("\n")[0]}`).join("\n")}` });
     if (r.quit) return put({ why: `만드는 AI가 낼 것을 안 쓰고 끝냄: ${hide(r.text).slice(0, 200)}` });
@@ -156,18 +154,20 @@ const steps = {
       git(["push", "-q", "--force", pushUrl(gh), `HEAD:refs/heads/${branchOf(n)}`]);
       s.sha = git(["rev-parse", "HEAD"]).trim(); s.base = base;
     }
+    // 어디서 멈췄든, 빼고 올린 파일은 다음에 만드는 AI에게 꼭 알린다
+    const cut = (r.hits ?? []).map((h) => `${h.file} ${h.line}번째 줄이 ${h.name}처럼 보여 그 파일만 뺐음. 드러나지 않게 다시 만들기(가짜 값이 분명하면 그 줄에 pii-allow)`), left = cut.length ? [...(r.left ?? []), ...cut] : r.left;
+    if (left?.length) s.findings = few(left);
     if (r.until) return hold(gh, s, r.until, "만드는 중");
     if (r.auth) return ask(gh, n, s, "stop", `Claude 로그인 열쇠가 거절됐어요. 컴퓨터에서 \`claude setup-token\`으로 새 값을 만들어 https://github.com/${gh.repo}/settings/secrets/actions 의 CLAUDE_CODE_OAUTH_TOKEN에 넣고 \`${LABEL.go}\`를 붙여 주세요.`);
     const stat = git(["diff", "--shortstat", base]).trim(), lines = { add: Number(/(\d+) insertion/.exec(stat)?.[1] ?? 0), del: Number(/(\d+) deletion/.exec(stat)?.[1] ?? 0) };
     if (r.why) return goOn(gh, n, s, { phase: "make", where: "ready", why: r.why });
-    if (!r.left && !r.stop) return goOn(gh, n, s, { phase: "make", why: "만드는 시간이 다 돼 이어서 만듦", size: lines.add + lines.del });
+    if (!left && !r.stop) return goOn(gh, n, s, { phase: "make", why: "만드는 시간이 다 돼 이어서 만듦", size: lines.add + lines.del });
     if (r.stop || g.stop) {
       if (r.same && s.pr) s.back = "check";   // 그대로 이어 가라고 하시면 만들지 않고 검수부터
       if (!r.stop && !done.stop) { s.answers = g.answers; s.done = done; }
       return ask(gh, n, s, r.stop || done.stop ? "stop" : "rise", `${r.stop || g.stop}${!r.stop && !done.stop && done.summary ? `\n- 만든 것: ${done.summary}` : ""}\n\n답을 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요. 그대로 이어 가려면 \`${LABEL.go}\`만 붙이면 돼요.`);
     }
-    if (r.hits?.length) r.left.push(...r.hits.map((h) => `${h.file} ${h.line}번째 줄이 ${h.name}처럼 보여 그 파일만 뺐음. 드러나지 않게 다시 만들기(가짜 값이 분명하면 그 줄에 pii-allow)`));
-    if (r.left.length) { s.findings = few(r.left); return goOn(gh, n, s, { phase: "make", where: "gate", why: "프로그램 확인에서 남은 것이 있음", left: r.left }); }
+    if (left.length) return goOn(gh, n, s, { phase: "make", where: "gate", why: "프로그램 확인에서 남은 것이 있음", left });
     if (both.length) { s.findings = both.map((f) => `${f}: 그사이 main이 바뀌어 겹쳤음. 둘 다 살려 푼다`); return goOn(gh, n, s, { phase: "make", where: "both", why: "그사이 바뀐 main과 겹친 곳을 풀러 감", left: both }); }
     passed(s, "make", "gate", "ready", "lost", "both"); closeLook(card, s);
     if (r.open?.length) note(s, `오래 걸리는 시험 ${r.open.length}개는 자동 검사가 끝까지 봄`);

@@ -167,6 +167,15 @@ test("만드는 도중에 로그인이 거절되거나 한도가 차도, 그때�
     assert.deepEqual([w.state.phase, w.state.ask?.kind, !!w.state.until], why === "auth" ? ["ask", "stop", false] : ["make", undefined, true]);
   }
 });
+test("비밀값이 보여 뺀 파일은, 시간이 다 됐거나 한도가 찼어도 다음에 만드는 AI에게 알린다", () => {
+  const key = `gh${"p"}_${"a1B2".repeat(9)}`, limit = `console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${Math.round(Date.now() / 1000) + 3600} } })); process.exit(1);`;
+  for (const [end, phase] of [[limit, "make"], ["", "make"]]) {   // ""는 낼 것을 안 쓰고 끝내는 AI
+    const w = world(START); w.step("prep"); w.step("make", { ai: [write("src/add.mjs", GOOD) + write("src/key.mjs", `export const k = "${key}";\n`) + end] });
+    const r = w.step("publish", { env: { PHASE: "make" } });
+    assert.ok(r.ok, r.text); assert.equal(w.state.phase, phase); assert.match(w.state.findings.join(), /src\/key\.mjs 1번째 줄/); assert.equal(w.file("orch/card-1", "src/add.mjs"), GOOD.trim());
+    assert.throws(() => w.file("orch/card-1", "src/key.mjs")); assert.ok(!JSON.stringify(w.hub).includes(key));
+  }
+});
 test("처음부터 끝까지 한 바퀴: 틀린 코드 → 검수가 돌려보냄 → 자동 검사를 끄고 고침 → 다시 검수 → 합침 → 배포 확인 → 끝", () => {
   const w = world(START), all = [], verdict = (findings) => write(".orch/verdict.json", JSON.stringify({ findings, notes: [] }));
   const phase = (name, o = {}) => { const r = w.step(name, { env: { PHASE: "make" }, ...o }); assert.ok(r.ok, `${name}: ${r.text}`); all.push(`${name}${r.calls ? ` ${r.calls}` : ""}`); return r; };
