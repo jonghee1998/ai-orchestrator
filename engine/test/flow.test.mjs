@@ -14,6 +14,8 @@ const WORK = CARD.replace("- 보이는 것: 예, 테두리 색\n- 하는 일: �
 const ADD = "// 1\n// 2\n// 3\nexport const add = (a, b) => a - b;\n", GOOD = ADD.replace("a - b", "a + b");
 const TESTS = 'import test from "node:test"; import assert from "node:assert"; import { add } from "../src/add.mjs";\nfor (const n of [1, 2, 3, 4]) test(`더하기 ${n}`, () => assert.equal(add(n, 1), n + 1));\n';
 const files = { "package.json": '{"type":"module","scripts":{"test":"node --test \\"test/*.test.mjs\\""}}', "src/add.mjs": ADD, "test/add.test.mjs": TESTS, "app/globals.css": "a { color: red }\n", ".github/workflows/ci.yml": "a\n" };
+/** 검수 AI가 낸 것: 맞은 것 하나와 틀린 것들. */
+const looked = (wrong = [], o) => write(".orch/verdict.json", JSON.stringify({ checked: [{ what: "됨", got: "1 → 1", reason: null }, ...wrong], notes: [], ...o }));
 const DONE = { stop: null, answers: {}, examples: ["바뀜", "없을 때", "다른 곳"].map((kind) => ({ kind, example: "e", input: "1", result: "2" })), extra: [], summary: "고침" };
 const write = (f, t) => `fs.writeFileSync(${JSON.stringify(f)}, ${JSON.stringify(t)});`, done = write(".orch/done.json", JSON.stringify(DONE));
 const at = (o) => ({ ...newState(Date.now()), ...o }), START = { body: WORK, files, state: at() };
@@ -45,14 +47,14 @@ test("만들다 되돌리기 어려운 일이 됐으면 남은 것부터 고치�
   assert.equal(bad.state.phase, "make"); assert.equal(bad.state.track.gate.stuck, 0);
 });
 test("Codex가 막혀 Claude가 검수하면 둘이 나눠 보고, 하나만 끝나면 남은 것부터 잇는다", () => {
-  const verdict = (o) => write(".orch/verdict.json", JSON.stringify({ findings: [], notes: [], ...o })), one = { reason: 2, where: "b:2", what: "망가짐" };
+  const verdict = ({ wrong = [], ...o }) => looked(wrong, o), bad = { reason: 2, where: "b:2", what: "망가짐", got: "1 → 2", want: "3" }, one = { reason: 2, where: "b:2", what: "망가짐: 1 → 2. 바라는 것: 3" };
   const w = world({ ...START, state: at({ phase: "check", sha: "x", code: "x", done: DONE, answers: { see: false, do: true, store: false, risk: false } }) });
-  let r = w.step("review", { env: { WHO: "1" }, ai: [verdict({ notes: ["됨"] }), verdict({ findings: [one] })] });
+  let r = w.step("review", { env: { WHO: "1" }, ai: [verdict({ notes: ["됨"] }), verdict({ wrong: [bad] })] });
   assert.equal(r.calls, 2, r.text); assert.deepEqual([w.out("result.json").end, w.out("result.json").verdict], ["done", { code: "x", findings: [one], notes: ["됨"], unseen: [], by: "Opus 5.6 2개(Codex 로그인 안 됨)" }]);
   r = w.step("review", { env: { WHO: "1" }, ai: [verdict({}), `console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${Math.round(Date.now() / 1000) + 3600} } })); process.exit(0);`] });
   const { verdict: half, end, until } = w.out("result.json"); assert.deepEqual([half.unseen.length, end, !!until], [3, "limit", true], r.text); assert.match(half.unseen[0], /망가짐/);   // 둘째 검수가 맡았던 것 셋
   const x = world({ ...START, state: at({ phase: "check", sha: "x", code: "x", done: DONE, answers: { see: false, do: true, store: false, risk: false }, verdict: half }) });
-  r = x.step("review", { env: { WHO: "1" }, ai: [verdict({ findings: [one] })] });
+  r = x.step("review", { env: { WHO: "1" }, ai: [verdict({ wrong: [bad] })] });
   assert.equal(r.calls, 1, r.text); assert.deepEqual([x.out("result.json").end, x.out("result.json").verdict.findings], ["done", [one]]);
 });
 test("검수가 돌려보내면 자동 검사를 기다리지 않고 끄고 바로 고치러 간다. 통과했으면 끝까지 기다린다", () => {
@@ -203,7 +205,7 @@ test("AI가 물은 것에 이어 가라고만 하셔도, 다음 AI는 무엇에 
  * 이미 한 검수와 승낙은 그 코드에만. 틀리면 검수나 승낙 없이 합쳐지므로, 경우마다 처음부터 끝까지 돌려 본다.
  * 아래 작업은 되돌리기 어려운 일이라 검수와 합치기 전 물음을 둘 다 거친다.
  */
-const RISK = WORK.replace("- 되돌리기 어려운 것: 아니오", "- 되돌리기 어려운 것: 예, 돈"), PASS = write(".orch/verdict.json", JSON.stringify({ findings: [], notes: [] }));
+const RISK = WORK.replace("- 되돌리기 어려운 것: 아니오", "- 되돌리기 어려운 것: 예, 돈"), PASS = looked();
 const put = (top, mid) => write("src/add.mjs", ADD.replace("// 1", `// ${top}`).replace("a - b", mid)), make = (text) => [text + done];
 function course() {
   const w = world({ body: RISK, files, state: at({ more: [] }) }); w.set({ main: w.git("origin", "rev-parse", "main") });
@@ -301,7 +303,7 @@ test("비밀값이 보인 줄은 그 줄만 가려 올리고, 덜 만든 채 끊
   }
 });
 test("처음부터 끝까지 한 바퀴: 틀린 코드 → 검수가 돌려보냄 → 자동 검사를 끄고 고침 → 다시 검수 → 합침 → 배포 확인 → 끝", () => {
-  const w = world(START), all = [], verdict = (findings) => write(".orch/verdict.json", JSON.stringify({ findings, notes: [] }));
+  const w = world(START), all = [], verdict = looked;
   const phase = (name, o = {}) => { const r = w.step(name, { env: { PHASE: "make" }, ...o }); assert.ok(r.ok, `${name}: ${r.text}`); all.push(`${name}${r.calls ? ` ${r.calls}` : ""}`); return r; };
   const lap = (code, findings) => {
     w.clear(); phase("prep"); phase("make", { ai: [write("src/add.mjs", code) + write("test/add.test.mjs", "") + done] });

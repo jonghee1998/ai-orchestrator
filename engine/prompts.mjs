@@ -54,13 +54,13 @@ ${material(card, s)}
 ## 맡은 것
 기준 5의 ${looks.map(mark).join("")}를 ${looks.length < Object.keys(CHECKS).length ? "본다. 나머지는 다른 검수자가 본다." : "모두 본다."}
 바뀐 것: \`git diff ${from}...HEAD\`. 확인은 \`.orch/check.mjs\` 같은 짧은 프로그램으로 한다. 이어진 테스트는 만든 자리에서 통과했고 전체는 자동 검사가 지금 돌리니, 있는 테스트는 돌리지 않는다.
-읽을 곳은 한꺼번에 모아 읽는다. 하나를 찾아도 멈추지 말고 끝까지 본 뒤 한 번에 모두 적는다.
+읽을 곳은 한꺼번에 모아 읽는다.
 만든 AI가 적은 결과(주장일 뿐 근거가 아니다. 여기 빠진 조건부터 본다):
 ${list((done?.examples ?? []).map((e) => `${e.kind}: ${e.example} — ${e.input} → ${e.result}`))}
 ${sent.length ? `\n앞서 돌려보낸 것이 고쳐졌는지부터 본다(최근 것부터). 안 됐거나 되돌아간 것은 다시 적는다. 사용자의 답으로 정해진 것은 넘긴다:\n${list(sent)}\n` : ""}${unseen?.length ? `\n앞서 보다가 시간이 다 됐다. 남은 이것만 본다:\n${list(unseen)}\n` : ""}
 ## 낼 것
-\`.orch/verdict.json\`을 쓴다. findings에는 돌려 봤거나 코드 줄로 확실한 것만, 어떤 값에서 무엇이 나오고 무엇이어야 하는지 적는다.
-{"findings": [{"reason": 1~4, "where": "파일:줄", "what": "쉬운 말로"}], "notes": ["참고"]}
+\`.orch/verdict.json\`을 쓴다. checked에는 맡은 기준에서 뽑은 조건과 찾은 다른 곳마다 하나씩, 맞은 것도 틀린 것도 모두 적는다. 보기 전에 이 목록부터 세우고 끝까지 채운다. 틀렸다고 하는 것은 돌려 봤거나 코드 줄로 확실한 것만이다.
+{"checked": [{"what": "조건이나 다른 곳", "got": "넣은 값 → 나온 결과", "reason": 맞으면 null, 틀리면 1~4, "where": "틀렸으면 파일:줄", "want": "틀렸으면 무엇이어야 하는지"}], "notes": ["참고"]}
 네 답: ${QUESTIONS.map((q) => `${q.key}=${answers[q.key] ? "예" : "아니오"}`).join(", ")}. 뜻은 ${ASKS}.
 reason은 기준 5의 번호다. 넷에 안 맞으면 notes에 적는다.`;
 }
