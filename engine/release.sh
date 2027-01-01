@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 시험장에서 확인한 engine-next를 프로젝트들이 쓰는 engine-live로 내보낸다. 되돌리기: release.sh <앞 커밋>
+# 시험장에서 확인한 engine-next를 프로젝트들이 쓰는 engine-live로 내보낸다. 되돌리기: release.sh <앞 커밋>(내보내기 전 것이든 내보낸 것이든)
 set -euo pipefail
 from=${1:-origin/engine-next}
 git fetch -q origin engine-next engine-live 2>/dev/null || git fetch -q origin engine-next
@@ -22,6 +22,6 @@ if [ -z "${1:-}" ]; then
   same=$(ORCH="$tree/.live/engine" node .hub/scripts/card-samples.mjs --check >/dev/null 2>&1 || echo wait)
   node engine/active.mjs .hub/docs/projects.json $same
 fi
-git commit -qam "엔진 내보내기: $(git rev-parse --short HEAD)"
+git commit -qam "엔진 내보내기: $(git rev-parse --short HEAD)" --allow-empty   # 이미 내보낸 커밋으로 되돌릴 때는 바뀌는 글자가 없다
 git push -q --force origin HEAD:refs/heads/engine-live
 git log --oneline -1
