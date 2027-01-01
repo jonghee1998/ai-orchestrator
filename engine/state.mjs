@@ -39,7 +39,7 @@ export const note = (s, text) => { s.log.push(text); if (s.log.length > 30) s.lo
 /** 합치기 전에 한 번 여쭙는 글. 답 하나가 여기 적힌 것 모두에 대한 답이다. */
 export const finalText = ({ photo, risk }) => [photo, risk, `좋으면 \`${LABEL.go}\`, 고칠 곳이 있으면 댓글로 적고 \`${LABEL.go}\`, 그만두려면 \`${LABEL.cancel}\`. 라벨은 사용자의 답을 받은 Claude가 붙여요.`].filter(Boolean).join("\n\n");
 
-/** 사용자에게 여쭙는 경우 모두. */
+/** 여쭙는 경우 모두. */
 export const ASKS = ["card", "before", "stop", "rise", "stuck", "big", "final"];
 
 /** 사용자에게 여쭙고 멈춘다. */

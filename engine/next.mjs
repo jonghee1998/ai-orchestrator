@@ -23,7 +23,7 @@ export const cutFirst = (jobs) => jobs.filter((j) => !["success", "skipped"].inc
 /** 그 자리가 다 되면 센 것을 지운다. */
 export const passed = (s, ...wheres) => { for (const w of wheres) delete s.track?.[w]; };
 
-/** 긴 목록의 앞쪽만(세는 것은 언제나 온 목록으로 한다). */
+/** 긴 목록의 앞쪽만(세는 것은 온 목록으로 한다). */
 export const few = (list, max = 30) => (list.length > max ? [...list.slice(0, max), `그 밖에 ${list.length - max}개`] : list);
 
 /** 이어 가는 경우 모두(where). 무엇을 세나이기도 하다: 같은 것끼리만 견준다. */
