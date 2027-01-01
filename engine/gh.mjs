@@ -44,7 +44,9 @@ export function github({ repo = process.env.GITHUB_REPOSITORY, read = process.en
     ]),
     // 앞에 🤖를 붙여 사용자의 답과 가른다(엔진도 사용자 토큰으로 쓴다).
     say: (n, body) => gh.post(`/issues/${n}/comments`, { body: `🤖 ${body}` }),
-    // 실행을 깨우는 것은 저장소 토큰으로(워크플로 권한 actions: write).
+    // 실행을 깨우고, 끊긴 자리만 다시 돌리고, 멈추는 것은 저장소 토큰으로(워크플로 권한 actions: write).
+    rerun: (id) => gh.post(`/actions/runs/${id}/rerun-failed-jobs`, {}, { token: read }),
+    stop: (id) => gh.post(`/actions/runs/${id}/cancel`, {}, { token: read }),
     dispatch: (workflow, inputs) => gh.post(`/actions/workflows/${workflow}/dispatches`, { ref: "main", inputs }, { token: read }),
   };
   return gh;

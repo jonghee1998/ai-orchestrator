@@ -29,7 +29,7 @@ export async function waitCi(gh, { sha, pr }, end) {
   if (!r) return { open: "자동 검사가 아직 안 끝나 더 기다림", size, run: run?.id };
   if (run.conclusion === "success") return { ok: true, run: run.id, names: [], log: "" };
   if (cutFirst(all)) {   // 틀린 것이 아니라 취소되거나 시간이 넘은 것
-    if (end) await gh.post(`/actions/runs/${run.id}/rerun-failed-jobs`, {}, { token: process.env.READ_TOKEN });
+    if (end) await gh.rerun(run.id);
     return { open: "자동 검사가 도중에 끊겨 끊긴 것만 다시 돌림", size, run: run.id };
   }
   const bad = all.filter((j) => j.conclusion === "failure"), logs = await Promise.all(bad.map((j) => gh.get(`/actions/jobs/${j.id}/logs`, { raw: true }).then((b) => b.toString().replace(/^\S+Z /gm, ""), () => "기록을 못 읽음")));

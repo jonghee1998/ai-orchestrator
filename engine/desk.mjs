@@ -29,7 +29,7 @@ export async function wake(gh, n, s, phase, now = Date.now(), run = null) {
   if (s.held) { s.waited += now - s.held; delete s.held; }   // 멈춰 있던 때는 일한 시간이 아니다
   s.phase = phase; s.sent = now; delete s.until;
   await saveState(gh, n, s);
-  if (run) await gh.post(`/actions/runs/${run}/rerun-failed-jobs`, {}, { token: process.env.READ_TOKEN });
+  if (run) await gh.rerun(run);
   else await gh.dispatch(WORKFLOW, { issue: String(n), phase });
 }
 const owned = (list, owner, since) => list.filter((c) => c.user?.login === owner && Date.parse(c.created_at) > since && !/^<!--|^🤖/.test(c.body)).map((c) => c.body.trim()).join("\n\n").slice(0, 6000);
@@ -55,7 +55,7 @@ export async function desk(gh, { owner, now = Date.now(), log = console.log }) {
   }
 }
 
-const stopRuns = (gh, c) => Promise.all((c.active ?? []).map((r) => gh.post(`/actions/runs/${r.id}/cancel`, {}, { token: process.env.READ_TOKEN }).catch(() => null)));
+const stopRuns = (gh, c) => Promise.all((c.active ?? []).map((r) => gh.stop(r.id).catch(() => null)));
 
 const ACTS = {
   async start(gh, c, { now }) {

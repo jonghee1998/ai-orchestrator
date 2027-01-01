@@ -223,7 +223,7 @@ const steps = {
     const findings = verdict.findings.filter((f) => REASONS[f?.reason]).map((f) => `[${REASONS[f.reason]}] ${f.where ?? ""} ${f.what}`);
     s.notes = [...(s.notes ?? []), ...(verdict.notes ?? []), ...verdict.findings.filter((f) => !REASONS[f?.reason]).map((f) => f?.what)].filter(Boolean).map((x) => String(x).slice(0, 300)).slice(-12);
     const ci = await waitCi(gh, s, findings.length ? 0 : end), failed = ci.ok === false;   // 돌려보낼 것이 있으면 자동 검사를 기다리지 않는다
-    if (findings.length && ci.open && ci.run) await gh.post(`/actions/runs/${ci.run}/cancel`, {}, { token: env.READ_TOKEN }).catch(() => null);
+    if (findings.length && ci.open && ci.run) await gh.stop(ci.run).catch(() => null);
     if (!findings.length && ci.moved) return moved(gh, s);
     if (!findings.length && ci.open) return goOn(gh, n, s, { phase: "settle", where: "ci", why: ci.open, size: ci.size });
     const now = await load(gh);   // 기다리는 동안 멈추거나 취소하셨을 수 있다
@@ -267,7 +267,7 @@ const steps = {
 
 /** 합친 뒤. 배포까지 본 다음에만 끝났다고 한다. 초록은 그 저장소의 배포가 스스로 하는 확인까지만이다: 화면이 맞는지는 모른다. */
 async function ship(gh, s, end) {
-  if (s.again) { for (const id of s.again) await gh.post(`/actions/runs/${id}/rerun-failed-jobs`, {}, { token: env.READ_TOKEN }).catch(() => null); delete s.again; await sleep(10_000); }
+  if (s.again) { for (const id of s.again) await gh.rerun(id).catch(() => null); delete s.again; await sleep(10_000); }
   const r = await shipped(gh, s.merged, end);
   if (r.open) return goOn(gh, n, s, { phase: "settle", where: "ship", why: r.open, size: r.size });
   if (!r.ok) {

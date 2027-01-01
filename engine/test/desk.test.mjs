@@ -60,6 +60,7 @@ function fake(issues) {
     async label(n, add, drop) { const i = find(n); i.labels = [...i.labels.filter((l) => !drop.includes(l.name)), ...add.map((name) => ({ name }))]; },
     say: (n, body) => gh.post(`/issues/${n}/comments`, { body: `🤖 ${body}` }),
     async dispatch(w, i) { log.push(`run ${i.issue} ${i.phase}`); },
+    rerun: (id) => gh.post(`/actions/runs/${id}/rerun-failed-jobs`), stop: (id) => gh.post(`/actions/runs/${id}/cancel`),
   };
   return gh;
 }
