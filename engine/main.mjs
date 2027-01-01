@@ -49,7 +49,7 @@ function closeLook(card, s) {
 /** 낸 것을 만들기로 돌려보낸다. 횟수와 까닭은 여기서만 센다. */
 function sendBack(gh, card, s, { review = [], ci = [], photo = [], again = [], tests = [] }, to) {
   const before = (k, x) => s.fails?.some((f) => f[k]?.includes(x)), runs = [...ci.map((x) => `자동 검사 '${x}' 실패`), ...tests];
-  const still = [...again, ...photo.filter((x) => before("photo", x)), ...(ci.some((x) => before("ci", x)) ? runs : [])];   // 검수의 지적은 말이 바뀌어 검수자가 가리고, 나머지는 이름으로 안다
+  const still = [...again, ...photo.filter((x) => before("photo", x)), ...(ci.some((x) => before("ci", x)) ? runs : [])];   // 검수의 지적은 말이 바뀌어 검수자가 가린다
   s.findings = [...review, ...photo]; s.fails = [...(s.fails ?? []), { sha: s.sha, round: s.round, review, ci, photo }]; s.round += 1; closeLook(card, s);
   return goOn(gh, n, s, { phase: "make", left: [...s.findings, ...runs], again: still, ...to });
 }

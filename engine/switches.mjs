@@ -34,7 +34,7 @@ export async function remember(gh, week, now = Date.now()) {
     .catch((e) => console.log(`사용량 메모를 못 적음: ${e.message}`));
 }
 
-/** 지금의 주간 사용량과 잠금(weekly)을 읽는다. 카드도, 카드 밖의 일도, 허브의 지킴이도 여기로 읽는다. */
+/** 지금의 주간 사용량과 잠금(weekly)을 읽는다. 카드 밖의 일과 허브의 지킴이도 여기로 읽는다. */
 export async function week(gh, now = Date.now()) {
   const label = (repo, name) => gh.get(`${repo}/labels/${encodeURIComponent(name)}`).then((l) => l.description, () => null);
   const list = await gh.get(`${HUB}/contents/docs/projects.json?ref=main`).then((f) => JSON.parse(Buffer.from(f.content, "base64")).projects.map((p) => `/repos/${p.repo}`), () => []);
