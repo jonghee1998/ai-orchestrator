@@ -7,7 +7,7 @@ need() {   # need <이름> <분> <명령...> : 한 번 더 해 보고, 그래도
   for _ in 1 2; do timeout "${minutes}m" "$@" >"$log" 2>&1 && return 0; done
   tail -n 15 "$log"
   mkdir -p "$RUNNER_TEMP/out"
-  printf '{"why":"부품(%s)을 깔지 못함"}' "$what" > "$RUNNER_TEMP/out/result.json"
+  printf '{"end":"none","why":"부품(%s)을 깔지 못함"}' "$what" > "$RUNNER_TEMP/out/result.json"
   exit 1
 }
 if [ -f package-lock.json ] && [ "${ORCH_NPM:-}" != false ]; then need npm 8 npm ci --no-audit --no-fund; fi

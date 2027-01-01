@@ -40,8 +40,8 @@ async function baseline(gh, base, end) {
   return null;
 }
 
-/** 만든 AI가 바뀌어 보인다고 적은 화면(places, 빠진 칸은 gate가 거른다) 가운데 사진에서 달라지지 않은 것 → 만드는 AI에게 돌려줄 글. */
-export const unseen = (places, changed, after) => places.filter((p) => !changed.includes(p.shot)).map((p) => `'${p.screen}'이 바뀌어 보인다고 했는데 자동 검사가 찍은 사진에 없다(${after?.has(p.shot) ? `${p.shot}은 전과 같음` : `${p.shot}은 찍히지 않음`}). \`npm run screens\`가 그 화면을 바뀐 모습으로 찍도록 장면을 더하고(가짜 자료만), places의 사진 이름을 맞춘다`);
+/** 만든 AI가 바뀌어 보인다고 적은 화면(places, 빠진 칸은 gate가 거른다) 가운데 사진에서 달라지지 않은 것 → 만드는 AI에게 돌려줄 것. */
+export const unseen = (places, changed, after) => places.filter((p) => !changed.includes(p.shot)).map((p) => ({ kind: "바뀐 화면이 사진에 없음", text: `'${p.screen}'이 바뀌어 보인다고 했는데 자동 검사가 찍은 사진에 없다(${after?.has(p.shot) ? `${p.shot}은 전과 같음` : `${p.shot}은 찍히지 않음`}). \`npm run screens\`가 그 화면을 바뀐 모습으로 찍도록 장면을 더하고(가짜 자료만), places의 사진 이름을 맞춘다` }));
 
 /** → { found: 사진이 있나, base: main 사진이 있나, changed: [이름](바뀌어 보인다는 화면 먼저), unseen: [돌려줄 글], before, after } */
 export async function compare(gh, runId, base, places = [], end = 0) {

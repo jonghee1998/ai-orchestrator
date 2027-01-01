@@ -9,7 +9,7 @@ import { LOOKS, MOST, REASONS, needsReview, route } from "./scope.mjs";
 import { PRECHECK, left, startClock, talk } from "./claude.mjs";
 import { mask } from "./codex.mjs";
 import { OUT, pay, spentOf } from "./meter.mjs";
-import { CI_WAIT, few, goOn, passed, track } from "./next.mjs";
+import { CI_WAIT, few, goOn, passed, say, take, track } from "./next.mjs";
 import { againPrompt, cardCheckPrompt, makePrompt, reviewPrompt, wrapPrompt } from "./prompts.mjs";
 import { OUTSIDE, gate, git, lay, raise, readJson, restore } from "./gate.mjs";
 import { SHIP_LOST, shipped, waitCi } from "./runs.mjs";
@@ -22,7 +22,8 @@ import { LABEL, ask, branchOf, finalText, min, note, readState, saveState, spent
 
 const env = process.env, n = Number(env.ISSUE || 0), owner = env.GITHUB_REPOSITORY_OWNER;
 const out = (o, to = env.GITHUB_OUTPUT) => { for (const [k, v] of Object.entries(o)) { console.log(`${k}=${v}`); if (to) fs.appendFileSync(to, `${k}=${v}\n`); } };
-const save = (name, v) => { fs.mkdirSync(OUT, { recursive: true }); fs.writeFileSync(path.join(OUT, name), Buffer.isBuffer(v) ? v : mask(typeof v === "string" ? v : JSON.stringify(v))); };   // 공개되는 자리라 로그인 값은 가린다
+/** 자리가 남기는 것은 모두 여기로 나간다. 공개되는 자리라 로그인 값과 비밀값처럼 보이는 것을 가린다. 고친 줄(work.patch)은 그 줄만 가린 것을 받는다. */
+const save = (name, v) => { fs.mkdirSync(OUT, { recursive: true }); fs.writeFileSync(path.join(OUT, name), mask(typeof v === "string" ? v : JSON.stringify(hide(v)))); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** 지금 모습을 GitHub에서 읽는다. */
@@ -51,10 +52,8 @@ function closeLook(card, s) {
 /** 낸 것을 만들기로 돌려보낸다. 횟수와 까닭은 여기서만 센다. */
 function sendBack(gh, card, s, { review = [], ci = [], photo = [], tests = [] }, to) {
   s.findings = [...review, ...photo]; s.fails = [...(s.fails ?? []), { sha: s.sha, round: s.round, review, ci, photo }]; s.round += 1; closeLook(card, s);
-  return goOn(gh, n, s, { phase: "make", left: [...s.findings, ...ci.map((x) => `자동 검사 '${x}' 실패`), ...tests], ...to });
+  return goOn(gh, n, s, { phase: "make", left: [...s.findings.map(say), ...ci.map((x) => `자동 검사 '${x}' 실패`), ...tests], ...to });
 }
-/** 사용량 한도가 풀릴 때까지 그대로 둔다. desk가 그때 이어서 한다. */
-const hold = (gh, s, until, when) => { Object.assign(s, { until, held: Date.now() }); return saveState(gh, n, note(s, `${when} 사용량 한도. ${kst(until)}에 풀리면 이어서 해요`)); };
 
 const steps = {
   desk: () => desk(github(), { owner }),
@@ -86,53 +85,50 @@ const steps = {
     const started = git(["fetch", "-q", "origin", `+refs/heads/${branchOf(n)}:refs/remotes/${branch}`], { ok: true }) !== null, conflict = started && lay(branch).length > 0;
     if (s.reuse && s.done && started && !conflict && git(["rev-parse", branch]).trim() === s.sha) {   // 만든 것은 그대로 두고 지금 main에 맞추기만 한다
       save("work.patch", git(["diff", "--cached", "--binary", base]));
-      save("done.json", s.done); return save("result.json", { base, reused: true, left: [], answers: s.answers });
+      save("done.json", s.done); return save("result.json", { end: "done", base, reused: true, left: [], answers: s.answers });
     }
-    let answers = answersOf(card, s), more = s.more ?? [], r = null, g = null;
+    const answers = answersOf(card, s);
+    let more = s.more ?? [];
     fs.mkdirSync(".orch", { recursive: true });
     const mine = ["--", ".", ":(exclude).orch", ":(exclude).screens"];
     /**
-     * 여기까지 만든 것을 남긴다. AI가 손을 뗄 때마다 부르니, 뒤에서 무엇이 끊겨도 만든 것은 남는다. → 올리면 안 되는 값
+     * 여기까지 만든 것을 남긴다. AI가 손을 뗄 때마다 부르니, 뒤에서 무엇이 끊겨도 만든 것은 남는다. → 남은 것(올리면 안 되는 값이 먼저)
      * 공개 저장소의 보관함은 누구나 받을 수 있으니, 비밀값이 보이는 줄은 가리고 넘긴다. 이 자리의 파일은 그대로 둔다.
      */
     const diff = () => { git(["add", "-A"]); return git(["diff", "--cached", "--binary", base, ...mine]); }, before = diff();
     const put = (x) => {
       git(["add", "-A"]);
       const hits = scan(git(["diff", "--cached", "--unified=0", base, ...mine])), done = readJson(".orch/done.json");
-      const real = new Map(hits.map((h) => [h.file, fs.readFileSync(h.file)]));
+      const real = new Map(hits.map((h) => [h.file, fs.readFileSync(h.file)])), left = [...hits.map(hitItem), ...(x.left ?? [])];
       for (const [f, text] of real) fs.writeFileSync(f, hideLines(String(text), hits.filter((h) => h.file === f).map((h) => h.line)));
       save("work.patch", diff());
       for (const [f, text] of real) fs.writeFileSync(f, text);
-      if (done) save("done.json", hide(done));
-      save("result.json", { hits, base, more, until: r?.until, auth: r?.auth, left: null, ...x });
-      return hits;
+      if (done) save("done.json", done);
+      save("result.json", { base, more, ...x, left });
+      return left;
     };
     if (checksCard(answers, s)) {
       const file = ".orch/card-check.json", c = await talk("review", cardCheckPrompt(card, s), file, { minutes: Math.min(PRECHECK, left("make") / 2), wrap: wrapPrompt(file) }), found = readJson(file);
-      if (!found) return save("result.json", { until: c.until, auth: c.auth, why: "카드 점검이 안 끝남" });
+      if (!found) return save("result.json", { ...c, end: c.end === "more" ? "none" : c.end, why: `카드 점검이 안 끝남(${c.why})`, who: company(c.by) });
       more = (found.missing ?? []).slice(0, MOST.more).map(String);
-      if (found.unclear) return save("result.json", { stop: String(found.unclear), more });
+      if (found.unclear) return save("result.json", { end: "ask", why: String(found.unclear), more });
     }
-    let prompt = makePrompt(card, { ...s, answers }, { more, conflict, started });
+    let prompt = makePrompt(card, { ...s, answers }, { more, conflict, started }), r, t;
     const work = () => left("make") - MINUTES;   // 마지막 시험에 쓸 것은 남겨 둔다
-    let hits = [];
-    for (let t, i = 1; ; i++) {   // 프로그램이 거른 것은, 줄어드는 동안 같은 대화에서 고친다
+    for (let i = 1; ; i++) {   // 프로그램이 거른 것은, 줄어드는 동안 같은 대화에서 고친다
       r = await talk("make", prompt, ".orch/done.json", { resume: r?.session, minutes: work(), look: diff });
-      hits = put();
-      if (r.until || r.auth || r.missing) break;
-      const done = readJson(".orch/done.json");
-      g = gate({ card, answers, done, base });
-      const bad = hits.length ? [...g.problems, hitText(hits)] : g.problems;
-      if (!hits.length && (done?.stop || !bad.length)) break;   // 올리면 안 되는 값과, 만들다 네 답이 바뀐 일에서 남은 것은 여쭙기 전에 먼저 고친다: 좋다고 하시면 만든 그대로 낸다
-      console.log(`[gate] 돌려줌 ${i}: ${bad.map((p) => p.split("\n")[0]).join(" / ")}`);
+      const end = { end: r.end, why: r.why, until: r.until, who: company(r.by) }, hits = put(r.end === "done" ? { end: "more", why: "프로그램 확인을 못 마침" } : end);
+      if (r.end !== "done") return;
+      const done = readJson(".orch/done.json"), g = gate({ card, answers, done, base }), bad = [...hits, ...g.problems];
+      const rest = { answers: g.answers, look: g.look, open: g.open, left: g.problems.filter((p) => p.kind !== OUTSIDE) };
+      if (!hits.length && done?.stop) return put({ ...rest, end: "ask", why: String(done.stop) });
+      // 올리면 안 되는 값과, 만들다 네 답이 바뀐 일에서 남은 것은 여쭙기 전에 먼저 고친다: 좋다고 하시면 만든 그대로 낸다
       t = track(t, { left: bad });
-      if (t.stuck || work() < 15) break;
-      prompt = againPrompt(few(bad));
+      if (bad.length && !t.stuck && work() >= 15) { console.log(`[gate] 돌려줌 ${i}: ${bad.map((p) => p.kind).join(", ")}`); prompt = againPrompt(bad); continue; }   // 한 대화는 한 번만 안 나아져도 접고, 새 대화에서 잇는다
+      if (hits.length || rest.left.length) return put({ ...rest, end: "left", why: "프로그램 확인에서 남은 것이 있음" });
+      if (s.findings?.length && s.fails?.at(-1)?.sha === s.sha && diff() === before) return put({ ...rest, end: "same", why: "돌려보낸 코드 그대로라 나아진 것이 없음", left: s.findings });
+      return put({ ...rest, end: "done" });
     }
-    if (g && !g.stop && s.findings?.length && s.sha && s.fails?.at(-1)?.sha === s.sha && diff() === before)   // 검수나 자동 검사가 돌려보낸 코드 그대로면, 또 보내지 않고 여쭌다
-      return put({ same: true, stop: `돌려보낸 것을 고칠 수 없었어요. ${readJson(".orch/done.json")?.summary ?? ""}\n${few(s.findings, 5).map((f) => `- 돌려보낸 것: ${String(f).split("\n")[0]}`).join("\n")}` });
-    if (r.quit) return put({ why: `만드는 AI가 낼 것을 안 쓰고 끝냄: ${hide(r.text).slice(0, 200)}` });
-    put(g && { answers: g.answers, look: g.look, open: g.open, left: hide(g.problems.filter((p) => !p.startsWith(OUTSIDE))) });
   },
 
   /** 새 컴퓨터에서 다시 걸러 올린다. 만든 AI가 돌던 자리에는 GitHub 쓰기 토큰이 없다. */
@@ -141,9 +137,8 @@ const steps = {
     if (stopped || !s) return;
     if (env.PHASE === "check") return out({ go: true, who: seatsFor(toReview(card, s) && !whole(s.verdict)) });
     const r = readJson(path.join(OUT, "result.json")); await remember(gh, pay(s));
-    if (!r) return goOn(gh, n, s, { phase: "make", where: "lost", why: "만드는 자리가 결과를 못 남기고 끝남" });
-    if (r.more) s.more = r.more;
-    if (!r.reused) delete s.reuse;   // AI가 손댔으면 이미 본 코드가 아니다
+    if (r?.more) s.more = r.more;
+    if (!r?.reused) delete s.reuse;   // AI가 손댔으면 이미 본 코드가 아니다
     const done = readJson(path.join(OUT, "done.json")) ?? {}, patch = path.join(OUT, "work.patch"), before = answersOf(card, s);
     const base = git(["rev-parse", "HEAD"]).trim(), commit = () => git(["-c", "user.name=orch-bot", "-c", "user.email=orch-bot@users.noreply.github.com", "commit", "-q", "-m", `${card.title} (#${n})`]);
     let both = [];
@@ -162,23 +157,17 @@ const steps = {
       git(["push", "-q", "--force", pushUrl(gh), `HEAD:refs/heads/${branchOf(n)}`]);
       s.sha = git(["rev-parse", "HEAD"]).trim(); s.base = base;
     }
-    // 어디서 멈췄든, 가리고 올린 줄은 다음에 만드는 AI에게 꼭 알린다
-    const cut = (r.hits ?? []).map((h) => `${h.file} ${h.line}번째 줄이 ${h.name}처럼 보여 그 줄만 가렸음. 드러나지 않게 다시 쓰기(가짜 값이 분명하면 그 줄에 pii-allow)`), left = r.left && [...cut, ...r.left];
-    if (cut.length || left?.length) s.findings = few([...new Set(left ?? [...cut, ...(s.findings ?? [])])]);   // 덜 만들고 끊겼으면 고치던 것도 그대로 남는다
-    if (r.until) return hold(gh, s, r.until, "만드는 중");
-    if (r.auth) return ask(gh, n, s, "stop", `Claude 로그인 열쇠가 거절됐어요. 컴퓨터에서 \`claude setup-token\`으로 새 값을 만들어 https://github.com/${gh.repo}/settings/secrets/actions 의 CLAUDE_CODE_OAUTH_TOKEN에 넣고 \`${LABEL.go}\`를 붙여 주세요.`);
-    const stat = git(["diff", "--shortstat", base]).trim(), lines = { add: Number(/(\d+) insertion/.exec(stat)?.[1] ?? 0), del: Number(/(\d+) deletion/.exec(stat)?.[1] ?? 0) }, size = lines.add + lines.del;
-    if (r.why) return goOn(gh, n, s, { phase: "make", where: "ready", why: r.why, size });
-    if (!left && !r.stop) return goOn(gh, n, s, { phase: "make", why: "만드는 시간이 다 돼 이어서 만듦", size });
-    const stop = r.stop || done.stop;
-    if (left?.length && !stop) return goOn(gh, n, s, { phase: "make", where: "gate", why: "프로그램 확인에서 남은 것이 있음", left });
-    if (stop || g.stop) {
-      if (r.same && s.pr) s.back = "check";   // 그대로 이어 가라고 하시면 만들지 않고 검수부터
-      if (!stop) { s.answers = g.answers; s.done = done; }
-      return ask(gh, n, s, stop ? "stop" : "rise", `${stop || g.stop}${!stop && done.summary ? `\n- 만든 것: ${done.summary}` : ""}\n\n답을 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요. 그대로 이어 가려면 \`${LABEL.go}\`만 붙이면 돼요.`);
+    // 덜 만들고 끊겼으면 고치던 것도 그대로 남는다. 가리고 올린 줄은 어디서 멈췄든 다음에 만드는 AI가 안다
+    const count = ["left", "same"].includes(r?.end);   // 남은 것을 다 세고 끝났나
+    if (r?.left?.length) s.findings = few(count ? r.left : [...r.left, ...(s.findings ?? [])]);
+    const stat = git(["diff", "--shortstat", base]).trim(), lines = { add: Number(/(\d+) insertion/.exec(stat)?.[1] ?? 0), del: Number(/(\d+) deletion/.exec(stat)?.[1] ?? 0) };
+    if (!await take(gh, n, s, r && { ...r, left: count ? r.left.map(say) : null }, { phase: "make", name: "만들기", size: lines.add + lines.del })) return;
+    if (g.stop) {
+      s.answers = g.answers; s.done = done;
+      return ask(gh, n, s, "rise", `${g.stop}${done.summary ? `\n- 만든 것: ${done.summary}` : ""}\n\n답을 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요. 그대로 이어 가려면 \`${LABEL.go}\`만 붙이면 돼요.`);
     }
-    if (both.length) { s.findings = both.map((f) => `${f}: 그사이 main이 바뀌어 겹쳤음. 둘 다 살려 푼다`); return goOn(gh, n, s, { phase: "make", where: "both", why: "그사이 바뀐 main과 겹친 곳을 풀러 감", left: both }); }
-    passed(s, "make", "gate", "ready", "lost", "both"); closeLook(card, s);
+    if (both.length) { s.findings = both.map((f) => ({ kind: "main과 겹침", text: `${f}: 그사이 main이 바뀌어 겹쳤음. 둘 다 살려 푼다` })); return goOn(gh, n, s, { phase: "make", where: "both", why: "그사이 바뀐 main과 겹친 곳을 풀러 감", left: both }); }
+    passed(s, "make", "gate", "lost", "both"); closeLook(card, s);
     if (r.open?.length) note(s, `오래 걸리는 시험 ${r.open.length}개는 자동 검사가 끝까지 봄`);
     s.answers = raise(g.answers, r); if (r.look) note(s, `검수도 받음: ${r.look}`);
     if (g.outside.length) note(s, `카드에 없는 파일 ${g.outside.length}개를 되돌림`);
@@ -186,7 +175,7 @@ const steps = {
     if (s.untouched && s.ok.final) s.ok.final = s.sha;
     delete s.reuse;
     const look = toReview(card, s);
-    Object.assign(s, { phase: look ? "check" : "settle", done, lines });
+    Object.assign(s, { phase: look ? "check" : "settle", done, lines, findings: [], ci: "" });
     const body = prBody(card, done), pr = (await gh.get(`/pulls?state=open&head=${owner}:${branchOf(n)}`))[0];
     s.pr = pr ? (await gh.patch(`/pulls/${pr.number}`, { body }), pr.number) : (await gh.post("/pulls", { title: `${card.title} (#${n})`, head: branchOf(n), base: "main", body })).number;
     note(s, `${s.round}번째로 냄: 파일 ${files.length}개, +${s.lines.add} −${s.lines.del} (PR #${s.pr})`);
@@ -208,7 +197,8 @@ const steps = {
       parts.push(v);
     } while (++i < seats(r.by).length);
     const after = had ? [] : seats(r.by).slice(i).flat().map((k) => LOOKS[k]);   // 차례가 안 온 것
-    save("verdict.json", { ...(i ? { findings: parts.flatMap((p) => list(p.findings)), notes: parts.flatMap((p) => list(p.notes)), unseen: [...parts.flatMap((p) => list(p.unseen)), ...after].map(String) } : {}), by: `${nameOf(r.by)}${i > 1 ? ` ${i}개` : ""}${passed ? `(${passed})` : ""}`, until: r.until });
+    const verdict = i ? { findings: parts.flatMap((p) => list(p.findings)), notes: parts.flatMap((p) => list(p.notes)), unseen: [...parts.flatMap((p) => list(p.unseen)), ...after].map(String), by: `${nameOf(r.by)}${i > 1 ? ` ${i}개` : ""}${passed ? `(${passed})` : ""}` } : null;
+    save("result.json", { verdict, ...(whole(verdict) ? { end: "done" } : { end: r.end === "done" ? "more" : r.end, why: r.end === "done" ? "아직 못 본 것이 있음" : r.why, until: r.until, who: company(r.by) }) });
   },
 
   async settle() {
@@ -217,14 +207,11 @@ const steps = {
     const a = answersOf(card, s), r = route(a), need = toReview(card, s);
     await remember(gh, pay(s));
     if (s.merged) return ship(gh, s, end);
-    const got = need && readJson(path.join(OUT, "verdict.json"));
-    if (got?.findings) s.verdict = { findings: got.findings, notes: got.notes, unseen: got.unseen, by: got.by };
+    const got = need && readJson(path.join(OUT, "result.json"));
+    if (got?.verdict) s.verdict = got.verdict;
     const verdict = need ? s.verdict : { findings: [], notes: [], unseen: [] };
-    if (!whole(verdict)) {
-      if (got?.until) return hold(gh, s, got.until, "검수 중");
-      return goOn(gh, n, s, { phase: "check", why: "검수가 안 끝나 남은 데부터 이어서 봄", left: verdict?.unseen });
-    }
-    const findings = verdict.findings.filter((f) => REASONS[f?.reason]).map((f) => `[${REASONS[f.reason]}] ${f.where ?? ""} ${f.what}`);
+    if (!whole(verdict)) return take(gh, n, s, got && { ...got, left: verdict?.unseen }, { phase: "check", name: "검수" });
+    const findings = verdict.findings.filter((f) => REASONS[f?.reason]).map((f) => ({ kind: REASONS[f.reason], text: `${f.where ?? ""} ${f.what}` }));
     s.notes = [...(s.notes ?? []), ...(verdict.notes ?? []), ...verdict.findings.filter((f) => !REASONS[f?.reason]).map((f) => f?.what)].filter(Boolean).map((x) => String(x).slice(0, 300)).slice(-12);
     const ci = await waitCi(gh, s, findings.length ? 0 : end), failed = ci.ok === false;   // 돌려보낼 것이 있으면 자동 검사를 기다리지 않는다
     if (findings.length && ci.open && ci.run) await gh.stop(ci.run).catch(() => null);
@@ -232,13 +219,13 @@ const steps = {
     if (!findings.length && ci.open) return goOn(gh, n, s, { phase: "settle", where: "ci", why: ci.open, size: ci.size });
     const now = await load(gh);   // 기다리는 동안 멈추거나 취소하셨을 수 있다
     if (now.stopped) return;
-    if (need) note(s, findings.length ? `검수에서 ${findings.length}개로 돌아옴: ${[...new Set(findings.map((f) => /\[(.+?)\]/.exec(f)[1]))].join(", ")} · ${verdict.by}` : `검수 통과 · ${verdict.by}`);
+    if (need) note(s, findings.length ? `검수에서 ${findings.length}개로 돌아옴: ${[...new Set(findings.map((f) => f.kind))].join(", ")} · ${verdict.by}` : `검수 통과 · ${verdict.by}`);
     if (failed) note(s, `자동 검사 실패: ${ci.names.join(", ")}`);
     if (findings.length || failed) {
       s.ci = failed ? ci.log : "";
       return sendBack(gh, card, s, { review: findings, ...(failed && { ci: ci.names, tests: ci.failed }) }, { where: "fix", why: `${s.round + 1}번째로 고치러 감` });
     }
-    s.findings = []; s.ci = ""; passed(s, "check", "ci", "lost");
+    passed(s, "check", "ci", "lost");
     if (s.ok.final !== s.sha) {   // 합치기 전 물음은 한 번에: 달라진 사진과 되돌리기 어려운 일
       const shot = await compare(gh, ci.run, s.base, a.see ? s.done.places : [], end), photo = shot.changed.length && (shot.base || a.see);
       if (shot.unseen.length) return sendBack(gh, card, s, { photo: shot.unseen }, { where: "photo", why: "바뀐 화면이 사진에 안 찍혀 찍는 장면을 더하러 감" });   // 사진에 없으면 여쭐 수 없다
@@ -288,9 +275,8 @@ async function ship(gh, s, end) {
 }
 
 const moved = (gh, s) => { s.reuse = "moved"; note(s, "그사이 main이 바뀌어 맞춰서 다시 냄"); return wake(gh, n, s, "make"); };
-const hitText = (hits) => `공개 저장소에 올릴 수 없는 값이 있어요. 지우거나 드러나지 않게 바꿔 주세요. 가짜 값이 분명하면 그 줄에 pii-allow를, 진짜인데 꼭 있어야 하면 stop에 적어요: ${hitWords(hits)}`;
+const hitItem = (h) => ({ kind: "공개 저장소에 올릴 수 없는 값", text: `${h.file} ${h.line}번째 줄이 ${h.name}처럼 보여, 올릴 때 그 줄만 가려짐. 지우거나 드러나지 않게 다시 쓰기(가짜 값이 분명하면 그 줄에 pii-allow를, 진짜인데 꼭 있어야 하면 stop에)` });
 const hitWords = (hits) => hits.slice(0, 10).map((h) => `${h.file} ${h.line}번째 줄 ${h.name}`).join(", ");
-const kst = (ms) => new Date(ms + 9 * 3600e3).toISOString().slice(5, 16).replace("T", " ");
 const changedWords = (s) => s.done.examples.filter((e) => e.kind === "바뀜").slice(0, 4).map((e) => `- ${e.example}`).join("\n");
 function pushUrl(gh) {
   // 토큰은 주소나 명령 줄이 아니라 git 설정 환경 변수로.

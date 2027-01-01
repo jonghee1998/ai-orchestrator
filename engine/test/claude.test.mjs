@@ -14,7 +14,7 @@ const limit = (status, resetsAt, unifiedWindows) => ({ type: "rate_limit_event",
 const fail = (result) => ({ type: "result", is_error: true, result });
 const week = (utilization) => limit("allowed", sec + 60, { seven_day: { status: "allowed", utilization, resetsAt: sec + 9e5 } });
 test("한도가 풀리는 때를 읽는다", () => {
-  const u = (...e) => readRun(e, NOW).until;
+  const u = (...e) => readRun(e, 1, NOW).until;
   assert.equal(u(limit("rejected", sec + 60), fail("limit")), NOW + 60_000);
   assert.equal(u(limit("rejected", sec + 60, { five: { status: "rejected", resetsAt: sec + 300 }, week: { status: "allowed", resetsAt: sec + 9e5 } }), fail("x")), NOW + 300_000);
   assert.equal(u(limit("rejected", sec + 60), limit("allowed", sec + 60)), null);
@@ -28,7 +28,7 @@ test("자리의 시계는 워크플로의 한도와 같다", () => {
 test("로그인 거절", () => {
   const r = readRun([{ type: "system", session_id: "s1" }, { type: "result", is_error: false }]);
   assert.deepEqual([r.ok, r.session], [true, "s1"]);
-  assert.equal(readRun([fail("OAuth token has expired")]).auth, true);
+  assert.equal(readRun([fail("OAuth token has expired")]).shut, "login");
 });
 test("비용: 토큰으로 셈해, 도중에 끊겨도 그때까지 쓴 것이 남는다", () => {
   const start = (id, model, u, who) => ({ type: "stream_event", parent_tool_use_id: who ?? null, event: { type: "message_start", message: { id, model, usage: u } } });

@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { readLines, start } from "./ai.mjs";
+import { SHUT, readLines, start } from "./ai.mjs";
 import { keep } from "./meter.mjs";
 
 const HOME = path.join(os.homedir(), ".codex"), AUTH = path.join(HOME, "auth.json"), LOCKED = path.join(os.homedir(), ".orch", "codex-auth.enc");
@@ -30,16 +30,16 @@ export function resetOf(limits, now = Date.now()) {
   const full = [limits?.rateLimits?.primary, limits?.rateLimits?.secondary].filter((w) => w?.usedPercent >= 100 && w.resetsAt * 1000 > now).map((w) => w.resetsAt * 1000);
   return full.length ? Math.max(...full) : null;
 }
-const SHUT = [[/usage limit|rate limit|quota|too many requests/i, "사용량 한도"], [/unauthori[sz]ed|401|log ?in|refresh token|access token/i, "로그인 안 됨"]];
-/** 실행 기록 → { ok, session, shut: 막힌 까닭, tokens, again: 그 가운데 앞 대화를 다시 읽은 것(지난 24번에 맞춰 보면 한도에는 5~10%로만 셈해진다) } */
+const SAID = [[/usage limit|rate limit|quota|too many requests/i, "limit"], [/unauthori[sz]ed|401|log ?in|refresh token|access token/i, "login"]];
+/** 실행 기록 → { ok, session, shut: 막힌 것(ai.mjs의 SHUT), tokens, again: 그 가운데 앞 대화를 다시 읽은 것(지난 24번에 맞춰 보면 한도에는 5~10%로만 셈해진다) } */
 export function readRun(events, code) {
-  const out = { ok: code === 0, session: null, shut: "", tokens: 0, again: 0 }, said = [];
+  const out = { ok: code === 0, session: null, shut: null, tokens: 0, again: 0 }, said = [];
   for (const e of events) {
     if (e.type === "thread.started") out.session = e.thread_id;
     if (e.type === "turn.completed") { out.tokens += (e.usage?.input_tokens ?? 0) + (e.usage?.output_tokens ?? 0); out.again += e.usage?.cached_input_tokens ?? 0; }
     if (e.type === "error" || e.type === "turn.failed") said.push(e.message ?? e.error?.message ?? "");
   }
-  if (!out.ok && code !== null) out.shut = SHUT.find(([re]) => re.test(said.join("\n")))?.[1] ?? "실행 실패";   // code가 null이면 시간이 다 돼 우리가 멈춘 것
+  if (!out.ok && code !== null) out.shut = SAID.find(([re]) => re.test(said.join("\n")))?.[1] ?? "none";   // code가 null이면 시간이 다 돼 우리가 멈춘 것
   return out;
 }
 
@@ -51,13 +51,13 @@ export const mask = (text, secrets = held) => (secrets.length ? text.replace(/[\
 /** claude()와 같은 모양으로 부르고 답한다. */
 export async function codex(mode, prompt, { model, resume, minutes, cwd, bin = "codex" } = {}) {
   if (mode !== "review") throw new Error("Codex는 검수만 한다");
-  if (!fs.existsSync(AUTH)) return { ok: false, session: null, shut: "로그인 안 됨" };
+  if (!fs.existsSync(AUTH)) return { ok: false, session: null, shut: "login" };
   held = values(JSON.parse(fs.readFileSync(AUTH, "utf8")));
   const args = ["exec", ...(resume ? ["resume", resume] : ["-s", "workspace-write"]), "--json", "--skip-git-repo-check", "-m", model, "-c", `model_reasoning_effort="${EFFORT}"`, ...(resume ? ["-c", 'sandbox_mode="workspace-write"'] : []), "-"];
   const { code, events, err } = await start(bin, args, prompt, { cwd, minutes, each: (e) => { if (e.type === "item.completed") console.log(`[codex] ${e.item?.type}`); return true; } }), r = readRun(events, code);
   keep({ total: () => ({ cost: 0, tokens: r.tokens, week: null }) });
-  console.log(`[codex] 끝 코드 ${code} 토큰 ${Math.round(r.tokens / 1000)}천(다시 읽음 ${Math.round(r.again / 1000)}천) ${r.shut} ${r.ok ? "" : mask(err).slice(-200)}`);
-  return { ...r, until: r.shut === "사용량 한도" ? resetOf(await ask("account/rateLimits/read", {}, { bin })) ?? Date.now() + 30 * 60_000 : null };   // 풀리는 때를 못 읽으면 30분 뒤에 다시
+  console.log(`[codex] 끝 코드 ${code} 토큰 ${Math.round(r.tokens / 1000)}천(다시 읽음 ${Math.round(r.again / 1000)}천) ${SHUT[r.shut] ?? ""} ${r.ok ? "" : mask(err).slice(-200)}`);
+  return { ...r, until: r.shut === "limit" ? resetOf(await ask("account/rateLimits/read", {}, { bin })) ?? Date.now() + 30 * 60_000 : null };   // 풀리는 때를 못 읽으면 30분 뒤에 다시
 }
 /** 풀어 둔 로그인을 지운다: 다른 AI가 볼 까닭이 없다. 내 컴퓨터의 로그인은 건드리지 않는다. */
 export const logout = () => { if (process.env.GITHUB_ACTIONS) fs.rmSync(HOME, { recursive: true, force: true }); };

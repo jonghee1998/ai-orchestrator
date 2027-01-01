@@ -18,7 +18,11 @@ export function readState(comments, owner) {
 }
 
 export const min = (ms) => Math.round(ms / 6000) / 10;
-export const spent = (s, now) => min(now - s.t0 - s.waited);
+/** 일하지 않고 기다리기 시작한 때: 멈춤·한도·잠금(held)이나 물음(ask). 기다린 시간은 아래 셋만 다룬다. */
+const since = (s) => s.held ?? s.ask?.at;
+export const pause = (s, now = Date.now()) => { s.held ??= now; return s; };
+export const resume = (s, now = Date.now()) => { s.waited += now - (since(s) ?? now); delete s.held; delete s.ask; return s; };
+export const spent = (s, now) => min((since(s) ?? now) - s.t0 - s.waited);
 
 export function render(s, now = Date.now()) {
   const { comment, ...keep } = s;
@@ -42,11 +46,11 @@ export const finalText = ({ photo, risk }) => [photo, risk, `좋으면 \`${LABEL
 /** 여쭙는 경우 모두. */
 export const ASKS = ["card", "before", "stop", "rise", "stuck", "big", "final"];
 
-/** 사용자에게 여쭙고 멈춘다. */
-export async function ask(gh, n, s, kind, text, label = LABEL.human) {
+/** 사용자에게 여쭙고 멈춘다. what은 AI가 물은 것: 이어 가라고만 하셔도 다음 AI가 그 답을 안다. */
+export async function ask(gh, n, s, kind, text, label = LABEL.human, what) {
   if (!ASKS.includes(kind)) throw new Error(`모르는 물음: ${kind}`);
   await gh.label(n, [], [LABEL.go, LABEL.photoOk]);   // 먼저 뗀다: 앞서 붙은 라벨이 이 물음의 답으로 읽히면 안 된다
-  s.phase = "ask"; s.ask = { kind, at: Date.now() };
+  s.phase = "ask"; s.ask = { kind, at: Date.now(), ...(what && { what }) };
   note(s, `여쭤봄: ${text.split("\n")[0]}`);
   await gh.say(n, text);
   await saveState(gh, n, s);

@@ -1,6 +1,6 @@
 // AI에게 주는 글. 기준 한 장(scope.mjs)과 카드가 전부이고, 여기서는 맡은 일과 낼 모양만 말한다.
 import { fileURLToPath } from "node:url";
-import { past } from "./next.mjs";
+import { few, past, say } from "./next.mjs";
 import { LOOKS, MOST, SHEET, REASONS, route, QUESTIONS } from "./scope.mjs";
 
 const ASKS = QUESTIONS.map((q) => `${q.key}=${q.name}(${q.ask})`).join(", ");
@@ -14,13 +14,13 @@ const material = (card, { more = [], said = "" }) => [
 ].filter(Boolean).join("\n\n");
 
 export function makePrompt(card, s, { more = s.more, conflict = false, started = false } = {}) {
-  const { answers = card.answers, findings = [], ci = "" } = s, r = route(answers), old = past(s).filter((x) => !findings.some((f) => f.startsWith(x)));
+  const { answers = card.answers, findings = [], ci = "" } = s, r = route(answers), old = past(s);
   return [
     "너는 이 저장소의 개발자다. 아래 카드 하나를 끝까지 만든다.",
     material(card, { ...s, more }),
     started && "## 이어서 하기\n앞서 만들던 것이 이미 들어 있다. `git diff`로 보고 이어서 한다.",
     conflict && "## 충돌\n그사이 다른 일이 들어와 충돌 표시(<<<<<<<)가 남아 있다. 둘 다 살려 푼다.",
-    findings.length && `## 돌아온 까닭 (모두 고친다)\n${list(findings)}`,
+    findings.length && `## 돌아온 까닭 (모두 고친다)\n${list(findings.map(say))}`,
     old.length && `## 앞서 검수에서 돌아왔던 것 (최근 것부터. 사용자의 답으로 정해진 것은 끝났다)\n${list(old)}\n\n고친 것을 다시 망가뜨리지 않는다. 같은 곳에서 새 문제가 이어졌으면 그 방법이 틀린 것이니, 덧대지 말고 카드에 적힌 것만 남는 더 단순한 방법으로 바꾼다.`,
     ci && `## 자동 검사에서 실패한 곳\n\`\`\`\n${ci}\n\`\`\``,
     `## 일하는 방법
@@ -29,7 +29,7 @@ export function makePrompt(card, s, { more = s.more, conflict = false, started =
 ${answers.see ? "- 보이는 것이 바뀌니, 자동 검사(`npm run screens`)가 찍는 사진에 바뀐 모습이 나와야 한다. 사용자는 그 사진만 보고 정한다. 지금 찍는 장면에 안 나오면 장면과 가짜 자료를 더한다(이 파일들은 카드에 없어도 extra에 적으면 된다). 바꾼 화면은 직접 열어 사진을 찍어 본다(크롬이 깔려 있다. 화면 서버는 확인 프로그램 안에서 띄우고 끈다. 이 저장소로 화면을 띄울 수 없으면 건너뛴다. 임시 파일은 `.orch/`에).\n" : ""}- 커밋·푸시·PR은 프로그램이 한다. \`.github/\`와 \`.claude/\`는 고칠 수 없다.
 
 ## 낼 것
-\`.orch/done.json\`을 쓴다. examples에는 카드가 바라는 조건마다 하나: '지금 → 바뀐 뒤'의 예와, '무엇을'에 적힌 지켜야 할 말. 짜기 전에 이 목록부터 세운다. 조건마다 꼭 그 경계인 값, 실패한 답, 도중에 끊긴 뒤 다시 돌 때처럼 틀리기 쉬운 값을 넣어 돌린다. 바꾸거나 지운 것을 읽는 다른 곳에서 전과 같은 것 하나${answers.do ? "와 값이 없을 때 하나" : ""}도 적는다. 이어서 하거나 고치러 온 때에도 모두 적는다. 돌아온 까닭 가운데 여기서 고칠 수 없는 것(\`.github/\` 같은 곳)이 있으면 stop에 적는다.
+\`.orch/done.json\`을 쓴다. examples에는 카드가 바라는 조건마다 하나: '지금 → 바뀐 뒤'의 예와, '무엇을'에 적힌 지켜야 할 말. 짜기 전에 이 목록부터 세운다. 조건마다 꼭 그 경계인 값, 실패한 답, 도중에 끊긴 뒤 다시 돌 때처럼 틀리기 쉬운 값을 넣어 돌린다. 전과 같은 것 하나${answers.do ? "와 값이 없을 때 하나" : ""}도 적는다. 이어서 하거나 고치러 온 때에도 모두 적는다. 돌아온 까닭 가운데 여기서 고칠 수 없는 것(\`.github/\` 같은 곳)이 있으면 stop에 적는다.
 {"stop": null 또는 "카드의 '지금'이 실제와 다른 점이나 여쭐 것 하나",
  "answers": {${QUESTIONS.map((q) => `"${q.key}": ${!!answers[q.key]}`).join(", ")}}  // 만들어 보니 '예'가 맞으면 true로. ${ASKS},
  "places": [{"screen": "바뀌어 보이는 화면", "shot": "자동 검사가 그 화면을 찍는 사진 파일 이름 하나(예: home-webkit-390.png)"}],  // 보이는 것이 안 바뀌면 []
@@ -39,7 +39,7 @@ ${answers.see ? "- 보이는 것이 바뀌니, 자동 검사(`npm run screens`)�
   ].filter(Boolean).join("\n\n");
 }
 
-export const againPrompt = (problems) => `프로그램이 걸러 낸 것이 있다. 모두 고치고 \`.orch/done.json\`도 맞게 고친다.\n${list(problems)}`;
+export const againPrompt = (problems) => `프로그램이 걸러 낸 것이 있다. 모두 고치고 \`.orch/done.json\`도 맞게 고친다.\n${list(few(problems.map(say)))}`;
 
 /** 시간이 다 되어 갈 때: 본 데까지 적는다. */
 export const wrapPrompt = (file, how = "지금까지 확인한 것만") => `시간이 다 되어 간다. 더 확인하지 말고, 지금 \`${file}\`을 앞서 말한 모양으로 쓴다. ${how} 적는다.`;

@@ -38,7 +38,7 @@ test("바뀌어 보인다고 적은 화면이 사진에서 그대로거나 안 �
   const gh = { get: async (p) => (/workflows/.test(p) ? { workflow_runs: [{ id: "base", head_sha: "b", status: "completed" }] } : /\/zip$/.test(p) ? kept[p.split("/")[3]] : { artifacts: [{ id: p.split("/")[3], name: "screens" }] }) };
   const look = async (...places) => compare(gh, "pr", "b", places);
   const r = await look({ screen: "종목 화면", shot: "stock-390.png" }, { screen: "글이 있는 종목", shot: "note-webkit-390.png" }, { screen: "메뉴", shot: "note-390.png" });
-  assert.equal(r.unseen.length, 2); assert.match(r.unseen[0], /종목 화면.*전과 같음/); assert.match(r.unseen[1], /글이 있는 종목.*찍히지 않음/);
+  assert.equal(r.unseen.length, 2); assert.match(r.unseen[0].text, /종목 화면.*전과 같음/); assert.match(r.unseen[1].text, /글이 있는 종목.*찍히지 않음/);
   assert.deepEqual((await look({ screen: "새 장면", shot: "note-390.png" })).changed, ["note-390.png", "menu-390.png"]);   // 바뀐 화면을 먼저 보여 드린다
   assert.deepEqual((await compare(gh, "pr", "b")).unseen, []);   // 보이는 것이 안 바뀌는 일
 });

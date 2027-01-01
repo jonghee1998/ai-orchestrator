@@ -4,6 +4,9 @@ import { spawn } from "node:child_process";
 const PASS = ["PATH", "HOME", "USER", "LANG", "TMPDIR", "RUNNER_TEMP", "VIRTUAL_ENV", "CI"];
 const LAST = 5000;   // 끄라고 한 뒤, 또는 끝난 뒤 남은 출력을 기다리는 시간
 
+/** AI가 일을 못 하게 막힌 것 모두(실행 결과의 shut). 어느 회사든 이 가운데 하나로 답한다. */
+export const SHUT = { limit: "사용량 한도", login: "로그인 안 됨", none: "실행 실패" };
+
 /** JSON을 한 줄에 하나씩 내는 명령의 출력을 읽는다. JSON이 아닌 줄은 넘긴다. */
 export function readLines(stream, each) {
   let rest = "";

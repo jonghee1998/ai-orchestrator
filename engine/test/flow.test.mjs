@@ -8,6 +8,7 @@ import { world } from "./hub.mjs";
 import { cardCheckPrompt, makePrompt, reviewPrompt } from "../prompts.mjs";
 import { parseCard } from "../card.mjs";
 import { shipped } from "../runs.mjs";
+import { ACTS } from "../desk.mjs";
 
 const WORK = CARD.replace("- 보이는 것: 예, 테두리 색\n- 하는 일: 아니오", "- 보이는 것: 아니오\n- 하는 일: 예, 더하기").replace("`app/globals.css`", "`src/add.mjs`");
 const ADD = "// 1\n// 2\n// 3\nexport const add = (a, b) => a - b;\n", GOOD = ADD.replace("a - b", "a + b");
@@ -24,7 +25,7 @@ test("화면 일인데 바뀐 화면이 사진에 없으면, 검수를 통과했
     w.set({ comments: w.hub.comments.map((c) => ({ ...c, body: c.body.replace('"v":1', `"v":1,"sha":"${w.git("origin", "rev-parse", "main")}"`) })) });
     const r = w.step("settle", { env: { PHASE: "settle" } }); assert.ok(r.ok, r.text);
     assert.ok(!w.hub.log.some((l) => l.includes("/merge")), "바뀐 화면을 안 보여 주고 합침");
-    assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches make"); assert.match(w.state.findings[0], /첫 화면.*home-390/);
+    assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches make"); assert.match(w.state.findings[0].text, /첫 화면.*home-390/);
   }
 });
 test("다시 고친 뒤에도 검수하고, 이미 끝난 검수는 다시 부르지 않는다", () => {
@@ -47,23 +48,23 @@ test("Codex가 막혀 Claude가 검수하면 둘이 나눠 보고, 하나만 끝
   const verdict = (o) => write(".orch/verdict.json", JSON.stringify({ findings: [], notes: [], ...o })), one = { reason: 2, where: "b:2", what: "망가짐" };
   const w = world({ ...START, state: at({ phase: "check", sha: "x", done: DONE, answers: { see: false, do: true, store: false, risk: false } }) });
   let r = w.step("review", { env: { WHO: "1" }, ai: [verdict({ notes: ["됨"] }), verdict({ findings: [one] })] });
-  assert.equal(r.calls, 2, r.text); assert.deepEqual(w.out("verdict.json"), { findings: [one], notes: ["됨"], unseen: [], by: "Opus 5.6 2개(Codex 로그인 안 됨)", until: null });
+  assert.equal(r.calls, 2, r.text); assert.deepEqual([w.out("result.json").end, w.out("result.json").verdict], ["done", { findings: [one], notes: ["됨"], unseen: [], by: "Opus 5.6 2개(Codex 로그인 안 됨)" }]);
   r = w.step("review", { env: { WHO: "1" }, ai: [verdict({}), `console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${Math.round(Date.now() / 1000) + 3600} } })); process.exit(0);`] });
-  const half = w.out("verdict.json"); assert.deepEqual([half.unseen.length, !!half.until], [1, true], r.text); assert.match(half.unseen[0], /망가졌는지/);
+  const { verdict: half, end, until } = w.out("result.json"); assert.deepEqual([half.unseen.length, end, !!until], [1, "limit", true], r.text); assert.match(half.unseen[0], /망가졌는지/);
   const x = world({ ...START, state: at({ phase: "check", sha: "x", done: DONE, answers: { see: false, do: true, store: false, risk: false }, verdict: half }) });
   r = x.step("review", { env: { WHO: "1" }, ai: [verdict({ findings: [one] })] });
-  assert.equal(r.calls, 1, r.text); assert.deepEqual([x.out("verdict.json").findings, x.out("verdict.json").unseen], [[one], []]);
+  assert.equal(r.calls, 1, r.text); assert.deepEqual([x.out("result.json").end, x.out("result.json").verdict.findings], ["done", [one]]);
 });
 test("검수가 돌려보내면 자동 검사를 기다리지 않고 끄고 바로 고치러 간다. 통과했으면 끝까지 기다린다", () => {
   const w = world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, done: DONE, lines: {} }) });
-  w.leave("verdict.json", FOUND); w.set({ slow: true });
+  w.leave("result.json", { end: "done", verdict: FOUND }); w.set({ slow: true });
   assert.ok(w.step("settle", { env: { PHASE: "make" } }).ok);
   assert.ok(w.hub.log.includes("POST /actions/runs/9/cancel")); assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches make"); assert.equal(w.state.findings.length, 1); assert.equal(w.state.checked, true);
   const c = world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, done: DONE, lines: {} }) });
-  c.leave("verdict.json", FOUND); c.set({ cut: true }); c.step("settle", { env: { PHASE: "make" } });
+  c.leave("result.json", { end: "done", verdict: FOUND }); c.set({ cut: true }); c.step("settle", { env: { PHASE: "make" } });
   assert.equal(c.state.phase, "make"); assert.ok(!c.hub.log.some((l) => /rerun/.test(l)));   // 곧 새로 낼 것이라 끊긴 검사를 다시 돌리지 않는다
   const x = world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, done: DONE, lines: {} }) });
-  x.leave("verdict.json", { ...FOUND, findings: [] }); x.set({ cut: true }); x.step("settle", { env: { PHASE: "make" } });
+  x.leave("result.json", { end: "done", verdict: { ...FOUND, findings: [] } }); x.set({ cut: true }); x.step("settle", { env: { PHASE: "make" } });
   assert.equal(x.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches settle"); assert.deepEqual(x.state.verdict.findings, []);   // 본 것은 남는다
 });
 test("합치기를 거절당하면 한 번 더 해 보고, 또 거절되면 main이 바뀐 것만 맞춰서 다시 내고 그대로면 여쭙는다", () => {
@@ -91,7 +92,7 @@ test("있어야 할 배포가 안 붙으면 끝났다고 하지 않고 확인하
   for (const [vercel, runs, want] of [['{"git":{"deploymentEnabled":{"main":true,"**":false}}}', ci, ["Vercel 배포"]], ["{}", ci, ["Vercel 배포"]], [null, [], ["GitHub 실행"]], [null, ci, undefined], ['{"git":{"deploymentEnabled":false}}', ci, undefined], ['{"git":{"deploymentEnabled":{"**":false}}}', ci, undefined]]) assert.deepEqual((await shipped(gh(vercel, runs), "abc", 0, 0)).lost, want, vercel);
 });
 test("되돌아온 수가 두 번 연달아 안 줄거나 같은 검사가 또 실패하면 멈춰서 여쭙는다", () => {
-  const w = world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, done: DONE, lines: {} }) }), back = () => { w.leave("verdict.json", FOUND); assert.ok(w.step("settle", { env: { PHASE: "make" } }).ok); return w.state.phase; };
+  const w = world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, done: DONE, lines: {} }) }), back = () => { w.leave("result.json", { end: "done", verdict: FOUND }); assert.ok(w.step("settle", { env: { PHASE: "make" } }).ok); return w.state.phase; };
   w.set({ ci: {} }); assert.deepEqual([back(), back(), back()], ["make", "make", "ask"]); assert.equal(w.state.fails.length, 3);
   const c = world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, checked: true, untouched: true }) }); c.set({ ci: { test: "2026-01-01T00:00:00Z FAILED tests/test_a.py::t - assert" } });
   assert.deepEqual([1, 2, 3].map(() => (c.step("settle", { env: { PHASE: "settle" } }), c.state.phase)), ["make", "make", "ask"]);
@@ -108,7 +109,7 @@ test("자동 검사도 실패한 시험의 수로 센다", () => {
 });
 test("시계는 하나: 앞에서 시간을 다 써도 만든 것을 남기고, 만드는 도중 끊겨도 남는다", () => {
   const w = world(START); fs.writeFileSync(path.join(w.dir, "tmp", "started"), String(Date.now() - 141 * 60_000));
-  assert.ok(w.step("make", { ai: [write("src/add.mjs", GOOD)] }).ok); assert.equal(w.out("result.json").left, null);
+  assert.ok(w.step("make", { ai: [write("src/add.mjs", GOOD)] }).ok); assert.equal(w.out("result.json").end, "more");
   const x = world(START);   // 손을 뗀 뒤 프로그램 확인이 죽는 경우
   x.step("make", { ai: [write("src/add.mjs", GOOD) + write("package.json", "{") + done] });
   assert.ok(fs.readFileSync(path.join(x.dir, "tmp/out/work.patch"), "utf8").includes("a + b"));
@@ -144,7 +145,7 @@ test("그사이 main과 겹치면 겹친 채로 남기고, 이어서 풀게 한�
   w.commit({ "src/add.mjs": ADD.replace("a - b", "a * b"), ".github/workflows/ci.yml": "b\n" });
   const r = w.step("publish", { env: { PHASE: "make" } });
   assert.ok(r.ok, r.text); assert.notEqual(r.out.go, "true"); assert.match(w.file("orch/card-1", "src/add.mjs"), /<{7}[^]*a \* b[^]*a \+ b/);
-  assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches make"); assert.match(w.state.findings[0], /src\/add\.mjs/);
+  assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches make"); assert.match(w.state.findings[0].text, /src\/add\.mjs/);
   w.clear();
   const next = w.step("make", { ai: [`if (!fs.readFileSync("src/add.mjs", "utf8").includes("<<<<<<<")) throw 1;` + write("src/add.mjs", GOOD) + done] });
   assert.ok(next.ok, next.text); assert.equal(w.step("publish", { env: { PHASE: "make" } }).out.who, "[1]");
@@ -171,7 +172,7 @@ test("안 쓸 준비는 하지 않는다: 파이썬과 글만 바꾸는 일의 n
 });
 test("만들기, 명세 검토, 검수의 글에는 언제나 낼 파일이 적혀 있다", () => {
   const { card } = parseCard("카드", CARD);
-  for (const s of [{}, { round: 2, findings: ["a"], ci: "b", said: "c", more: ["d"], done: DONE }]) for (const see of [true, false]) {
+  for (const s of [{}, { round: 2, findings: [{ kind: "가", text: "a" }], ci: "b", said: "c", more: ["d"], done: DONE }]) for (const see of [true, false]) {
     const x = at({ answers: { ...card.answers, see }, ...s });
     for (const [p, file] of [[makePrompt(card, x, { conflict: true, started: true }), "done"], [cardCheckPrompt(card, x), "card-check"], [reviewPrompt(card, x, ["works", "broke"], { base: "x" }), "verdict"]]) assert.ok(p.includes(`\`.orch/${file}.json\``) && !/undefined|NaN/.test(p), p.slice(-300));
   }
@@ -180,21 +181,41 @@ test("만들기, 명세 검토, 검수는 같은 재료를 받는다: 사용자�
   const { card } = parseCard("카드", CARD), s = at({ answers: card.answers, said: "그 고침은 따로 올려요", more: ["빈 값 → 0"], done: DONE });
   for (const p of [makePrompt(card, s), cardCheckPrompt(card, s), reviewPrompt(card, s, ["works"], { base: "x" })]) assert.ok(p.includes("그 고침은 따로 올려요") && p.includes("빈 값 → 0") && p.includes(card.text));
   // 검수로 오는 것은 이어진 시험을 통과한 것뿐이다. Codex의 막힌 공간에서는 다른 명령을 부르는 시험이 오류로 끝나거나(EPERM) 입력이 안 닫혀 멈춘다.
-  const old = { ...s, round: 3, fails: [{ review: ["[카드의 예가 안 됨] brief.yml:62 종목 조각을 안 맡김"] }, { review: Array.from({ length: 30 }, (_, i) => `지적 ${i} ${"가".repeat(900)}`) }], findings: [] };   // 답을 받아 findings가 비어도, 앞 지적은 둘 다 본다
+  const old = { ...s, round: 3, fails: [{ review: [{ kind: "카드의 예가 안 됨", text: "brief.yml:62 종목 조각을 안 맡김" }] }, { review: Array.from({ length: 30 }, (_, i) => ({ kind: "망가짐", text: `지적 ${i} ${"가".repeat(900)}` })) }], findings: [] };   // 답을 받아 findings가 비어도, 앞 지적은 둘 다 본다
   for (const p of [makePrompt(card, old), reviewPrompt(card, old, ["works"], { base: "x" })]) assert.ok(p.includes("지적 29 ") && p.includes("그 밖에 11개") && p.length < 22_000, String(p.length));
-  assert.ok(!makePrompt(card, { ...old, fails: [{ review: ["a"] }], findings: ["a"] }).includes("돌아왔던 것"));   // 같은 말을 두 번 하지 않는다
+  assert.ok(!makePrompt(card, { ...old, fails: [{ review: [{ kind: "가", text: "a" }] }], findings: [{ kind: "가", text: "a" }] }).includes("돌아왔던 것"));   // 같은 말을 두 번 하지 않는다
   assert.ok(makePrompt(card, s).includes("tests.mjs") && !reviewPrompt(card, s, ["works"], { base: "x" }).includes("tests.mjs"));
 });
-test("고치러 와서 아무것도 안 바꿨으면 같은 코드를 또 검수하지 않고 여쭙고, 그대로 가라고 하면 검수부터 한다", () => {
-  const w = world({ ...START, state: at({ round: 2, pr: 5, sha: "x", fails: [{ sha: "x" }], findings: ["[카드의 예가 안 됨] .github/a.yml:1 안 됨"] }) });
-  w.commit({ "src/add.mjs": GOOD }, "orch/card-1");
-  const r = w.step("make", { ai: [done] }); assert.ok(r.ok, r.text);
-  assert.ok(w.step("publish", { env: { PHASE: "make" } }).ok);
-  assert.deepEqual([w.state.phase, w.state.ask.kind, w.state.back], ["ask", "stop", "check"]); assert.match(w.hub.comments.at(-1).body, /고칠 수 없었어요[^]*a\.yml:1/);
-  const y = world({ ...START, state: at({ sha: "x", findings: ["'그대로'인 예를 하나 돌려 적어 주세요"] }) }); y.commit({ "src/add.mjs": GOOD }, "orch/card-1");
-  y.step("make", { ai: [done] }); assert.equal(y.out("result.json").stop, undefined);   // 적는 것만 모자라 온 것이면 코드는 그대로여도 된다
-  const x = world({ ...START, state: at({ round: 2, pr: 5, sha: "x", fails: [{ sha: "x" }], findings: ["a"] }) }); x.commit({ "src/add.mjs": ADD + "// 2\n" }, "orch/card-1");
-  x.step("make", { ai: [write("src/add.mjs", GOOD) + done] }); assert.equal(x.out("result.json").stop, undefined);   // 바꿨으면 그대로 간다
+test("고치러 와서 아무것도 안 바꿨으면 같은 코드를 또 검수하지 않고 안 나아진 것으로 센다", () => {
+  const found = { kind: "카드의 예가 안 됨", text: "a.mjs:1 안 됨" }, back = (o) => { const w = world({ ...START, state: at({ round: 2, pr: 5, sha: "x", fails: [{ sha: "x", review: [found] }], findings: [found], track: { fix: { least: 1, stuck: 0 } }, ...o }) }); w.commit({ "src/add.mjs": GOOD }, "orch/card-1"); return w; };
+  const w = back(); for (const phase of ["make", "ask"]) { assert.ok(w.step("make", { ai: [done] }).ok); assert.equal(w.out("result.json").end, "same"); w.set({ comments: w.hub.comments }); assert.ok(w.step("publish", { env: { PHASE: "make" } }).ok); assert.equal(w.state.phase, phase); if (phase === "make") w.set({ comments: w.hub.comments.map((c) => ({ ...c, body: c.body.replace(`"sha":"${w.state.sha}"`, '"sha":"x"') })) }); }
+  assert.match(w.hub.comments.at(-1).body, /나아지지 않아 멈췄어요[^]*a\.mjs:1/);
+  const y = back({ fails: [], findings: [{ kind: "적은 것", text: "'그대로'인 예를 하나 돌려 적어 주세요" }] }); y.step("make", { ai: [done] }); assert.equal(y.out("result.json").end, "done");   // 적는 것만 모자라 온 것이면 코드는 그대로여도 된다
+  const x = back(); x.step("make", { ai: [write("src/add.mjs", `${GOOD}// 2\n`) + done] }); assert.equal(x.out("result.json").end, "done");
+});
+test("AI가 물은 것에 이어 가라고만 하셔도, 다음 AI는 무엇에 대한 답인지 안다", async () => {
+  const w = world(START); w.step("make", { ai: [write(".orch/done.json", JSON.stringify({ ...DONE, stop: "색은 파랑으로 할까요?" }))] }); w.step("publish", { env: { PHASE: "make" } });
+  assert.deepEqual([w.state.phase, w.state.ask.kind, w.state.ask.what], ["ask", "stop", "색은 파랑으로 할까요?"]);
+  const s = w.state; await ACTS.answer({ label() {}, patch() {}, dispatch() {} }, { n: 1, comments: [], state: s }, { owner: "me", now: Date.now() });
+  assert.match(s.said, /파랑으로 할까요\?\n→ 이대로/); assert.deepEqual([s.phase, s.ask, s.back], ["make", undefined, undefined]);
+});
+/** 자리가 끝나는 모양(next.mjs의 ENDS)마다, 만들기와 검수가 같은 것을 남기고 같은 일이 일어나나. */
+const rejected = `console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${Math.round(Date.now() / 1000) + 3600} } })); process.exit(1);`;
+const STOPS = { limit: [rejected, 1, "", /사용량 한도/], login: [`console.log(JSON.stringify({ type: "result", is_error: true, session_id: "s", result: "OAuth token has expired" })); process.exit(1);`, 1, "ask", /Claude 로그인이 거절됐어요[^]*setup-token/],
+  none: ["process.exit(1);", 2, "ask", /Claude 실행 실패/], parts: [null, 2, "ask", /부품\(npm\)을 깔지 못함/], lost: [null, 2, "ask", /결과를 못 남기고 끝남/] };
+test("만들기와 검수는 막히면 똑같이 끝나고, 까닭을 똑같이 알린다", () => {
+  for (const [what, [ai, times, asked, words]] of Object.entries(STOPS)) for (const seat of ["make", "review"]) {
+    const check = seat === "review", w = world({ ...START, state: at(check ? { phase: "check", sha: "x", pr: 5, done: DONE, lines: {}, answers: { do: true } } : {}) });
+    for (let i = 0; i < times; i++) {
+      w.clear();
+      if (ai) { const r = w.step(seat, { ai: [ai, ai, ai] }); assert.ok(r.ok, r.text); assert.equal(w.out("result.json").end, what, `${seat} ${what}`); }
+      if (what === "parts") w.leave("result.json", { end: "none", why: "부품(npm)을 깔지 못함" });
+      const r = w.step(check ? "settle" : "publish", { env: { PHASE: check ? "check" : "make" } }); assert.ok(r.ok, r.text); assert.notEqual(r.out.go, "true");
+    }
+    assert.equal(w.state.phase, asked || (check ? "check" : "make"), `${seat} ${what}`); assert.equal(!!w.state.until, what === "limit");
+    assert.match(asked ? w.hub.comments.at(-1).body : w.state.log.at(-1), words, `${seat} ${what}`);
+    if (what === "login") assert.equal(w.state.back, check ? "check" : "make");
+  }
 });
 test("만드는 도중에 로그인이 거절되거나 한도가 차도, 그때까지 만든 것은 올려 둔다", () => {
   const shut = { auth: `console.log(JSON.stringify({ type: "result", is_error: true, session_id: "s", result: "OAuth token has expired" })); process.exit(1);`,
@@ -209,11 +230,11 @@ test("만드는 도중에 로그인이 거절되거나 한도가 차도, 그때�
 test("비밀값이 보인 줄은 그 줄만 가려 올리고, 덜 만든 채 끊겼어도 고치던 지적과 함께 다음에 만드는 AI에게 알린다", () => {
   const pem = (w) => `-----${w} RSA PRIVATE ${"KEY"}-----`, body = ["b0dyAAAA", "b0dyBBBB"], lines = [pem("BEGIN"), ...body, pem("END")], limit = `console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${Math.round(Date.now() / 1000) + 3600} } })); process.exit(1);`;
   for (const end of [limit, "", "late"]) {   // ""는 낼 것을 안 쓰고 끝내는 AI, late는 시간이 다 돼 꺼진 AI
-    const w = world({ ...START, state: at({ round: 2, findings: ["검수가 돌려보낸 것"] }) });
+    const w = world({ ...START, state: at({ round: 2, findings: [{ kind: "가", text: "검수가 돌려보낸 것" }] }) });
     w.step("make", { ai: [write("src/add.mjs", `${GOOD}/*\n${lines.join("\n")}\n*/\nexport const b = 2;\n`) + (end === "late" ? "" : end)] });
-    if (end === "late") { const f = path.join(w.dir, "tmp/out/result.json"), { why, ...rest } = JSON.parse(fs.readFileSync(f, "utf8")); fs.writeFileSync(f, JSON.stringify(rest)); }
+    if (end === "late") { const f = path.join(w.dir, "tmp/out/result.json"); fs.writeFileSync(f, JSON.stringify({ ...JSON.parse(fs.readFileSync(f, "utf8")), end: "more" })); }
     const r = w.step("publish", { env: { PHASE: "make" } });
-    assert.ok(r.ok, r.text); assert.equal(w.state.phase, "make"); assert.match(w.state.findings[0], /src\/add\.mjs 6번째 줄/); assert.equal(w.state.findings[1], "검수가 돌려보낸 것");
+    assert.ok(r.ok, r.text); assert.equal(w.state.phase, "make"); assert.match(w.state.findings[0].text, /src\/add\.mjs 6번째 줄/); assert.equal(w.state.findings.at(-1).text, "검수가 돌려보낸 것");
     assert.equal(w.file("orch/card-1", "src/add.mjs"), `${GOOD}/*\n${Array(4).fill("(가림: 비밀값처럼 보임)").join("\n")}\n*/\nexport const b = 2;`);
     for (const text of [fs.readFileSync(path.join(w.dir, "tmp/out/work.patch"), "utf8"), JSON.stringify(w.hub)]) assert.ok(!body.some((b) => text.includes(b))); assert.equal(w.state.track?.gate, undefined);
   }

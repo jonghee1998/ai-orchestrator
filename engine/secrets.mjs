@@ -22,8 +22,8 @@ export const RULES = [
 const SKIP = /^package-lock\.json$|^\.claude\/skills\/impeccable\//;   // 받아 온 그대로인 것만
 
 const found = (text) => RULES.filter(([, re, test]) => [...text.matchAll(new RegExp(re, "g"))].some((m) => !test || test(m[0]))).map(([name]) => name);
-/** 글 묶음에서 비밀값처럼 보이는 글은 통째로 가린다(값의 앞머리만 가리면 나머지가 남는다). */
-export const hide = (x) => typeof x === "string" ? (found(x).length ? `(가림: ${found(x)[0]}처럼 보임)` : x)
+/** 글 묶음에서 비밀값처럼 보이는 값을, 붙어 있는 글자까지 가린다. 여러 줄짜리 열쇠가 든 글은 통째로. */
+export const hide = (x) => typeof x === "string" ? (x.includes("-----BEGIN") && found(x).length ? `(가림: ${found(x)[0]}처럼 보임)` : RULES.reduce((t, [name, re, test]) => t.replace(new RegExp(`\\S*(${re.source})\\S*`, "g"), (all, v) => (!test || test(v) ? `(가림: ${name}처럼 보임)` : all)), x))
   : Array.isArray(x) ? x.map(hide) : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, hide(v)])) : x;
 
 /** 파일에서 걸린 줄만 가린다. 여러 줄짜리 열쇠는 끝 줄까지, 없으면 파일 끝까지: 첫 줄만 가리면 본문이 남고, 다시 훑어도 안 걸린다. */

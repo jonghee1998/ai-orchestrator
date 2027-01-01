@@ -3,7 +3,7 @@ import { parseCard } from "./card.mjs";
 import { goOn } from "./next.mjs";
 import { route } from "./scope.mjs";
 import { closed, paused } from "./switches.mjs";
-import { LABEL, ask, branchOf, newState, note, readState, saveState } from "./state.mjs";
+import { LABEL, ask, branchOf, newState, note, pause, readState, resume, saveState } from "./state.mjs";
 
 export const WORKFLOW = "orch.yml";
 const runName = /^card #(\d+) /;
@@ -26,8 +26,7 @@ export function decide({ labels, open, state, active, now }) {
 
 /** 이어서 돌린다. run이 있으면 그 실행의 끊긴 자리만 다시 돌린다(앞 자리가 남긴 것을 그대로 쓴다). */
 export async function wake(gh, n, s, phase, now = Date.now(), run = null) {
-  if (s.held) { s.waited += now - s.held; delete s.held; }   // 멈춰 있던 때는 일한 시간이 아니다
-  s.phase = phase; s.sent = now; delete s.until;
+  Object.assign(resume(s, now), { phase, sent: now }); delete s.until;
   await saveState(gh, n, s);
   if (run) await gh.rerun(run);
   else await gh.dispatch({ issue: String(n), phase });
@@ -57,7 +56,7 @@ export async function desk(gh, { owner, now = Date.now(), log = console.log }) {
 
 const stopRuns = (gh, c) => Promise.all((c.active ?? []).map((r) => gh.stop(r.id).catch(() => null)));
 
-const ACTS = {
+export const ACTS = {
   async start(gh, c, { now }) {
     const { card, problems } = parseCard(c.issue.title, c.issue.body);
     const s = !c.state || ["done", "cancelled"].includes(c.state.phase) ? { ...newState(now), comment: c.state?.comment } : c.state;   // 다시 연 카드는 처음부터
@@ -65,16 +64,15 @@ const ACTS = {
     if (route(card.answers).askBefore && !s.ok.before) return ask(gh, c.n, s, "before", `저장된 것의 모양이 바뀌는 일이라 만들기 전에 여쭤요.\n- 되돌리는 법: ${card.why.store}\n\n이대로 좋으면 \`${LABEL.go}\`를 붙여 주세요.`);
     const why = await closed(gh, process.env, now);
     if (why) {   // 라벨은 그대로 두어, 풀리면 다음에 깨어날 때 저절로 시작한다
-      s.held ??= now;
-      return s.log.at(-1) === why ? undefined : saveState(gh, c.n, note(s, why));
+      return s.log.at(-1) === why ? undefined : saveState(gh, c.n, note(pause(s, now), why));
     }
     note(s, "만들기 시작");
     await gh.label(c.n, [LABEL.run], [LABEL.go]);
     await wake(gh, c.n, s, "make", now);
   },
   async answer(gh, c, { owner, now }) {
-    const s = c.state, { kind, at } = s.ask, said = owned(c.comments, owner, at);
-    s.waited += now - at; delete s.ask; const back = s.back; delete s.back;
+    const s = c.state, { kind, at, what } = s.ask, said = owned(c.comments, owner, at) || (what && `${what}\n→ 이대로 이어 간다`), { back } = s;   // AI가 물은 것에 이어 가라고만 하셔도 답이다
+    resume(s, now); delete s.back;
     if (said) { s.said = [s.said, said].filter(Boolean).join("\n\n").slice(-6000); s.findings = []; for (const k of ["reuse", "checked", "merged", "again"]) delete s[k]; }   // 합친 뒤의 답이면 새 main에서 새로 만든다
     if (["before", "rise"].includes(kind)) s.ok[kind] = true;
     if (kind === "final" && !said) s.ok.final = s.sha;   // 보신 그 코드에만
@@ -101,7 +99,7 @@ const ACTS = {
   },
   async halt(gh, c) {
     await stopRuns(gh, c);
-    if (c.state) { Object.assign(c.state, { sent: 0, held: c.state.held ?? Date.now() }); await saveState(gh, c.n, note(c.state, "사용자가 멈춤")); }
+    if (c.state) { await saveState(gh, c.n, note(Object.assign(pause(c.state), { sent: 0 }), "사용자가 멈춤")); }
     await gh.label(c.n, [], [LABEL.run, LABEL.go]);   // 그래서 멈춤을 떼기만 해서는 다시 시작하지 않는다
   },
   async cancel(gh, c, { now }) {

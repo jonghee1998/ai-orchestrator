@@ -40,7 +40,7 @@ function formProblems(card, answers, done) {
   if (full.length < ex.length) out.push("예 가운데 넣은 값이나 나온 결과가 빈 것이 있어요. 실제로 돌려 적어 주세요");
   const want = card.examples.length;   // 수만 본다. 카드에는 그냥 적힌 예도 '문제 0개 → 그대로 0개'나 '값이 없으면'의 일이면 만드는 AI는 그렇게 이름 붙인다(돌려보낸 18번 가운데 9번이 그것이었다: 퀀트 #861, 867, 868, 888)
   if (full.length < want) out.push(`카드의 예 ${want}개를 모두 돌려 적어 주세요. 지금 ${full.length}개예요`);
-  if (!full.some((e) => e.kind === "그대로")) out.push("'그대로'인 예(바꾼 것을 읽는 다른 곳)를 하나 돌려 적어 주세요");
+  if (!full.some((e) => e.kind === "그대로")) out.push("'그대로'인 예(전과 같아야 하는 것)를 하나 돌려 적어 주세요");
   if (answers.do && !full.some((e) => e.kind === "없을 때")) out.push("'없을 때' 예(값이 없거나 일부만 있을 때)를 하나 돌려 적어 주세요");
   if (answers.see && !(Array.isArray(done.places) && done.places.length && done.places.every((p) => p?.screen && p.shot))) out.push("places에 바뀌어 보이는 화면마다 screen과, 자동 검사가 그 화면을 찍는 사진 파일 이름 shot을 적어 주세요. 찍는 장면이 없으면 더해 주세요");
   return out;
@@ -48,17 +48,19 @@ function formProblems(card, answers, done) {
 
 /**
  * → { answers, problems, outside, stop, look }
- * problems: 만드는 AI에게 돌려줄 것. stop: 사용자에게 여쭐 것. look: 겉만이 아니라서 검수로 보내는 까닭.
+ * problems: 만드는 AI에게 돌려줄 것({ kind, text }). stop: 사용자에게 여쭐 것. look: 겉만이 아니라서 검수로 보내는 까닭.
  */
-export const OUTSIDE = "카드에 없는 파일을 바꿨어요";
+/** 올리는 자리가 스스로 되돌리는 것이라, 남아도 돌려보내지 않는 종류. */
+export const OUTSIDE = "카드에 없는 파일";
 export function gate({ card, answers: before, done, base, cwd = process.cwd(), tests = true }) {
-  const problems = refresh(cwd), files = changed(base, cwd), out = { files, look: null, stop: null, open: [] };
+  const problems = [], add = (kind, ...texts) => problems.push(...texts.map((text) => ({ kind, text }))), figure = refresh(cwd), files = changed(base, cwd), out = { files, look: null, stop: null, open: [] };
   let answers = raise(before, done);
+  add("구조 그림", ...figure);
   if (done?.stop) return { ...out, answers, problems, outside: [], stop: String(done.stop) };
-  problems.push(...formProblems(card, answers, done));
-  if (!files.length) problems.push("바뀐 파일이 없어요");
+  add("적은 것", ...formProblems(card, answers, done));
+  if (!files.length) add("적은 것", "바뀐 파일이 없어요");
   const outs = outside(files, card, done, answers);
-  if (outs.length) problems.push(`${OUTSIDE}: ${outs.slice(0, 10).join(", ")}. 되돌리거나(git diff로 보고 원래대로), 꼭 필요하면 extra에 까닭을 적어 주세요(메모와 .github·.claude는 안 돼요)`);
+  if (outs.length) add(OUTSIDE, `${outs.slice(0, 10).join(", ")}를 바꿨어요. 되돌리거나(git diff로 보고 원래대로), 꼭 필요하면 extra에 까닭을 적어 주세요(메모와 .github·.claude는 안 돼요)`);
   const inside = files.filter((f) => !outs.includes(f));
   if (!answers.store && inside.some((f) => STORE_FILE.test(f) && !TEST_FILE.test(f))) answers.store = true;
   const newer = ["store", "risk"].filter((k) => answers[k] && !before[k]);
@@ -68,10 +70,10 @@ export function gate({ card, answers: before, done, base, cwd = process.cwd(), t
     if (out.look) answers = { ...answers, do: true };
   }
   const max = route(answers).maxTests, made = countTests(git(["diff", "--cached", "--unified=0", base, "--", ...(inside.length ? inside : ["."])], { cwd }));
-  if (made > max && !out.look) problems.push(max ? `새 테스트가 ${made}개예요. 많아야 ${max}개로 줄여 주세요` : `이 일에는 새 테스트를 쓰지 않아요(${made}개 더함)`);
+  if (made > max && !out.look) add("새 테스트", max ? `새 테스트가 ${made}개예요. 많아야 ${max}개로 줄여 주세요` : `이 일에는 새 테스트를 쓰지 않아요(${made}개 더함)`);
   if (tests && inside.length) {
     const t = runTests(linked(inside, cwd), cwd);
-    problems.push(...t.failed); out.open = t.open;
+    add("테스트", ...t.failed); out.open = t.open;
   }
   return { ...out, answers, problems, outside: outs };
 }

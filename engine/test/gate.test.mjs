@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { gate, git, lay, restore } from "../gate.mjs";
 import { linked, runTests, tail } from "../tests.mjs";
+import { say } from "../next.mjs";
 import { hide, hideLines, scan } from "../secrets.mjs";
 
 const NO = { see: false, do: false, store: false, risk: false };
@@ -25,7 +26,7 @@ function repo() {
 const card = (paths, answers) => ({ paths, answers: { ...NO, ...answers }, examples: [{ kind: "바뀜" }] });
 const ex = (kind) => ({ kind, example: "e", input: "1", result: "2" });
 const DONE = { examples: [ex("바뀜"), ex("그대로"), ex("없을 때")] };
-const go = (r, c, done = DONE, o) => gate({ card: c, answers: c.answers, done, base: r.base, cwd: r.cwd, ...o });
+const go = (r, c, done = DONE, o) => { const g = gate({ card: c, answers: c.answers, done, base: r.base, cwd: r.cwd, ...o }); return { ...g, problems: g.problems.map(say) }; };
 
 test("카드대로 만든 일은 지나간다", () => {
   const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => Number(a) + b;\n");
@@ -119,7 +120,9 @@ test("결과 글에 비밀값처럼 보이는 것이 있으면 그 글만 가리
   for (const [text, want] of [["a\n-----BEGIN RSA PRIVATE KEY-----\nb1\nb2\n-----END RSA PRIVATE KEY-----\nc", "a,,,,,c"], ["a\n-----BEGIN PRIVATE KEY-----\nb1\nb2", "a,,,"], ['a\nk = "-----BEGIN PRIVATE KEY-----\\nb1\\n-----END PRIVATE KEY-----"\nc', "a,,c"]])   // pii-allow
     assert.equal(hideLines(text, [2]).split("\n").map((l) => (l.startsWith("(가림") ? "" : l)).join(), want);
   const h = hide(done);
-  assert.ok(!JSON.stringify(h).includes("1,250,000") && !JSON.stringify(h).includes("abc"));
+  assert.ok(!JSON.stringify(h).includes("1,250,000") && !JSON.stringify(h).includes("abc")); assert.match(h.summary, /^가짜 돈 \(가림[^)]*\(원\)처럼 보임\) 돌림$/);
+  for (const k of [`ghp_${"a".repeat(40)}.tail`, `eyJ${"a".repeat(30)}.${"b".repeat(30)}.${"c".repeat(30)}`, "4111-1111-1111-1111"]) assert.match(hide(`앞 "${k}" 뒤`), /^앞 \(가림: [^)]*\) 뒤$/);   // pii-allow
+  assert.equal(hide("번호 1234567890123456, 9,000원"), "번호 1234567890123456, 9,000원");
   assert.deepEqual([h.stop, h.examples[0].kind, h.examples[0].input], [null, "바뀜", "5일"]);
 });
 test("구조 그림이 있는 저장소: 바뀐 값은 그림에 저절로 들어가고, 설명 없는 새 규칙은 돌려준다", () => {
@@ -144,7 +147,7 @@ test("구조 그림이 main과 겹치면 합친 코드에서 다시 만든다. �
 });
 test("보이는 것이 바뀌는 일은 바뀐 화면마다 찍히는 사진 이름을 적어야 지나간다", () => {
   const r = repo(); r.put("src/ui.css", "a { color: blue }\n"); const c = card(["src/ui.css"], { see: true });
-  const told = (places) => go(r, c, { ...DONE, places }).problems.filter((p) => p.startsWith("places"));
+  const told = (places) => go(r, c, { ...DONE, places }).problems.filter((p) => p.includes("places에"));
   for (const places of [undefined, [], ["첫 화면"], [{ screen: "첫 화면" }]]) assert.equal(told(places).length, 1);
   assert.deepEqual(told([{ screen: "첫 화면", shot: "home-390.png" }]), []);
 });
