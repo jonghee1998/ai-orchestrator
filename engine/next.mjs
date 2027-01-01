@@ -26,7 +26,7 @@ export const passed = (s, ...wheres) => { for (const w of wheres) delete s.track
 export const few = (list, max = 30) => (list.length > max ? [...list.slice(0, max), `그 밖에 ${list.length - max}개`] : list);
 
 /** 이어 가는 경우 모두(where). 무엇을 세나이기도 하다: 같은 것끼리만 견준다. */
-export const WHERES = ["make", "check", "gate", "both", "fix", "photo", "ci", "ready", "lost"];
+export const WHERES = ["make", "check", "gate", "both", "fix", "photo", "ci", "ship", "ready", "lost"];
 
 /** 이어 갈 자리(phase)로 보내거나, 까닭과 남은 것을 알리고 멈춘다. */
 export async function goOn(gh, n, s, { phase, where = phase, why, left = null, size = 0, run }, now = Date.now()) {

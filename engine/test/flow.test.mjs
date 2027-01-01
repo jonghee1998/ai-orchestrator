@@ -7,6 +7,7 @@ import { CARD } from "./fixture.mjs";
 import { world } from "./hub.mjs";
 import { cardCheckPrompt, makePrompt, reviewPrompt } from "../prompts.mjs";
 import { parseCard } from "../card.mjs";
+import { shipped } from "../runs.mjs";
 
 const WORK = CARD.replace("- 보이는 것: 예, 테두리 색\n- 하는 일: 아니오", "- 보이는 것: 아니오\n- 하는 일: 예, 더하기").replace("`app/globals.css`", "`src/add.mjs`");
 const ADD = "// 1\n// 2\n// 3\nexport const add = (a, b) => a - b;\n", GOOD = ADD.replace("a - b", "a + b");
@@ -45,12 +46,31 @@ test("Codex가 막혀 Claude가 검수하면 둘이 나눠 보고, 하나만 끝
   r = x.step("review", { env: { WHO: "1" }, ai: [verdict({ findings: [one] })] });
   assert.equal(r.calls, 1, r.text); assert.deepEqual([x.out("verdict.json").findings, x.out("verdict.json").unseen], [[one], []]);
 });
-test("자동 검사를 다시 기다리는 동안에도 검수가 찾은 것은 남는다", () => {
+test("검수가 돌려보내면 자동 검사를 기다리지 않고 끄고 바로 고치러 간다. 통과했으면 끝까지 기다린다", () => {
   const w = world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, done: DONE, lines: {} }) });
-  w.leave("verdict.json", FOUND);
-  w.set({ cut: true }); w.step("settle", { env: { PHASE: "make" } }); assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches settle");
-  w.clear(); w.set({ cut: false }); w.step("settle", { env: { PHASE: "settle" } });
-  assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches make"); assert.equal(w.state.findings.length, 1); assert.equal(w.state.checked, true);
+  w.leave("verdict.json", FOUND); w.set({ slow: true });
+  assert.ok(w.step("settle", { env: { PHASE: "make" } }).ok);
+  assert.ok(w.hub.log.includes("POST /actions/runs/9/cancel")); assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches make"); assert.equal(w.state.findings.length, 1); assert.equal(w.state.checked, true);
+  const x = world({ ...START, state: at({ phase: "settle", sha: "x", pr: 5, done: DONE, lines: {} }) });
+  x.leave("verdict.json", { ...FOUND, findings: [] }); x.set({ cut: true }); x.step("settle", { env: { PHASE: "make" } });
+  assert.equal(x.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches settle"); assert.deepEqual(x.state.verdict.findings, []);   // 본 것은 남는다
+});
+test("합친 뒤 배포가 초록인 것을 보고 나서만 끝났다고 한다", () => {
+  const ready = { ...START, state: at({ phase: "settle", sha: "x", pr: 5, done: DONE, lines: {}, checked: true, untouched: true }) }, run = (o) => ({ id: 30, workflow_id: 3, name: "deploy", path: ".github/workflows/deploy.yml", html_url: "https://x/30", status: "completed", conclusion: "success", created_at: "1", ...o });
+  const go = (x) => { const w = world(ready); w.set(x); const r = w.step("settle", { env: { PHASE: "settle" } }); assert.ok(r.ok, r.text); assert.equal(w.state.merged, "abc"); return w; };
+  const words = (w) => w.hub.comments.at(-1).body;
+  let w = go({ deploys: [run()], vercel: '{"git":{"deploymentEnabled":{"main":true,"**":false}}}', statuses: [{ context: "Vercel", state: "success" }] });
+  assert.equal(w.state.phase, "done"); assert.match(words(w), /끝났어요[^]*배포 초록: deploy, Vercel/);
+  assert.match(words(go({})), /배포할 것이 없는 변경/);
+  w = go({ deploys: [run({ conclusion: "failure" })] });
+  assert.deepEqual([w.state.phase, w.state.ask.kind, w.state.back, w.state.again], ["ask", "stop", "settle", [30]]); assert.match(words(w), /배포가 실패했어요: deploy\n- deploy: https:\/\/x\/30/); assert.ok(!w.hub.log.some((l) => l === "PATCH /issues/1"));
+  // 더 새 배포에 밀려 취소된 것은 그 새 배포로 본다
+  assert.equal(go({ deploys: [run({ conclusion: "cancelled" })], newer: [run({ id: 32, created_at: "3", conclusion: "failure" }), run({ id: 31, created_at: "2" })] }).state.phase, "done");
+  assert.equal(go({ deploys: [run({ conclusion: "cancelled" })] }).state.phase, "ask");
+});
+test("있어야 할 배포가 안 붙으면 끝났다고 하지 않고 확인하지 못했다고 여쭙는다", async () => {
+  const gh = (vercel, runs) => ({ get: async (p) => (p.includes("vercel.json") ? vercel && { content: Buffer.from(vercel).toString("base64") } : p.includes("/status") ? { statuses: [] } : { workflow_runs: runs }) }), ci = [{ path: ".github/workflows/ci.yml" }];
+  for (const [vercel, runs, want] of [['{"git":{"deploymentEnabled":{"main":true,"**":false}}}', ci, ["Vercel 배포"]], ["{}", ci, ["Vercel 배포"]], [null, [], ["GitHub 실행"]], [null, ci, undefined], ['{"git":{"deploymentEnabled":false}}', ci, undefined], ['{"git":{"deploymentEnabled":{"**":false}}}', ci, undefined]]) assert.deepEqual((await shipped(gh(vercel, runs), "abc", 0, 0)).lost, want, vercel);
 });
 test("실패한 시험이 줄어드는 동안은 같은 자리에서 끝까지 고친다", () => {
   const w = world(START), upTo = (n) => write("src/add.mjs", ADD.replace("a - b", `(a <= ${n} ? a + b : a - b)`));

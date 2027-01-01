@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { same } from "./pixels.mjs";
+import { shotRuns } from "./runs.mjs";
 
 export const BRANCH = "orch-photos";
 export const KEEP = 10, SHOW = 6, MAX = 8 * 1024 * 1024;
@@ -33,13 +34,9 @@ export function diffShots(before, after) {
   return names.filter((n) => !before?.has(n) || !after.has(n) || !same(before.get(n), after.get(n))).sort((a, b) => rank(a) - rank(b) || (a < b ? -1 : 1));
 }
 
-/** 견줄 main 사진: 이 일이 시작한 바로 그 커밋의 것(찍는 중이면 기다림). 없으면 그 앞의 가장 새것. */
-async function baseline(gh, base, wait = 12 * 60_000) {
-  const runs = async () => (await gh.get("/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=30")).workflow_runs;
-  let list = await runs();
-  for (const end = Date.now() + wait; Date.now() < end && list.some((r) => r.head_sha === base && r.status !== "completed"); list = await runs()) await new Promise((r) => setTimeout(r, 10_000));
-  const at = Math.max(0, list.findIndex((r) => r.head_sha === base));
-  for (const r of list.slice(at)) { const s = r.status === "completed" && await shots(gh, r.id); if (s) return s; }
+/** 견줄 main 사진: 이 일이 시작한 바로 그 커밋의 것. 없으면 그 앞의 가장 새것. */
+async function baseline(gh, base, end) {
+  for (const id of await shotRuns(gh, base, end)) { const s = await shots(gh, id); if (s) return s; }
   return null;
 }
 
@@ -49,10 +46,10 @@ export const placesOf = (done) => { const l = (Array.isArray(done?.places) ? don
 export const unseen = (places, changed, after) => places.filter((p) => !changed.includes(p.shot)).map((p) => `'${p.screen}'이 바뀌어 보인다고 했는데 자동 검사가 찍은 사진에 없다(${!p.shot ? "사진 이름을 안 적음" : after?.has(p.shot) ? `${p.shot}은 전과 같음` : `${p.shot}은 찍히지 않음`}). \`npm run screens\`가 그 화면을 바뀐 모습으로 찍도록 장면을 더하고(가짜 자료만), places의 사진 이름을 맞춘다`);
 
 /** → { found: 사진이 있나, base: main 사진이 있나, changed: [이름](바뀌어 보인다는 화면 먼저), unseen: [돌려줄 글], before, after } */
-export async function compare(gh, runId, base, places = []) {
+export async function compare(gh, runId, base, places = [], end = 0) {
   const after = await shots(gh, runId);
   if (!after) return { found: false, base: false, changed: [], unseen: unseen(places, []) };
-  const before = await baseline(gh, base), changed = diffShots(before, after), told = (n) => places.some((p) => p.shot === n);
+  const before = await baseline(gh, base, end), changed = diffShots(before, after), told = (n) => places.some((p) => p.shot === n);
   return { found: true, base: !!before, changed: [...changed.filter(told), ...changed.filter((n) => !told(n))], unseen: unseen(places, changed, after), before, after };
 }
 

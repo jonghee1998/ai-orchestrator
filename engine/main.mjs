@@ -9,10 +9,11 @@ import { LOOKS, MOST, REASONS, needsReview, route } from "./scope.mjs";
 import { FIX, PRECHECK, claude, left, startClock, talk } from "./claude.mjs";
 import { mask } from "./codex.mjs";
 import { OUT, pay, spentOf } from "./meter.mjs";
-import { CI_WAIT, cutFirst, few, goOn, passed, track } from "./next.mjs";
+import { CI_WAIT, few, goOn, passed, track } from "./next.mjs";
 import { againPrompt, cardCheckPrompt, makePrompt, reviewPrompt, wrapPrompt } from "./prompts.mjs";
 import { OUTSIDE, gate, git, lay, raise, readJson, restore } from "./gate.mjs";
-import { MINUTES, failures, tail, linked } from "./tests.mjs";
+import { SHIP_LOST, shipped, waitCi } from "./runs.mjs";
+import { MINUTES, linked } from "./tests.mjs";
 import { REVIEWS, allow, company, models, nameOf, paused, remember } from "./switches.mjs";
 import { hide, scan } from "./secrets.mjs";
 import { compare, placesOf, publish as publishPhotos } from "./photos.mjs";
@@ -197,10 +198,11 @@ const steps = {
   },
 
   async settle() {
-    const gh = github(), first = await load(gh), s = first.state, card = first.card;
+    const gh = github(), end = Date.now() + CI_WAIT * 60_000, first = await load(gh), s = first.state, card = first.card;
     if (first.stopped || !s?.sha) return;
     const a = answersOf(card, s), r = route(a), need = toReview(card, s);
     await remember(gh, pay(s));
+    if (s.merged) return ship(gh, s, end);
     const got = need && readJson(path.join(OUT, "verdict.json"));
     if (got?.findings) s.verdict = { findings: got.findings, notes: got.notes, unseen: got.unseen, by: got.by };
     const verdict = need ? s.verdict : { findings: [], notes: [], unseen: [] };
@@ -208,23 +210,24 @@ const steps = {
       if (got?.until) { s.until = got.until; s.held = Date.now(); note(s, `검수 중 사용량 한도. ${kst(got.until)}에 풀리면 이어서 해요`); return saveState(gh, n, s); }
       return goOn(gh, n, s, { phase: "check", why: "검수가 안 끝나 남은 데부터 이어서 봄", left: verdict?.unseen });
     }
-    const ci = await waitCi(gh, s);
-    if (ci.moved) return moved(gh, s);
-    if (ci.open) return goOn(gh, n, s, { phase: "settle", where: "ci", why: ci.open, size: ci.size });
-    const now = await load(gh);   // 기다리는 동안 멈추거나 취소하셨을 수 있다
-    if (now.stopped) return;
     const findings = verdict.findings.filter((f) => REASONS[f?.reason]).map((f) => `[${REASONS[f.reason]}] ${f.where ?? ""} ${f.what}`);
     s.notes = [...(s.notes ?? []), ...(verdict.notes ?? []), ...verdict.findings.filter((f) => !REASONS[f?.reason]).map((f) => f?.what)].filter(Boolean).map((x) => String(x).slice(0, 300)).slice(-12);
+    const ci = await waitCi(gh, s, findings.length ? 0 : end), failed = ci.ok === false;   // 돌려보낼 것이 있으면 자동 검사를 기다리지 않는다
+    if (findings.length && ci.open && ci.run) await gh.post(`/actions/runs/${ci.run}/cancel`, {}, { token: env.READ_TOKEN }).catch(() => null);
+    if (!findings.length && ci.moved) return moved(gh, s);
+    if (!findings.length && ci.open) return goOn(gh, n, s, { phase: "settle", where: "ci", why: ci.open, size: ci.size });
+    const now = await load(gh);   // 기다리는 동안 멈추거나 취소하셨을 수 있다
+    if (now.stopped) return;
     if (need) note(s, findings.length ? `검수에서 ${findings.length}개로 돌아옴: ${[...new Set(findings.map((f) => /\[(.+?)\]/.exec(f)[1]))].join(", ")} · ${verdict.by}` : `검수 통과 · ${verdict.by}`);
-    if (!ci.ok) note(s, `자동 검사 실패: ${ci.names.join(", ")}`);
-    if (findings.length || !ci.ok) {
-      s.findings = findings; s.ci = ci.ok ? "" : ci.log; s.fails = [...(s.fails ?? []), { round: s.round, review: findings, ci: ci.names }];
+    if (failed) note(s, `자동 검사 실패: ${ci.names.join(", ")}`);
+    if (findings.length || failed) {
+      s.findings = findings; s.ci = failed ? ci.log : ""; s.fails = [...(s.fails ?? []), { round: s.round, review: findings, ci: failed ? ci.names : [] }];
       s.round += 1; closeLook(card, s);
-      return goOn(gh, n, s, { phase: "make", where: "fix", why: `${s.round}번째로 고치러 감`, left: [...findings, ...ci.names.map((x) => `자동 검사 '${x}' 실패`), ...(ci.failed ?? [])] });
+      return goOn(gh, n, s, { phase: "make", where: "fix", why: `${s.round}번째로 고치러 감`, left: [...findings, ...(failed ? [...ci.names.map((x) => `자동 검사 '${x}' 실패`), ...ci.failed] : [])] });
     }
     s.findings = []; s.ci = ""; passed(s, "check", "ci", "lost");
     if (s.ok.final !== s.sha) {   // 합치기 전 물음은 한 번에: 달라진 사진과 되돌리기 어려운 일
-      const shot = await compare(gh, ci.run, s.base, a.see ? placesOf(s.done) : []), photo = shot.changed.length && (shot.base || a.see);
+      const shot = await compare(gh, ci.run, s.base, a.see ? placesOf(s.done) : [], end), photo = shot.changed.length && (shot.base || a.see);
       if (shot.unseen.length) {   // 바뀐 화면이 사진에 없으면 여쭐 수 없다: 찍히게 고치러 간다
         s.findings = shot.unseen; s.fails = [...(s.fails ?? []), { round: s.round, photo: shot.unseen }]; s.round += 1; closeLook(card, s);
         return goOn(gh, n, s, { phase: "make", where: "photo", why: "바뀐 화면이 사진에 안 찍혀 찍는 장면을 더하러 감", left: s.findings });
@@ -236,21 +239,37 @@ const steps = {
       note(s, shot.found ? "화면 사진이 전과 같음" : "화면 사진 없음");
     }
     if ((await load(gh)).stopped) return;   // 합치기 바로 앞에서 한 번 더
-    try { await gh.put(`/pulls/${s.pr}/merge`, { merge_method: "squash", sha: s.sha, commit_title: `${card.title} (#${s.pr})`, commit_message: `카드 #${n}` }); }
+    try { s.merged = (await gh.put(`/pulls/${s.pr}/merge`, { merge_method: "squash", sha: s.sha, commit_title: `${card.title} (#${s.pr})`, commit_message: `카드 #${n}` })).sha; }
     catch (e) {
       if (![405, 409].includes(e.status)) throw e;
-      if (!(await gh.get(`/pulls/${s.pr}`)).merged) return moved(gh, s);   // 합쳐졌는데 답만 못 받았을 수 있다
+      const pr = await gh.get(`/pulls/${s.pr}`);   // 합쳐졌는데 답만 못 받았을 수 있다
+      if (!pr.merged) return moved(gh, s);
+      s.merged = pr.merge_commit_sha;
     }
-    Object.assign(s, { phase: "done", end: Date.now() });
-    note(s, "합침");
-    await gh.say(n, `끝났어요. ${s.done.summary}\n\n일한 시간 ${spent(s, s.end)}분, 비용 $${s.cost.toFixed(2)}, 바뀐 줄 +${s.lines.add} −${s.lines.del}, 돌아온 횟수 ${(s.fails ?? []).length}번${s.notes?.length ? `\n\n참고:\n${s.notes.map((x) => `- ${x}`).join("\n")}` : ""}${s.done.extra?.length ? `\n\n카드에 없던 파일: ${s.done.extra.map((e) => `${e.path}(${e.why})`).join(", ")}` : ""}`);
-    await gh.label(n, [LABEL.done], [LABEL.run]);
-    await gh.patch(`/issues/${n}`, { state: "closed", state_reason: "completed" });
-    await saveState(gh, n, s);   // 마무리까지 된 뒤에 적는다: 도중에 끊기면 이 단계가 다시 돌아 마저 한다
+    s.mergedAt = Date.now();
+    await saveState(gh, n, note(s, "합침"));   // 여기서 끊겨도 다시 합치지 않고 배포부터 본다
     await gh.del(`/git/refs/heads/${branchOf(n)}`);
-    await gh.dispatch("orch.yml", {});
+    await ship(gh, s, end);
   },
 };
+
+/** 합친 뒤. 배포까지 본 다음에만 끝났다고 한다. 초록은 그 저장소의 배포가 스스로 하는 확인까지 통과했다는 뜻이고, 화면이 맞는지까지는 아니다. */
+async function ship(gh, s, end) {
+  if (s.again) { for (const id of s.again) await gh.post(`/actions/runs/${id}/rerun-failed-jobs`, {}, { token: env.READ_TOKEN }).catch(() => null); delete s.again; await sleep(10_000); }
+  const r = await shipped(gh, s.merged, end);
+  if (r.open) return goOn(gh, n, s, { phase: "settle", where: "ship", why: r.open, size: r.size });
+  if (!r.ok) {
+    const bad = r.all.filter((x) => x.done && !x.ok); s.back = "settle"; s.again = bad.flatMap((x) => x.run ?? []);
+    return ask(gh, n, s, "stop", `${r.lost ? `합쳤는데 배포를 확인하지 못했어요. ${SHIP_LOST}분이 지나도 안 보임: ${r.lost.join(", ")}` : `합쳤는데 배포가 실패했어요: ${bad.map((x) => x.name).join(", ")}`}${bad.map((x) => `\n- ${x.name}: ${x.url}`).join("")}\n\n실패한 배포를 다시 돌리고 확인하려면 \`${LABEL.go}\`, 코드를 고쳐야 하면 댓글로 적고 \`${LABEL.go}\`, 이대로 끝내려면 \`${LABEL.cancel}\`. 합친 것은 그대로 있어요.`);
+  }
+  Object.assign(s, { phase: "done", end: Date.now() });
+  note(s, r.all.length ? `배포 초록: ${r.all.map((x) => x.name).join(", ")}` : "배포할 것이 없는 변경");
+  await gh.say(n, `끝났어요. ${s.done.summary}\n\n${s.log.at(-1)}\n일한 시간 ${spent(s, s.end)}분(합친 뒤 배포까지 ${Math.round((s.end - s.mergedAt) / 6000) / 10}분), 비용 $${s.cost.toFixed(2)}, 바뀐 줄 +${s.lines.add} −${s.lines.del}, 돌아온 횟수 ${(s.fails ?? []).length}번${s.notes?.length ? `\n\n참고:\n${s.notes.map((x) => `- ${x}`).join("\n")}` : ""}${s.done.extra?.length ? `\n\n카드에 없던 파일: ${s.done.extra.map((e) => `${e.path}(${e.why})`).join(", ")}` : ""}`);
+  await gh.label(n, [LABEL.done], [LABEL.run]);
+  await gh.patch(`/issues/${n}`, { state: "closed", state_reason: "completed" });
+  await saveState(gh, n, s);   // 마무리까지 된 뒤에 적는다: 도중에 끊기면 이 단계가 다시 돌아 마저 한다
+  await gh.dispatch("orch.yml", {});
+}
 
 const moved = (gh, s) => { s.reuse = "moved"; note(s, "그사이 main이 바뀌어 맞춰서 다시 냄"); return wake(gh, n, s, "make"); };
 const hitText = (hits) => `공개 저장소에 올릴 수 없는 값이 있어요. 지우거나 드러나지 않게 바꿔 주세요. 가짜 값이 분명하면 그 줄에 pii-allow를, 진짜인데 꼭 있어야 하면 stop에 적어요: ${hitWords(hits)}`;
@@ -264,26 +283,6 @@ function pushUrl(gh) {
 }
 const cell = (x) => String(x ?? "").replace(/\s+/g, " ").replace(/\|/g, "\\|").slice(0, 300);
 const prBody = (card, done) => `카드 #${n}\n\n${done.summary ?? ""}\n\n| | 예 | 넣은 값 | 나온 결과 |\n|---|---|---|---|\n${(done.examples ?? []).map((e) => `| ${cell(e.kind)} | ${cell(e.example)} | ${cell(e.input)} | ${cell(e.result)} |`).join("\n")}`;
-
-/** 이 커밋의 ci가 끝나기를 기다린다. → { ok, run, names, log } 또는 main과 충돌해 안 뜨면 { moved }, 아직이면 { open: 까닭, size: 된 검사 수 } */
-async function waitCi(gh, { sha, pr }, limit = CI_WAIT * 60_000) {
-  const jobs = async (run) => (run ? gh.all(`/actions/runs/${run.id}/jobs?filter=latest`, "jobs") : []), good = (l) => l.filter((j) => ["success", "skipped"].includes(j.conclusion)).length;
-  let run;
-  for (const end = Date.now() + limit; Date.now() < end; await sleep(10_000)) {
-    run = (await gh.get(`/actions/workflows/ci.yml/runs?head_sha=${sha}&event=pull_request&per_page=5`)).workflow_runs[0];
-    if (!run && (await gh.get(`/pulls/${pr}`)).mergeable === false) return { moved: true };
-    if (run?.status !== "completed") continue;
-    if (run.conclusion === "success") return { ok: true, run: run.id, names: [], log: "" };
-    const all = await jobs(run), bad = all.filter((j) => j.conclusion === "failure");
-    if (cutFirst(all)) {   // 틀린 것이 아니라 취소되거나 시간이 넘은 것
-      await gh.post(`/actions/runs/${run.id}/rerun-failed-jobs`, {}, { token: env.READ_TOKEN });
-      return { open: "자동 검사가 도중에 끊겨 끊긴 것만 다시 돌림", size: good(all) };
-    }
-    const logs = await Promise.all(bad.map((j) => gh.get(`/actions/jobs/${j.id}/logs`, { raw: true }).then((b) => b.toString().replace(/^\S+Z /gm, ""), () => "기록을 못 읽음")));
-    return { ok: false, run: run.id, names: bad.map((j) => j.name), failed: [...new Set(logs.flatMap(failures))], log: bad.slice(0, 3).map((j, i) => `[${j.name}]\n${tail(logs[i], 2000)}\n`).join("") };
-  }
-  return { open: "자동 검사가 아직 안 끝나 더 기다림", size: good(await jobs(run)) };
-}
 
 const step = steps[process.argv[2]];
 if (!step) { console.error(`모르는 단계: ${process.argv[2]}`); process.exit(2); }

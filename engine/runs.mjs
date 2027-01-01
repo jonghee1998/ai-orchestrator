@@ -1,0 +1,78 @@
+// 커밋 하나에 GitHub가 돌린 것을 보는 단 한 곳: 합치기 전의 자동 검사, 견줄 main의 사진, 합친 뒤의 배포.
+import path from "node:path";
+import { cutFirst } from "./next.mjs";
+import { failures, tail } from "./tests.mjs";
+
+/** 합친 커밋에 있어야 할 배포가 이만큼(분) 지나도 안 붙으면 확인하지 못한 것으로 본다. */
+export const SHIP_LOST = 5;
+
+/** look이 답을 낼 때까지 10초마다 본다. 때가 지나면 null(적어도 한 번은 본다). */
+async function until(end, look) {
+  for (;;) {
+    const r = await look();
+    if (r || Date.now() >= end) return r ?? null;
+    await new Promise((f) => setTimeout(f, 10_000));
+  }
+}
+const jobsOf = (gh, id) => gh.all(`/actions/runs/${id}/jobs?filter=latest`, "jobs"), passed = (x) => ["success", "skipped"].includes(x.conclusion);
+
+/** PR의 자동 검사를 end까지 기다린다. → { ok, run, names, log } 또는 main과 충돌해 안 뜨면 { moved }, 아직이면 { open: 까닭, size: 된 검사 수, run } */
+export async function waitCi(gh, { sha, pr }, end) {
+  let run;
+  const r = await until(end, async () => {
+    run = (await gh.get(`/actions/workflows/ci.yml/runs?head_sha=${sha}&event=pull_request&per_page=5`)).workflow_runs[0];
+    if (!run && (await gh.get(`/pulls/${pr}`)).mergeable === false) return { moved: true };
+    return run?.status === "completed" ? {} : null;
+  });
+  if (r?.moved) return r;
+  const all = run && run.conclusion !== "success" ? await jobsOf(gh, run.id) : [], size = all.filter(passed).length;
+  if (!r) return { open: "자동 검사가 아직 안 끝나 더 기다림", size, run: run?.id };
+  if (run.conclusion === "success") return { ok: true, run: run.id, names: [], log: "" };
+  if (cutFirst(all)) {   // 틀린 것이 아니라 취소되거나 시간이 넘은 것
+    await gh.post(`/actions/runs/${run.id}/rerun-failed-jobs`, {}, { token: process.env.READ_TOKEN });
+    return { open: "자동 검사가 도중에 끊겨 끊긴 것만 다시 돌림", size, run: run.id };
+  }
+  const bad = all.filter((j) => j.conclusion === "failure"), logs = await Promise.all(bad.map((j) => gh.get(`/actions/jobs/${j.id}/logs`, { raw: true }).then((b) => b.toString().replace(/^\S+Z /gm, ""), () => "기록을 못 읽음")));
+  return { ok: false, run: run.id, names: bad.map((j) => j.name), failed: [...new Set(logs.flatMap(failures))], log: bad.slice(0, 3).map((j, i) => `[${j.name}]\n${tail(logs[i], 2000)}\n`).join("") };
+}
+
+/** main의 사진이 있을 실행들, 이 커밋의 것부터 옛것으로. 이 커밋을 찍는 중이면 사진을 찍는 작업만 기다린다(다른 검사는 안 기다린다). */
+export async function shotRuns(gh, sha, end) {
+  let list = [];
+  await until(end, async () => {
+    list = (await gh.get("/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=30")).workflow_runs;
+    const mine = list.find((r) => r.head_sha === sha);
+    if (!mine || mine.status === "completed") return true;
+    const shooting = (await jobsOf(gh, mine.id)).filter((j) => /screens/.test(j.name));
+    return shooting.length > 0 && shooting.every((j) => j.status === "completed");
+  });
+  const at = list.findIndex((r) => r.head_sha === sha);
+  return list.filter((r, i) => i === at || (i > at && r.status === "completed")).map((r) => r.id);
+}
+
+/** vercel.json이 main 배포를 켜 두었나. 파일이 없으면 Vercel을 쓰지 않는 저장소다. */
+function vercelOn(text) {
+  if (text == null) return false;
+  const on = JSON.parse(text).git?.deploymentEnabled ?? true, told = typeof on === "object" ? Object.entries(on).filter(([k]) => path.matchesGlob("main", k)) : [["", on]];
+  return !told.length || told.some(([, v]) => v);
+}
+/**
+ * main에 합쳐진 커밋의 배포. 배포는 그 커밋을 올린 일로 돈 워크플로(ci 빼고)와 Vercel의 상태다.
+ * 무엇이 있어야 하나는 짐작하지 않는다: 워크플로는 ci와 한꺼번에 생기니 ci가 보이면 나머지도 다 생긴 것이고(조건이 안 맞아 안 생긴 것은 배포할 것이 없는 변경), Vercel은 vercel.json이 말한다.
+ * → { ok, all: [{ name, done, ok, url, run }] } 또는 있어야 할 것이 안 붙으면 { lost: [이름] }, 아직이면 { open: 까닭, size }
+ */
+export async function shipped(gh, sha, end, lost = Date.now() + SHIP_LOST * 60_000) {
+  const file = await gh.get(`/contents/vercel.json?ref=${sha}`, { missing: true }), vercel = vercelOn(file && Buffer.from(file.content, "base64").toString());
+  // 더 새 배포에 밀려 취소된 것은 그 새 배포에 이 커밋도 들어 있다.
+  const last = async (r) => (r.conclusion !== "cancelled" ? r : (await gh.get(`/actions/workflows/${r.workflow_id}/runs?branch=main&event=push&per_page=30`)).workflow_runs.findLast((x) => x.created_at > r.created_at && x.conclusion !== "cancelled") ?? r);
+  let all = [];
+  const r = await until(end, async () => {
+    const runs = (await gh.get(`/actions/runs?head_sha=${sha}&event=push&per_page=100`)).workflow_runs, isCi = (x) => x.path.startsWith(".github/workflows/ci.yml"), { statuses } = await gh.get(`/commits/${sha}/status`);
+    all = [...(await Promise.all(runs.filter((x) => !isCi(x)).map(last))).map((x) => ({ name: x.name, done: x.status === "completed", ok: passed(x), url: x.html_url, run: x.id })),
+      ...statuses.map((x) => ({ name: x.context, done: x.state !== "pending", ok: x.state === "success", url: x.target_url }))];
+    const none = [!runs.some(isCi) && "GitHub 실행", vercel && !statuses.some((x) => /^vercel/i.test(x.context)) && "Vercel 배포"].filter(Boolean);
+    if (none.length) return Date.now() >= lost ? { lost: none, all } : null;
+    return all.every((x) => x.done) ? { ok: all.every((x) => x.ok), all } : null;
+  });
+  return r ?? { open: "배포가 아직 안 끝나 더 기다림", size: all.filter((x) => x.done).length };
+}

@@ -111,6 +111,15 @@ test("취소하면 도는 것을 끄고 갈래를 지우고 닫는다", async ()
   assert.deepEqual([a.state, names(a)], ["closed", []]);
 });
 
+test("합친 뒤 배포가 실패해 여쭌 것: 고치라고 하면 새로 만들고, 그대로 두라고 하면 합친 것은 그대로라고 적는다", async () => {
+  const s = st({ phase: "ask", ask: { kind: "stop", at: NOW - 1000 }, back: "settle", sha: "x", merged: "abc", again: [3], pr: 5 }), at = new Date(NOW).toISOString();
+  for (const [said, label, want] of [["칸을 먼저 만들어 주세요", "orch:go", ["run 1 make", undefined]], [null, "orch:go", ["run 1 settle", "abc"]]]) {
+    const a = issue(1, CARD, "orch:human", label); a.comments = [{ id: 90, user: { login: "me" }, body: render(s, NOW), created_at: "2001-01-01" }, ...(said ? [{ id: 91, user: { login: "me" }, body: said, created_at: at }] : [])];
+    const gh = fake([a]); await go(gh); assert.deepEqual([gh.log.at(-1), readState(gh.comments.get(1), "me").merged], want);
+  }
+  const b = issue(1, CARD, "orch:human", "orch:cancel"); b.comments = [{ id: 90, user: { login: "me" }, body: render(s, NOW) }]; const gh = fake([b]); await go(gh);
+  assert.match(readState(gh.comments.get(1), "me").log.at(-1), /합친 것은 그대로/);
+});
 test("앞서 붙은 시작 라벨은 새 물음의 답이 되지 않는다", async () => {
   const issues = [{ number: 1, state: "open", title: "t", body: CARD, labels: [{ name: "orch:run" }, { name: "orch:go" }] }], gh = fake(issues);
   const seen = [], say = gh.say; gh.say = (n, b) => { seen.push(issues[0].labels.map((l) => l.name)); return say(n, b); };

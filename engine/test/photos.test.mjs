@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { compare, diffShots, placesOf } from "../photos.mjs";
+import { shotRuns } from "../runs.mjs";
 
 /** 2×2 RGB 사진. level이 다르면 같은 그림이라도 파일 바이트가 다르다. */
 function png(rows, level) {
@@ -24,6 +25,12 @@ test("달라진 사진만, 폰 사파리부터", () => {
   const m = (o) => new Map(Object.entries(o).map(([k, v]) => [k, png(v, 0)]));
   assert.deepEqual(diffShots(m({ "a-390.png": A, "a-webkit-390.png": A, "b-1280.png": A }), m({ "a-390.png": B, "a-webkit-390.png": B, "b-1280.png": A })), ["a-webkit-390.png", "a-390.png"]);
   assert.deepEqual(diffShots(null, m({ "a-390.png": A })), ["a-390.png"]);
+});
+test("견줄 main 사진은 사진 찍는 작업만 끝나면 쓴다: 다른 검사가 끝나기를 기다리지 않는다", async () => {
+  const job = (name, status) => ({ name, status }), gh = (jobs) => ({ get: async () => ({ workflow_runs: [{ id: 2, head_sha: "b", status: "in_progress" }, { id: 1, head_sha: "a", status: "completed" }] }), all: async () => jobs });
+  const late = Date.now() + 9000, t0 = Date.now();
+  assert.deepEqual(await shotRuns(gh([job("screens (a)", "completed"), job("pytest", "in_progress")]), "b", late), [2, 1]); assert.ok(Date.now() - t0 < 3000);
+  assert.deepEqual(await shotRuns(gh([job("screens", "in_progress")]), "zz", 0), [1]);   // 그 커밋의 실행이 없으면 끝난 것 가운데 가장 새것
 });
 test("바뀌어 보인다고 적은 화면이 사진에서 그대로거나 안 찍혔으면, 다른 사진이 달라도 빠뜨리지 않는다", async () => {
   const zip = (o) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), "zip-")); for (const [k, v] of Object.entries(o)) fs.writeFileSync(path.join(d, k), png(v, 0)); execFileSync("python3", ["-m", "zipfile", "-c", "z.zip", ...Object.keys(o)], { cwd: d }); return fs.readFileSync(path.join(d, "z.zip")); };

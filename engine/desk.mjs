@@ -76,7 +76,7 @@ const ACTS = {
     const s = c.state, { kind, at } = s.ask, said = owned(c.comments, owner, at);
     s.waited += now - at; delete s.ask; const back = s.back; delete s.back;
     if (kind === "card") { s.phase = "make"; delete s.ok.before; }
-    if (said) { s.said = [s.said, said].filter(Boolean).join("\n\n").slice(-6000); s.findings = []; delete s.reuse; delete s.checked; }
+    if (said) { s.said = [s.said, said].filter(Boolean).join("\n\n").slice(-6000); s.findings = []; for (const k of ["reuse", "checked", "merged", "again"]) delete s[k]; }   // 합친 뒤의 답이면 새 main에서 새로 만든다
     if (["before", "rise"].includes(kind)) s.ok[kind] = true;
     if (kind === "final" && !said) s.ok.final = s.sha;   // 보신 그 코드에만
     s.track = {};
@@ -109,7 +109,7 @@ const ACTS = {
     await stopRuns(gh, c);
     if (c.state?.pr) await gh.patch(`/pulls/${c.state.pr}`, { state: "closed" }).catch(() => null);
     await gh.del(`/git/refs/heads/${branchOf(c.n)}`);
-    if (c.state) { Object.assign(c.state, { phase: "cancelled", end: now }); await saveState(gh, c.n, note(c.state, "취소함. 합친 것은 없어요")); }
+    if (c.state) { Object.assign(c.state, { phase: "cancelled", end: now }); await saveState(gh, c.n, note(c.state, c.state.merged ? "여기서 끝냄. 합친 것은 그대로 있어요" : "취소함. 합친 것은 없어요")); }
     await gh.label(c.n, [], [LABEL.run, LABEL.go, LABEL.human, LABEL.photo, LABEL.cancel]);
     if (c.open) await gh.patch(`/issues/${c.n}`, { state: "closed", state_reason: "not_planned" });
   },
