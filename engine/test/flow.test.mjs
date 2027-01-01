@@ -92,6 +92,14 @@ test("시계는 하나: 앞에서 시간을 다 써도 만든 것을 남기고, 
   x.step("make", { ai: [write("src/add.mjs", GOOD) + write("package.json", "{") + done] });
   assert.ok(fs.readFileSync(path.join(x.dir, "tmp/out/work.patch"), "utf8").includes("a + b"));
 });
+test("낼 것을 안 쓰고 스스로 끝내면 두 번만 묻고 넘긴다: 만든 것은 남고, 되풀이되면 멈춰서 알린다", () => {
+  const w = world(START);
+  for (const phase of ["make", "ask"]) {
+    const r = w.step("make", { ai: [write("src/add.mjs", GOOD)] }); assert.equal(r.calls, 2, r.text); assert.match(w.out("result.json").why, /안 쓰고 끝냄/);
+    assert.ok(w.step("publish", { env: { PHASE: "make" } }).ok); assert.equal(w.state.phase, phase);
+  }
+  assert.match(w.file("orch/card-1", "src/add.mjs"), /a \+ b/);
+});
 test("만드는 동안 main의 워크플로 파일이 바뀌어도 지금 main 위에 올린다", () => {
   const w = world(START); w.strict();
   assert.ok(w.step("make", { ai: [write("src/add.mjs", GOOD) + done] }).ok);

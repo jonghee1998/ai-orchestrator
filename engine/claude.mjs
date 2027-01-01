@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { start } from "./ai.mjs";
 import { keep, meter } from "./meter.mjs";
+import { STUCK } from "./next.mjs";
 import { codex, logout } from "./codex.mjs";
 import { company, isClaude, models, nameOf } from "./switches.mjs";
 import { MINUTES } from "./tests.mjs";
@@ -43,7 +44,7 @@ const OK = new Set(["allowed", "allowed_warning"]);
 const AUTH = /oauth token (has )?expired|invalid (api key|bearer token|x-api-key)|authentication_error|please run \/login|token (has been |was )?revoked/i;
 /** 실행 기록에서 결과·한도가 풀리는 때·로그인 거절을 읽는다. 8일보다 먼 때는 잘못 읽은 값으로 본다. */
 export function readRun(events, now = Date.now()) {
-  const out = { ok: false, cut: true, session: null, until: null, auth: false, text: "" };
+  const out = { ok: false, cut: true, more: false, session: null, until: null, auth: false, text: "" };
   for (const e of events) {
     if (e.session_id) out.session = e.session_id;
     if (e.type === "rate_limit_event" && e.rate_limit_info) {
@@ -52,7 +53,7 @@ export function readRun(events, now = Date.now()) {
       out.until = !i.status || OK.has(String(i.status)) ? null : shut.length ? Math.max(...shut) : i.resetsAt * 1000 || null;
     }
     if (e.type === "result") {
-      out.ok = !e.is_error; out.cut = false; out.text = String(e.result ?? "");
+      out.ok = !e.is_error; out.cut = false; out.more = e.subtype === "error_max_turns"; out.text = String(e.result ?? "");
       const old = e.is_error && /usage limit[^|]*\|(\d{9,11})/i.exec(out.text);
       if (old) out.until = Number(old[1]) * 1000;
       if (e.is_error && AUTH.test(out.text)) out.auth = true;
@@ -89,16 +90,17 @@ export async function talk(mode, prompt, file, { resume, minutes, wrap, run, who
   }
 }
 /**
- * 낼 파일이 나올 때까지 한 모델과 같은 대화를 잇는다. 시간이 다 되어 가면 본 데까지 적게 한다. → { until, auth, shut, session, cut, missing }
- * 턴이 다 됐는지, 시간이 다 됐는지는 여기서만 다룬다.
+ * 낼 파일이 나올 때까지 한 모델과 같은 대화를 잇는다. 시간이 다 되어 가면 본 데까지 적게 한다. → { until, auth, shut, session, cut, missing, quit }
+ * 턴이 다 됐는지, 시간이 다 됐는지, 안 내고 끝냈는지(quit)는 여기서만 다룬다. 턴이 모자라 끊긴 것은 더 하면 되지만, 스스로 끝낸 것은 STUCK번이면 더 불러도 같다.
  */
 async function stay(mode, prompt, file, { model, resume, minutes, wrap = "", run }) {
   const end = Date.now() + minutes * 60_000, left = () => (end - Date.now()) / 60_000, last = MODES[mode].wrap;
-  let r = null, say = prompt;
+  let r = null, say = prompt, quit = 0;
   while (left() > (r ? last : 0)) {
     r = await run(mode, say, { model, resume: r?.session ?? resume, minutes: left() - last });
     if (r.until || r.auth || r.shut || !r.session || fs.existsSync(file)) return { ...r, missing: !fs.existsSync(file) };
-    say = "아직 다 안 됐다. 하던 데서 이어서 마친다.";
+    if (!r.more && ++quit >= STUCK) return { ...r, missing: true, quit: true };
+    say = `아직 \`${file}\`이 없다. 하던 데서 이어서 마치고, 앞서 말한 모양으로 쓴다.`;
   }
   if (last && r?.session) r = await run(mode, wrap, { model, resume: r.session, minutes: last });
   return { ...r, missing: !fs.existsSync(file) };
