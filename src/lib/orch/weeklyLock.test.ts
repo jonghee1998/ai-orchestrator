@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
 import Module from "node:module";
-import { WEEKLY_CAP_LABEL, WEEKLY_MEMO_LABEL, HUB_REPO, SANDBOX_REPO, capValue, parseWeekMemo, weekMemo, weeklyCapSaveText, weeklyLockLines, weeklyLockView, kstShort, type WeekReading } from "./weeklyLock";
+import { WEEKLY_CAP_LABEL, WEEKLY_MEMO_LABEL, HUB_REPO, SANDBOX_REPO, weeklyCapSaveText, weeklyLockLines, weeklyLockView, kstShort, type WeekReading } from "./weeklyLock";
+import { memo as weekMemo, read as parseWeekMemo } from "./week";
 import { resetRepoCacheForTest } from "./repoCache";
 import { resetCodexCacheForTest } from "./codexLive";
 import { claudeLive, resetLiveCacheForTest } from "./liveUsage";
@@ -22,7 +23,7 @@ test("주간 잠금: 상황판의 판정 = 엔진의 판정", { skip: !process.e
   type Week = (gh: { get: (p: string) => Promise<unknown> }, now: number) => Promise<{ limit: number; used: number | null; resetsAt: string | null; shut: boolean }>;
   const { week } = await (new Function("p", "return import(p)") as (p: string) => Promise<{ week: Week }>)(pathToFileURL(path.join(process.env.ENGINE_DIR!, "switches.mjs")).href);
   const far = new Date(NOW + 9 * 24 * 3600_000).toISOString(), registry = { content: Buffer.from(JSON.stringify({ projects: [{ repo: "o/a" }, { repo: "o/b" }] })).toString("base64") };
-  const caps = ["", `50@${RESET}`, `60@${RESET}`, `70@${RESET}`, `100@${RESET}`, `30@${iso(-1)}`, "70", "abc@x"];
+  const caps = ["", `50@${RESET}`, `75@${RESET}`, `60@${RESET}`, `70@${RESET}`, `100@${RESET}`, `30@${iso(-1)}`, "70", "abc@x"];
   const sets: WeekReading[][] = [
     [], [{ pct: 63.4, resetsAt: RESET, checkedAt: iso(-5) }], [{ pct: 40, resetsAt: RESET, checkedAt: iso(-60) }, { pct: 63.4, resetsAt: RESET, checkedAt: iso(-5) }],
     [{ pct: 100, resetsAt: iso(-60), checkedAt: iso(-3 * 24 * 60) }, { pct: 60, resetsAt: RESET, checkedAt: iso(-9) }], [{ pct: 99, resetsAt: far, checkedAt: iso(-9) }],
@@ -267,10 +268,10 @@ test("2.104.1 (i) 경계 회귀: 고른 직후 초기화 시각이 지나도 7�
   const T0 = Date.parse("2026-12-18T06:00:00Z");
   const memo = weekMemo({ pct: 63, resetsAt: new Date(T0 + 1000).toISOString(), checkedAt: new Date(T0 - 60_000).toISOString() });
   const realNow = Date.now;
-  let passed = false; // pickWeekReading 이 시각을 읽은 뒤
+  let passed = false; // newest 가 시각을 읽은 뒤
   Date.now = () => {
     if (passed) return T0 + 2000;
-    if (/pickWeekReading/.test(new Error().stack ?? "")) { passed = true; return T0; }
+    if (/at newest /.test(new Error().stack ?? "")) { passed = true; return T0; }
     return T0;
   };
   try {
@@ -278,7 +279,7 @@ test("2.104.1 (i) 경계 회귀: 고른 직후 초기화 시각이 지나도 7�
       const r = await post({ action: "claude-cap", value: 70 });
       assert.equal(r.status, 200);
       const j = (await r.json()) as { stored: string };
-      assert.ok(passed, "pickWeekReading 안에서 시계를 읽었음");
+      assert.ok(passed, "newest 안에서 시계를 읽었음");
       assert.equal(j.stored, `70@${new Date(T0 + 1000).toISOString()}`, "고른 직후 시각이 지나도 7일 대체 없음");
       assert.equal(labels[HUB_REPO][WEEKLY_CAP_LABEL], j.stored);
     });
@@ -324,7 +325,7 @@ test("2.104.0 weeklyLockLines: 초기화 시각은 Claude가 준 값 그대로(�
 });
 
 test("2.104.0 화면 값 = 저장 값: weeklyLockView 의 cap·locked 가 두 줄과 선택 칸에 그대로", () => {
-  const capRaw = capValue(70, RESET, NOW)!;
+  const capRaw = `70@${RESET}`;
   const v = weeklyLockView(capRaw, [{ pct: 72, resetsAt: RESET, checkedAt: iso(-2) }], NOW);
   assert.equal(v.cap, 70);
   assert.equal(weeklyLockLines(v).state, "현상태: 주간 허용 한도 초과로 멈춤");
