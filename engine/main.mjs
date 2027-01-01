@@ -82,21 +82,22 @@ const steps = {
      * 여기까지 만든 것을 남긴다. AI가 손을 뗄 때마다 부르니, 뒤에서 무엇이 끊겨도 만든 것은 남는다. → 올리면 안 되는 값
      * 공개 저장소의 보관함은 누구나 받을 수 있으니, 비밀값이 보이는 파일과 글은 빼고 넘긴다.
      */
+    const diff = (...out) => { git(["add", "-A"]); return git(["diff", "--cached", "--binary", base, ...mine, ...out]); }, before = diff();
     const put = (x) => {
       git(["add", "-A"]);
       const hits = scan(git(["diff", "--cached", "--unified=0", base, ...mine])), done = readJson(".orch/done.json");
-      save("work.patch", git(["diff", "--cached", "--binary", base, ...mine, ...new Set(hits.map((h) => `:(exclude,literal)${h.file}`))]));
+      save("work.patch", diff(...new Set(hits.map((h) => `:(exclude,literal)${h.file}`))));
       if (done) save("done.json", hide(done));
       save("result.json", { hits, base, more, until: r?.until, auth: r?.auth, left: null, returns: rounds, ...x });
       return hits;
     };
     if (route(answers).cardCheck && !s.more) {
-      const file = ".orch/card-check.json", c = await talk("review", cardCheckPrompt(card), file, { minutes: Math.min(PRECHECK, left("make") / 2), wrap: wrapPrompt(file) }), found = readJson(file);
+      const file = ".orch/card-check.json", c = await talk("review", cardCheckPrompt(card, s), file, { minutes: Math.min(PRECHECK, left("make") / 2), wrap: wrapPrompt(file) }), found = readJson(file);
       if (!found) return save("result.json", { until: c.until, auth: c.auth, why: "카드 점검이 안 끝남" });
       more = (found.missing ?? []).slice(0, MOST.more).map(String);
       if (found.unclear) return save("result.json", { stop: String(found.unclear), more });
     }
-    let prompt = makePrompt(card, { answers, findings: s.findings, ci: s.ci, said: s.said, more, conflict, started });
+    let prompt = makePrompt(card, { ...s, answers }, { more, conflict, started });
     const work = () => left("make") - MINUTES - FIX;   // 마지막 시험과 고치기에 쓸 것은 남겨 둔다
     let hits = [];
     for (let t; ; rounds++) {   // 프로그램이 거른 것은, 줄어드는 동안 같은 대화에서 고친다
@@ -113,6 +114,8 @@ const steps = {
     }
     if (hits.length && r.session && !r.until && !r.auth)   // 시간이 다 됐어도, 올리면 안 되는 값은 만든 AI가 이 자리에서 고치고 끝낸다
       await claude("make", againPrompt([hitText(hits)]), { resume: r.session, minutes: Math.min(FIX, left("make")) });
+    if (g && !g.stop && s.findings?.length && diff() === before)   // 고치러 왔는데 바뀐 것이 없으면, 같은 코드를 또 검수하지 않고 여쭌다
+      return put({ same: true, stop: `돌려보낸 것을 고칠 수 없었어요. ${readJson(".orch/done.json")?.summary ?? ""}\n${few(s.findings, 5).map((f) => `- 돌려보낸 것: ${String(f).split("\n")[0]}`).join("\n")}` });
     put(g && { answers: g.answers, look: g.look, open: g.open, left: hide(g.problems.filter((p) => !p.startsWith(OUTSIDE))) });
   },
 
@@ -152,6 +155,7 @@ const steps = {
     if (r.why) { await goOn(gh, n, s, { phase: "make", where: "ready", why: r.why }); return stop(); }
     if (!r.left && !r.stop) { await goOn(gh, n, s, { phase: "make", why: "만드는 시간이 다 돼 이어서 만듦", size: lines.add + lines.del }); return stop(); }
     if (r.stop || g.stop) {
+      if (r.same && s.pr) s.back = "check";   // 그대로 이어 가라고 하시면 만들지 않고 검수부터
       if (!r.stop && !done.stop) { s.answers = g.answers; s.done = done; }
       await ask(gh, n, s, r.stop || done.stop ? "stop" : "rise", `${r.stop || g.stop}${!r.stop && !done.stop && done.summary ? `\n- 만든 것: ${done.summary}` : ""}\n\n답을 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요. 그대로 이어 가려면 \`${LABEL.go}\`만 붙이면 돼요.`); return stop();
     }
@@ -183,7 +187,7 @@ const steps = {
     const seats = (id) => (had ? [Object.keys(LOOKS)] : REVIEWS[company(id)]), list = (x) => (Array.isArray(x) ? x : []), parts = had ? [{ ...had, unseen: [] }] : [];
     let who = models("review"), i = 0, passed = "", r, v;
     do {
-      r = await talk("review", (id) => reviewPrompt({ ...card, answers: s.answers }, seats(id)[i], { base, done: s.done, findings: s.round > 1 ? s.findings : [], unseen: had?.unseen }), file, { who, minutes: left("review"), wrap: wrapPrompt(file, 'findings와 notes에는 지금까지 확인한 것만, "unseen": ["아직 못 본 것"]에는 남은 것을') });
+      r = await talk("review", (id) => reviewPrompt(card, { ...s, answers: answersOf(card, s) }, seats(id)[i], { base, unseen: had?.unseen }), file, { who, minutes: left("review"), wrap: wrapPrompt(file, 'findings와 notes에는 지금까지 확인한 것만, "unseen": ["아직 못 본 것"]에는 남은 것을') });
       v = readJson(file); fs.rmSync(file, { force: true }); passed ||= r.passed; who = who.slice(who.indexOf(r.by));   // 막힌 회사는 다시 부르지 않는다
       if (!Array.isArray(v?.findings)) break;
       parts.push(v);

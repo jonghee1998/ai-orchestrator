@@ -5,6 +5,8 @@ import path from "node:path";
 import { newState } from "../state.mjs";
 import { CARD } from "./fixture.mjs";
 import { world } from "./hub.mjs";
+import { cardCheckPrompt, makePrompt, reviewPrompt } from "../prompts.mjs";
+import { parseCard } from "../card.mjs";
 
 const WORK = CARD.replace("- 보이는 것: 예, 테두리 색\n- 하는 일: 아니오", "- 보이는 것: 아니오\n- 하는 일: 예, 더하기").replace("`app/globals.css`", "`src/add.mjs`");
 const ADD = "// 1\n// 2\n// 3\nexport const add = (a, b) => a - b;\n", GOOD = ADD.replace("a - b", "a + b");
@@ -94,4 +96,17 @@ test("AI가 돈 뒤에는 그때 본 이번 주 사용량을 적는다", () => {
 test("바꿀 곳이 화면뿐이어도 이어진 시험이 파이썬이면 파이썬을 깐다", () => {
   const python = (more) => world({ body: CARD, files: { ...files, ...more }, state: at() }).step("prep").out.python;
   assert.deepEqual([python({}), python({ "tests/test_a.py": 'open("app/globals.css")\n' })], ["false", "true"]);
+});
+test("만들기, 명세 검토, 검수는 같은 재료를 받는다: 사용자의 답과 더한 예가 한쪽에만 가지 않는다", () => {
+  const { card } = parseCard("카드", CARD), s = at({ answers: card.answers, said: "그 고침은 따로 올려요", more: ["빈 값 → 0"], done: DONE });
+  for (const p of [makePrompt(card, s), cardCheckPrompt(card, s), reviewPrompt(card, s, ["works"], { base: "x" })]) assert.ok(p.includes("그 고침은 따로 올려요") && p.includes("빈 값 → 0") && p.includes(card.text));
+});
+test("고치러 와서 아무것도 안 바꿨으면 같은 코드를 또 검수하지 않고 여쭙고, 그대로 가라고 하면 검수부터 한다", () => {
+  const w = world({ ...START, state: at({ round: 2, pr: 5, findings: ["[카드의 예가 안 됨] .github/a.yml:1 안 됨"] }) });
+  w.commit({ "src/add.mjs": GOOD }, "orch/card-1");
+  const r = w.step("make", { ai: [done] }); assert.ok(r.ok, r.text);
+  assert.ok(w.step("publish", { env: { PHASE: "make" } }).ok);
+  assert.deepEqual([w.state.phase, w.state.ask.kind, w.state.back], ["ask", "stop", "check"]); assert.match(w.hub.comments.at(-1).body, /고칠 수 없었어요[^]*a\.yml:1/);
+  const x = world({ ...START, state: at({ round: 2, pr: 5, findings: ["a"] }) }); x.commit({ "src/add.mjs": ADD + "// 2\n" }, "orch/card-1");
+  x.step("make", { ai: [write("src/add.mjs", GOOD) + done] }); assert.equal(x.out("result.json").stop, undefined);   // 바꿨으면 그대로 간다
 });
