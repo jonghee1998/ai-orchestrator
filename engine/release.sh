@@ -9,6 +9,7 @@ node --test engine/test/*.test.mjs >/dev/null
 # 상황판이 읽는 카드 상태와 맞는지는 여기서만 본다. 어긋나면 허브의 scripts/card-samples.json과 card.ts를 먼저 맞춘다. 되돌릴 때는 보지 않는다.
 if [ -z "${1:-}" ]; then
   git fetch -q origin main; mkdir .hub; git archive FETCH_HEAD scripts/card-samples.mjs scripts/card-samples.json | tar -x -C .hub
+  git show FETCH_HEAD:src/lib/orch/week.js | diff -q - engine/week.mjs || { echo "주간 잠금을 읽는 파일이 상황판 것과 다름: engine/week.mjs를 허브의 src/lib/orch/week.js에 그대로 옮긴다"; exit 1; }
   ORCH="$tree/engine" node .hub/scripts/card-samples.mjs --check
 fi
 sed -i 's/@engine-next/@engine-live/' .github/workflows/next.yml engine/caller/orch.yml

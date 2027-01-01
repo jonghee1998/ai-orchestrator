@@ -15,8 +15,9 @@ import { SHIP_LOST } from "./runs.mjs";
 import { RULES } from "./secrets.mjs";
 import { NEED } from "./shots.mjs";
 import { ASKS } from "./state.mjs";
-import { CAP, REVIEWS, SEATS, company, isClaude, nameOf, usable } from "./switches.mjs";
+import { REVIEWS, SEATS, company, isClaude, nameOf, usable } from "./switches.mjs";
 import { MINUTES } from "./tests.mjs";
+import { CAP } from "./week.mjs";
 
 const time = (m) => [m >= 60 && `${Math.floor(m / 60)}시간`, m % 60 && `${m % 60}분`].filter(Boolean).join(" ");
 const times = (n) => ["", "한", "두", "세", "네", "다섯"][n] ?? n, many = (n) => ["", "하나", "둘", "셋", "넷", "다섯"][n] ?? `${n}가지`;
@@ -31,7 +32,7 @@ const QUIET = {
   "단계 설명에 말로 적음": ["SHEET", "ACTS", "LOOK", "OUTSIDE", "TEST_FILE", "MEMO_FILE", "STORE_FILE", "FIGURE_FILE", "COMMAND_MS", "RUN", "SWITCH", "SHUT"],
   "보안: 무엇을 어떤 모양으로 거르는지 알리면 피해 가기 쉬움": ["PROTECTED", "SKIP", "PASS", "READ", "AUTH"],
   "프로그램끼리 쓰는 이름과 모양이라 볼 것이 없음": ["LABEL", "PHASES", "MARK", "RE", "WORKFLOW", "BRANCH", "HUB", "API", "OUT", "HOME", "LOCKED", "BIN", "STARTED", "OK", "ENGINE_FILE", "TESTS", "KINDS", "KIND_ORDER", "ONE_THREAD", "RUNS", "PNG_MAGIC", "CHANNELS", "SOURCE", "MADE", "NUMBER", "NAMED", "UNNAMED"],
-  "잘못 읽은 값을 거르는 상한이라 평소에는 닿지 않음": ["WEEK", "MAX", "MAX_PIXELS", "UNSEEN", "ROOM"],
+  "잘못 읽은 값을 거르는 상한이라 평소에는 닿지 않음": ["WEEK", "AHEAD", "MAX", "MAX_PIXELS", "UNSEEN", "ROOM"],
   "SEATS와 usable()로 이미 나옴": ["MODELS", "NEXT"],
   "엔진 글과 코드의 크기 상한. 작업에는 쓰지 않음": ["LIMITS"],
 };

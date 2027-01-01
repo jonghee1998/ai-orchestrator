@@ -1,5 +1,7 @@
 // 상황판의 스위치와 주간 사용량 잠금. 새 일을 시작해도 되는지와 어느 모델로 할지를 여기서만 읽는다. 하던 일은 끝까지 간다.
 // 카드(desk)도, 카드 밖에서 AI를 부르는 워크플로(`run: allow`)도 여기에 묻는다.
+import { memo, read, weekly } from "./week.mjs";
+
 export const MODELS = { fable: "claude-fable-5-2", opus: "claude-opus-5-6", sonnet: "claude-sonnet-5-5", astra: "gpt-6.3-astra", sol: "gpt-6.2-sol" };
 /** 상황판 스위치의 이름(ORCH_…). 없으면 모델 이름 그대로. */
 const SWITCH = { astra: "codex", sol: "codex" };
@@ -11,9 +13,7 @@ export const SEATS = { make: "sonnet", review: "astra" };
 export const REVIEWS = { Codex: [["works", "broke"]], Claude: [["works"], ["broke"]] };
 /** 바라는 모델이 꺼져 있거나 그 회사의 한도가 찼으면 차례로 다음 것. */
 const NEXT = { fable: ["fable", "opus", "sonnet"], opus: ["opus", "sonnet"], sonnet: ["sonnet", "opus"], astra: ["astra", "opus", "sonnet"], sol: ["sol", "opus", "sonnet"] };
-/** 이번 주 잠금을 정하지 않았을 때의 %. */
-export const CAP = 50;
-const HUB = "/repos/jonghee1998/ai-orchestrator", WEEK = 8 * 864e5;
+const HUB = "/repos/jonghee1998/ai-orchestrator";
 const on = (v, d = true) => (v == null || String(v).trim() === "" ? d : ["on", "true", "1"].includes(String(v).trim().toLowerCase()));
 
 export const paused = (env = process.env) => on(env.ORCH_PAUSED, false);
@@ -26,19 +26,10 @@ export const nameOf = (id) => {
   return kind ? `${big(kind)} ${a}.${b}` : v ? `GPT-${v} ${big(x)}` : id;
 };
 
-/** 잠금 %(허브 라벨 "60@초기화 시각", 지난 주 것이면 CAP)와 저장소마다 적힌 사용량 가운데 가장 새것. */
-export function weekly(cap, memos, now = Date.now()) {
-  const soon = (t) => Number.isFinite(t) && t > now && t - now <= WEEK;
-  const [, pct, until] = /^(\d{1,3})@(\S+)$/.exec(cap ?? "") ?? [], limit = soon(Date.parse(until)) ? Number(pct) : CAP;
-  const used = memos.map((d) => /^7일 (\d{1,3}(?:\.\d)?)% · 초기화 (\S+) · 확인 (\S+)$/.exec(d ?? ""))
-    .filter((m) => m && soon(Date.parse(m[2]))).sort((a, b) => Date.parse(b[3]) - Date.parse(a[3]))[0];
-  return { limit, used: used ? Number(used[1]) : null, resetsAt: used?.[2] ?? null, shut: !!used && Number(used[1]) >= limit };
-}
-
-/** 사용량 메모(위가 읽는 글)를 이 저장소에 적는다. 못 적어도 하던 일은 그대로 간다. */
+/** 사용량 메모를 이 저장소에 적는다. 못 적어도 하던 일은 그대로 간다. */
 export async function remember(gh, week, now = Date.now()) {
   if (!week) return;
-  const name = "orch:claude-week", description = `7일 ${week.pct}% · 초기화 ${new Date(week.resetsAt).toISOString()} · 확인 ${new Date(now).toISOString()}`;
+  const name = "orch:claude-week", description = memo({ ...week, checkedAt: now });
   await gh.patch(`/labels/${encodeURIComponent(name)}`, { description }).catch((e) => (e.status === 404 ? gh.post("/labels", { name, color: "ededed", description }) : Promise.reject(e)))
     .catch((e) => console.log(`사용량 메모를 못 적음: ${e.message}`));
 }
@@ -48,7 +39,7 @@ export async function week(gh, now = Date.now()) {
   const label = (repo, name) => gh.get(`${repo}/labels/${encodeURIComponent(name)}`).then((l) => l.description, () => null);
   const list = await gh.get(`${HUB}/contents/docs/projects.json?ref=main`).then((f) => JSON.parse(Buffer.from(f.content, "base64")).projects.map((p) => `/repos/${p.repo}`), () => []);
   const [cap, ...memos] = await Promise.all([label(HUB, "orch:claude-cap"), ...[HUB, ...list].map((r) => label(r, "orch:claude-week"))]);
-  return weekly(cap, memos, now);
+  return weekly(cap, memos.map(read), now);
 }
 
 /** 새 일을 시작하면 안 되는 까닭. 없으면 null. 사용량을 못 읽으면 막지 않는다(진짜 한도는 Claude가 알려 준다). */

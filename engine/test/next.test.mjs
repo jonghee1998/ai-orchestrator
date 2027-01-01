@@ -6,7 +6,8 @@ import path from "node:path";
 import { cutFirst, goOn, track } from "../next.mjs";
 import { talk } from "../claude.mjs";
 import { newState, readState } from "../state.mjs";
-import { MODELS, allow, closed, models, nameOf, remember, weekly } from "../switches.mjs";
+import { MODELS, allow, closed, models, nameOf, remember } from "../switches.mjs";
+import { read, weekly } from "../week.mjs";
 import { decideGate } from "../../scripts/orch/gate.mjs";
 import { failures, runners } from "../tests.mjs";
 
@@ -59,9 +60,11 @@ test("실패한 시험을 이름으로 하나씩 센다", () => {
 });
 test("상황판 스위치와 주간 잠금", async () => {
   const cap = "60@2026-12-31T15:00:00.000Z", memo = (p, at) => `7일 ${p}% · ${WEEK} · 확인 ${at}`;
-  assert.deepEqual(weekly(cap, [memo(61, "2026-12-26T06:44:18.634Z"), memo(28, "2026-12-25T06:00:00.000Z"), null], NOW), { limit: 60, used: 61, resetsAt: "2026-12-31T15:00:00.000Z", shut: true });
-  assert.equal(weekly(cap, [memo(51, "2026-12-26T06:44:18.634Z")], NOW).shut, false);
-  assert.equal(weekly("60@2026-12-24T15:00:00.000Z", [memo(51, "2026-12-26T06:44:18.634Z")], NOW).shut, true);   // 지난 주 잠금은 50%로
+  const week = (c, ...memos) => weekly(c, memos.map(read), NOW);
+  assert.deepEqual(week(cap, memo(61, "2026-12-26T06:44:18.634Z"), memo(28, "2026-12-25T06:00:00.000Z"), null), { limit: 60, until: "2026-12-31T15:00:00.000Z", used: 61, resetsAt: "2026-12-31T15:00:00.000Z", shut: true });
+  assert.equal(week("75@2026-12-31T15:00:00.000Z").limit, 75);
+  assert.equal(week(cap, memo(51, "2026-12-26T06:44:18.634Z")).shut, false);
+  assert.equal(week("60@2026-12-24T15:00:00.000Z", memo(51, "2026-12-26T06:44:18.634Z")).shut, true);   // 지난 주 잠금은 50%로
   const off = { ORCH_OPUS: "off", ORCH_SONNET: "false" };
   const seat = (k, e) => models(k, e).map((id) => Object.keys(MODELS).find((m) => MODELS[m] === id)).join(" ");
   assert.deepEqual([{}, { ORCH_SONNET: "off" }, { ORCH_OPUS: "off" }, off].map((e) => seat("make", e)), ["sonnet opus", "opus", "sonnet", "sonnet"]);
