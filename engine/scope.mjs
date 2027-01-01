@@ -15,7 +15,8 @@ export const mark = (k) => "①②③④"[k - 1];
 export const EXAMPLES = {
   바뀜: { what: "바뀌어야 하는 것. 꼭 그 경계인 값을 넣는다" },
   "없을 때": { what: "값이 없거나, 못 읽거나, 일부만 되거나, 끊긴 뒤 다시 돌 때", need: (a) => a.do },
-  그대로: { what: "전과 같아야 하는 것", need: () => true },
+  그대로: { what: "카드가 전과 같다고 적은 것" },
+  "다른 곳": { what: `${mark(2)}에서 찾은, 바꾼 것을 같이 쓰는 파일 하나. 옛 코드와 새 코드에 같은 값을 넣은 결과를 적고, 어긋나면 고친다. 하나도 없으면 무엇으로 찾았는지`, need: () => true },
 };
 export const needed = (answers) => Object.keys(EXAMPLES).filter((k) => EXAMPLES[k].need?.(answers));
 

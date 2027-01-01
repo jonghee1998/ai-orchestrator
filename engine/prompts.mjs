@@ -29,7 +29,7 @@ export function makePrompt(card, s, { more = s.more, conflict = false, started =
 ${answers.see ? "- 보이는 것이 바뀌니, 자동 검사(`npm run screens`)가 찍는 사진에 바뀐 모습이 나와야 한다. 사용자는 그 사진만 보고 정한다. 지금 찍는 장면에 안 나오면 장면과 가짜 자료를 더한다. 바꾼 화면은 직접 열어 사진을 찍어 본다(크롬이 깔려 있다. 화면 서버는 확인 프로그램 안에서 띄우고 끈다. 이 저장소로 화면을 띄울 수 없으면 건너뛴다. 임시 파일은 `.orch/`에).\n" : ""}- 커밋·푸시·PR은 프로그램이 한다.
 
 ## 낼 것
-\`.orch/done.json\`을 쓴다. examples에는 기준 5의 ${mark(1)}에서 뽑은 조건마다 하나씩, 실제로 돌려 적는다. 짜기 전에 이 목록부터 세우고, 이어서 하거나 고치러 온 때에도 모두 적는다. 종류는 셋이고 ${needed(answers).map((k) => `'${k}'`).join("와 ")}는 하나는 꼭 있어야 한다.
+\`.orch/done.json\`을 쓴다. examples에는 기준 5의 ${mark(1)}에서 뽑은 조건마다, ${mark(2)}에서 찾은 다른 곳마다 하나씩, 실제로 돌려 적는다. 짜기 전에 이 목록부터 세우고, 이어서 하거나 고치러 온 때에도 모두 적는다. 꼭 하나씩 있어야 하는 종류: ${needed(answers).map((k) => `'${k}'`).join(", ")}.
 ${list(Object.entries(EXAMPLES).map(([k, e]) => `${k}: ${e.what}`))}
 {"stop": null 또는 "기준 2의 여쭐 것 하나",
  "answers": {${QUESTIONS.map((q) => `"${q.key}": ${!!answers[q.key]}`).join(", ")}}  // 만들어 보니 '예'가 맞으면 true로. ${ASKS},

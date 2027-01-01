@@ -30,7 +30,7 @@ function repo() {
 }
 const card = (paths, answers) => ({ paths, answers: { ...NO, ...answers }, examples: [{ kind: "바뀜" }] });
 const ex = (kind) => ({ kind, example: "e", input: "1", result: "2" });
-const DONE = { examples: [ex("바뀜"), ex("그대로"), ex("없을 때")] };
+const DONE = { examples: [ex("바뀜"), ex("다른 곳"), ex("없을 때")] };
 const go = (r, c, done = DONE, o) => { const g = gate({ card: c, answers: c.answers, done, base: r.base, cwd: r.cwd, ...o }); return { ...g, problems: g.problems.map(say) }; };
 
 test("카드대로 만든 일은 지나간다", () => {
@@ -65,8 +65,8 @@ test("돌려 본 결과가 없으면 돌려준다", () => {
   const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => b + a;\n"); const c = card(["src/add.mjs"], { do: true });
   assert.match(go(r, c, null).problems.join(), /done\.json/);
   assert.match(go(r, c, { examples: [{ ...ex("바뀜"), result: " " }] }).problems.join(), /결과가 빈 것/);
-  assert.match(go(r, c, { examples: [ex("바뀜"), ex("그대로")] }).problems.join(), /없을 때/);
-  assert.deepEqual(go(r, card(["src/add.mjs"], {}), { examples: [ex("바뀜"), ex("그대로")] }).problems, []);
+  assert.match(go(r, c, { examples: [ex("바뀜"), ex("다른 곳")] }).problems.join(), /없을 때/);
+  assert.deepEqual(go(r, card(["src/add.mjs"], {}), { examples: [ex("바뀜"), ex("다른 곳")] }).problems, []);
 });
 test("새 테스트는 정한 수까지만", () => {
   const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => b + a;\n");
@@ -82,7 +82,7 @@ test("저장 모양이 바뀌면 여쭌다", () => {
 });
 test("보이는 것만이라던 일이 겉만 바뀐 게 아니면 검수로 보낸다", () => {
   const r = repo(); r.put("src/ui.css", "a { color: blue }\n"); const c = card(["src/ui.css", "src/add.mjs"], { see: true });
-  const only = { examples: [ex("바뀜"), ex("그대로")] };
+  const only = { examples: [ex("바뀜"), ex("다른 곳")] };
   assert.equal(go(r, c, only).answers.do, false);
   r.put("src/add.mjs", "export const add = (a, b) => b + a;\n");
   assert.equal(go(r, c, only).answers.do, true);
@@ -95,7 +95,7 @@ test("만드는 AI는 네 답을 예로만 바꾼다", () => {
 test("카드의 예는 수로 센다: 이름을 달리 적었다고 되돌리지 않고, 빠지면 되돌린다", () => {
   const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => b + a;\n");
   const c = { ...card(["src/add.mjs"], { do: true }), examples: [{ kind: "바뀜" }, { kind: "바뀜" }, { kind: "없을 때" }] }, told = (...k) => go(r, c, { examples: k.map(ex) }).problems;
-  assert.deepEqual(told("바뀜", "없을 때", "그대로"), []); assert.match(told("없을 때", "그대로")[0], /예 3개를.*지금 2개/);
+  assert.deepEqual(told("바뀜", "없을 때", "다른 곳"), []); assert.match(told("없을 때", "다른 곳")[0], /예 3개를.*지금 2개/);
 });
 test("만들기, 검수, 명세 점검은 같은 기준을 한 번씩 받고, 시킨 것과 거르는 것이 같다", () => {
   const { card: c } = parseCard("[카드] 시험", CARD), s = { answers: { ...NO, do: true } }, all = Object.keys(CHECKS).map(Number), count = (t, x) => t.split(x).length - 1;
@@ -104,7 +104,7 @@ test("만들기, 검수, 명세 점검은 같은 기준을 한 번씩 받고, �
   for (const [who, l] of Object.entries(REVIEWS)) assert.deepEqual(l.flat().sort(), all, `${who}: 아무도 안 보는 것이 있음`);
   const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => b + a;\n"); r.put("x.txt", "a");
   const told = go(r, card(["src/add.mjs"], { do: true }), { examples: [ex("바뀜")] }).problems.join("\n");   // 빠뜨리면 만들 때 들은 말 그대로 돌려받는다
-  for (const t of [make, told]) for (const w of [EXAMPLES["없을 때"].what, EXAMPLES["그대로"].what, ...PROTECTED]) assert.ok(t.includes(w), w);
+  for (const t of [make, told]) for (const w of [EXAMPLES["없을 때"].what, EXAMPLES["다른 곳"].what, ...PROTECTED]) assert.ok(t.includes(w), w);
 });
 test("카드와 실제가 다르면 멈춘다", () => { const r = repo(); assert.equal(go(r, card(["src/add.mjs"], { do: true }), { stop: "지금 값이 달라요" }).stop, "지금 값이 달라요"); });
 test("비밀값과 개인정보를 찾고, 값은 돌려주지 않는다", () => {
