@@ -11,7 +11,7 @@ const NOW = Date.parse("2026-12-26T23:00:00Z"), at = (h) => NOW / 1000 + h * 360
 const started = { type: "thread.started", thread_id: "t1" }, failed = (message) => [started, { type: "turn.failed", error: { message } }];
 
 test("Codex 실행 기록: 한도, 로그인, 그 밖의 실패, 시간이 다 됨을 가른다", () => {
-  assert.deepEqual(readRun([started, { type: "turn.completed", usage: { input_tokens: 5, output_tokens: 2 } }], 0), { ok: true, session: "t1", shut: "", tokens: 7 });
+  assert.deepEqual(readRun([started, { type: "turn.completed", usage: { input_tokens: 5, cached_input_tokens: 4, output_tokens: 2 } }], 0), { ok: true, session: "t1", shut: "", tokens: 7, again: 4 });
   assert.equal(readRun(failed("You've hit your usage limit. Try again at 8:40 AM."), 1).shut, "사용량 한도");
   assert.equal(readRun(failed("unexpected status 401 Unauthorized"), 1).shut, "로그인 안 됨");
   assert.equal(readRun([], 1).shut, "실행 실패");
