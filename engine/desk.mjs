@@ -60,8 +60,8 @@ export const ACTS = {
   async start(gh, c, { now }) {
     const { card, problems } = parseCard(c.issue.title, c.issue.body);
     const s = !c.state || ["done", "cancelled"].includes(c.state.phase) ? { ...newState(now), comment: c.state?.comment } : c.state;   // 다시 연 카드는 처음부터
-    if (problems.length) return ask(gh, c.n, s, "card", `카드에 고칠 곳이 있어 시작하지 않았어요.\n${problems.map((p) => `- ${p}`).join("\n")}\n\n고친 뒤 \`${LABEL.go}\`를 붙여 주세요.`);
-    if (route(card.answers).askBefore && !s.ok.before) return ask(gh, c.n, s, "before", `저장된 것의 모양이 바뀌는 일이라 만들기 전에 여쭤요.\n- 되돌리는 법: ${card.why.store}\n\n이대로 좋으면 \`${LABEL.go}\`를 붙여 주세요.`);
+    if (problems.length) return ask(gh, c.n, s, "card", `카드에 고칠 곳이 있어 시작하지 않았어요.\n${problems.map((p) => `- ${p}`).join("\n")}`);
+    if (route(card.answers).askBefore && !s.ok.before) return ask(gh, c.n, s, "before", `저장된 것의 모양이 바뀌는 일이라 만들기 전에 여쭤요.\n- 되돌리는 법: ${card.why.store}`);
     const why = await closed(gh, process.env, now);
     if (why) {   // 라벨은 그대로 두어, 풀리면 다음에 깨어날 때 저절로 시작한다
       return s.log.at(-1) === why ? undefined : saveState(gh, c.n, note(pause(s, now), why));

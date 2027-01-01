@@ -50,7 +50,7 @@ test("Codex가 막혀 Claude가 검수하면 둘이 나눠 보고, 하나만 끝
   let r = w.step("review", { env: { WHO: "1" }, ai: [verdict({ notes: ["됨"] }), verdict({ findings: [one] })] });
   assert.equal(r.calls, 2, r.text); assert.deepEqual([w.out("result.json").end, w.out("result.json").verdict], ["done", { findings: [one], notes: ["됨"], unseen: [], by: "Opus 5.6 2개(Codex 로그인 안 됨)" }]);
   r = w.step("review", { env: { WHO: "1" }, ai: [verdict({}), `console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${Math.round(Date.now() / 1000) + 3600} } })); process.exit(0);`] });
-  const { verdict: half, end, until } = w.out("result.json"); assert.deepEqual([half.unseen.length, end, !!until], [1, "limit", true], r.text); assert.match(half.unseen[0], /망가졌는지/);
+  const { verdict: half, end, until } = w.out("result.json"); assert.deepEqual([half.unseen.length, end, !!until], [3, "limit", true], r.text); assert.match(half.unseen[0], /망가짐/);   // 둘째 검수가 맡았던 것 셋
   const x = world({ ...START, state: at({ phase: "check", sha: "x", done: DONE, answers: { see: false, do: true, store: false, risk: false }, verdict: half }) });
   r = x.step("review", { env: { WHO: "1" }, ai: [verdict({ findings: [one] })] });
   assert.equal(r.calls, 1, r.text); assert.deepEqual([x.out("result.json").end, x.out("result.json").verdict.findings], ["done", [one]]);

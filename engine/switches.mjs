@@ -9,8 +9,8 @@ export const isClaude = (id) => id.startsWith("claude-");
 export const company = (id) => (isClaude(id) ? "Claude" : "Codex");
 /** 카드의 자리마다 바라는 모델. 자리 이름은 claude.mjs의 MODES와 같다. review는 만들기 전에 명세를 보는 일도 한다. */
 export const SEATS = { make: "sonnet", review: "astra" };
-/** 어느 회사의 AI가 검수하면 몇 개가 무엇을 보나. 묶음 하나가 검수 하나이고, 안의 이름은 scope.mjs의 LOOKS. */
-export const REVIEWS = { Codex: [["works", "broke"]], Claude: [["works"], ["broke"]] };
+/** 어느 회사의 AI가 검수하면 몇 개가 무엇을 보나. 묶음 하나가 검수 하나이고, 안의 번호는 scope.mjs의 CHECKS. */
+export const REVIEWS = { Codex: [[1, 2, 3, 4]], Claude: [[1], [2, 3, 4]] };
 /** 바라는 모델이 꺼져 있거나 그 회사의 한도가 찼으면 차례로 다음 것. */
 const NEXT = { fable: ["fable", "opus", "sonnet"], opus: ["opus", "sonnet"], sonnet: ["sonnet", "opus"], astra: ["astra", "opus", "sonnet"] };
 const HUB = "/repos/jonghee1998/ai-orchestrator";

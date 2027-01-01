@@ -1,5 +1,5 @@
 // 할 일 카드(다섯 칸) 읽기. 글이 곧 카드이고, 빠진 칸이 있으면 시작하지 않고 무엇이 빠졌는지 알린다.
-import { MOST, QUESTIONS } from "./scope.mjs";
+import { EXAMPLES, MOST, QUESTIONS } from "./scope.mjs";
 
 export const HEADS = ["무엇을", "지금 → 바뀐 뒤", "네 답", "바꿀 곳", "그대로 둘 것"];
 const norm = (s) => s.replace(/\s|→|->/g, "");
@@ -15,12 +15,11 @@ function sections(body) {
 }
 const items = (lines) => (lines ?? []).filter((l) => /^\s*[-*]\s+\S/.test(l)).map((l) => l.replace(/^\s*[-*]\s+/, "").trim());
 
-/** 예 한 줄: "없을 때: 지금 → 뒤". 앞말이 없으면 고칠 경우. */
+/** 예 한 줄: "없을 때: 지금 → 뒤". 앞말(예의 종류)이 없으면 바뀌는 것. */
 function example(text) {
-  const missing = /^없을 때\s*[:：]\s*/.exec(text);
-  const t = missing ? text.slice(missing[0].length) : text;
-  const [now, ...after] = t.split(/\s*(?:→|->)\s*/);
-  return { kind: missing ? "없을 때" : "바뀜", now: now.trim(), after: after.join(" → ").trim(), text };
+  const [all, kind] = new RegExp(`^(${Object.keys(EXAMPLES).join("|")})\\s*[:：]\\s*`).exec(text) ?? ["", "바뀜"];
+  const [now, ...after] = text.slice(all.length).split(/\s*(?:→|->)\s*/);
+  return { kind, now: now.trim(), after: after.join(" → ").trim(), text };
 }
 
 /** → { card, problems }. problems가 있으면 시작하지 않는다. */

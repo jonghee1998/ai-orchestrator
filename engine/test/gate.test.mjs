@@ -6,6 +6,11 @@ import path from "node:path";
 import { gate, git, lay, restore } from "../gate.mjs";
 import { linked, runTests, tail } from "../tests.mjs";
 import { say } from "../next.mjs";
+import { parseCard } from "../card.mjs";
+import { cardCheckPrompt, makePrompt, reviewPrompt } from "../prompts.mjs";
+import { CHECKS, EXAMPLES, PROTECTED } from "../scope.mjs";
+import { REVIEWS } from "../switches.mjs";
+import { CARD } from "./fixture.mjs";
 import { RULES, hide, hideLines, scan, spots } from "../secrets.mjs";
 
 const NO = { see: false, do: false, store: false, risk: false };
@@ -91,6 +96,15 @@ test("카드의 예는 수로 센다: 이름을 달리 적었다고 되돌리지
   const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => b + a;\n");
   const c = { ...card(["src/add.mjs"], { do: true }), examples: [{ kind: "바뀜" }, { kind: "바뀜" }, { kind: "없을 때" }] }, told = (...k) => go(r, c, { examples: k.map(ex) }).problems;
   assert.deepEqual(told("바뀜", "없을 때", "그대로"), []); assert.match(told("없을 때", "그대로")[0], /예 3개를.*지금 2개/);
+});
+test("만들기, 검수, 명세 점검은 같은 기준을 한 번씩 받고, 시킨 것과 거르는 것이 같다", () => {
+  const { card: c } = parseCard("[카드] 시험", CARD), s = { answers: { ...NO, do: true } }, all = Object.keys(CHECKS).map(Number), count = (t, x) => t.split(x).length - 1;
+  const make = makePrompt(c, s), texts = [make, cardCheckPrompt(c, s), ...Object.values(REVIEWS).flat().map((l) => reviewPrompt(c, s, l, { base: "a" }))];
+  for (const t of texts) for (const k of all) assert.equal(count(t, CHECKS[k].how), 1, `${k}: ${t.slice(0, 40)}`);
+  for (const [who, l] of Object.entries(REVIEWS)) assert.deepEqual(l.flat().sort(), all, `${who}: 아무도 안 보는 것이 있음`);
+  const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => b + a;\n"); r.put("x.txt", "a");
+  const told = go(r, card(["src/add.mjs"], { do: true }), { examples: [ex("바뀜")] }).problems.join("\n");   // 빠뜨리면 만들 때 들은 말 그대로 돌려받는다
+  for (const t of [make, told]) for (const w of [EXAMPLES["없을 때"].what, EXAMPLES["그대로"].what, ...PROTECTED]) assert.ok(t.includes(w), w);
 });
 test("카드와 실제가 다르면 멈춘다", () => { const r = repo(); assert.equal(go(r, card(["src/add.mjs"], { do: true }), { stop: "지금 값이 달라요" }).stop, "지금 값이 달라요"); });
 test("비밀값과 개인정보를 찾고, 값은 돌려주지 않는다", () => {

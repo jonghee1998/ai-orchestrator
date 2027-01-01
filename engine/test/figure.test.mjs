@@ -39,8 +39,8 @@ test("엔진 값을 바꾸면 그림이 따라 바뀐다", () => {
 });
 test("엔진에 생긴 것이 그림에 없으면 멈춘다", () => {
   for (const [file, from, to] of [
-    ["scope.mjs", "askMerge: !!a.risk,", "askMerge: !!a.risk, askLegal: false,"], ["scope.mjs", '{ key: "risk"', '{ key: "speed", name: "빠르기", ask: "" },\n  { key: "risk"'], ["scope.mjs", '4: "네 답', '5: "새 까닭", 4: "네 답'],
-    ["state.mjs", '"final"];', '"final", "late"];'], ["card.mjs", '"그대로 둘 것"]', '"그대로 둘 것", "마감"]'],
+    ["scope.mjs", "askMerge: !!a.risk,", "askMerge: !!a.risk, askLegal: false,"], ["scope.mjs", '{ key: "risk"', '{ key: "speed", name: "빠르기", ask: "" },\n  { key: "risk"'], ["scope.mjs", '4: { name:', '5: { name: "새 까닭", how: "" },\n  4: { name:'], ["scope.mjs", '그대로: { what:', '느림: { what: "" },\n  그대로: { what:'],
+    ["state.mjs", 'final: "좋으면" }', 'final: "좋으면", late: "" }'], ["card.mjs", '"그대로 둘 것"]', '"그대로 둘 것", "마감"]'],
     ["next.mjs", "export const STUCK = 2;", "export const STUCK = 2, LATE = 3;"], ["photos.mjs", "const rank", "const TOO_MANY = 4;\nconst rank"], ["next.mjs", '"gone", "lost"]', '"gone", "lost", "sleep"]'], ["pixels.mjs", "UNSEEN", "FAINT"],
     ["switches.mjs", 'review: "astra" }', 'review: "astra", plan: "opus" }'], ["claude.mjs", "\n  review: {", "\n  plan: { allow: [], deny: [] },\n  review: {"],
   ]) assert.throws(() => after(file, from, to), /구조 그림/, `${file}: ${to}`);

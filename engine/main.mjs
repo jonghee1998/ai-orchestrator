@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { github } from "./gh.mjs";
 import { parseCard } from "./card.mjs";
-import { LOOKS, MOST, REASONS, needsReview, route } from "./scope.mjs";
+import { CHECKS, MOST, needsReview, route } from "./scope.mjs";
 import { PRECHECK, left, startClock, talk } from "./claude.mjs";
 import { mask } from "./codex.mjs";
 import { OUT, pay, spentOf } from "./meter.mjs";
@@ -150,7 +150,7 @@ const steps = {
     const g = gate({ card, answers: before, done, base, tests: false });
     restore(base, g.outside);
     const hits = scan(git(["diff", "--cached", "--unified=0", base]));
-    if (hits.length) return ask(gh, n, s, "stop", `비밀값이나 개인정보처럼 보이는 것이 있어 올리지 않았어요: ${hitWords(hits)}\n\n어떻게 할지 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요.`);
+    if (hits.length) return ask(gh, n, s, "stop", `비밀값이나 개인정보처럼 보이는 것이 있어 올리지 않았어요: ${hitWords(hits)}`, LABEL.human, { go: "그대로 다시 만들려면" });
     const files = git(["diff", "--cached", "--name-only", base]).split("\n").filter(Boolean);
     if (files.length) {
       commit();
@@ -164,7 +164,7 @@ const steps = {
     if (!await take(gh, n, s, r && { ...r, left: count ? r.left.map(say) : null }, { phase: "make", name: "만들기", size: lines.add + lines.del })) return;
     if (g.stop) {
       s.answers = g.answers; s.done = done;
-      return ask(gh, n, s, "rise", `${g.stop}${done.summary ? `\n- 만든 것: ${done.summary}` : ""}\n\n답을 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요. 그대로 이어 가려면 \`${LABEL.go}\`만 붙이면 돼요.`);
+      return ask(gh, n, s, "rise", `${g.stop}${done.summary ? `\n- 만든 것: ${done.summary}` : ""}`);
     }
     if (both.length) { s.findings = both.map((f) => ({ kind: "main과 겹침", text: `${f}: 그사이 main이 바뀌어 겹쳤음. 둘 다 살려 푼다` })); return goOn(gh, n, s, { phase: "make", where: "both", why: "그사이 바뀐 main과 겹친 곳을 풀러 감", left: both }); }
     passed(s, "make", "gate", "lost", "both"); closeLook(card, s);
@@ -188,7 +188,7 @@ const steps = {
     fs.mkdirSync(".orch", { recursive: true });
     const file = ".orch/verdict.json", had = s.verdict;   // 앞서 본 데까지는 다시 보지 않는다
     if (whole(had)) return;
-    const seats = (id) => (had ? [Object.keys(LOOKS)] : REVIEWS[company(id)]), list = (x) => (Array.isArray(x) ? x : []), parts = had ? [{ ...had, unseen: [] }] : [];
+    const seats = (id) => (had ? [Object.keys(CHECKS)] : REVIEWS[company(id)]), list = (x) => (Array.isArray(x) ? x : []), parts = had ? [{ ...had, unseen: [] }] : [];
     let who = models("review"), i = 0, passed = "", r, v;
     do {
       r = await talk("review", (id) => reviewPrompt(card, { ...s, answers: answersOf(card, s) }, seats(id)[i], { base, unseen: had?.unseen }), file, { who, minutes: left("review"), wrap: wrapPrompt(file, 'findings와 notes에는 지금까지 확인한 것만, "unseen": ["아직 못 본 것"]에는 남은 것을') });
@@ -196,7 +196,7 @@ const steps = {
       if (!Array.isArray(v?.findings)) break;
       parts.push(v);
     } while (++i < seats(r.by).length);
-    const after = had ? [] : seats(r.by).slice(i).flat().map((k) => LOOKS[k]);   // 차례가 안 온 것
+    const after = had ? [] : seats(r.by).slice(i).flat().map((k) => CHECKS[k].name);   // 차례가 안 온 것
     const verdict = i ? { findings: parts.flatMap((p) => list(p.findings)), notes: parts.flatMap((p) => list(p.notes)), unseen: [...parts.flatMap((p) => list(p.unseen)), ...after].map(String), by: `${nameOf(r.by)}${i > 1 ? ` ${i}개` : ""}${passed ? `(${passed})` : ""}` } : null;
     save("result.json", { verdict, ...(whole(verdict) ? { end: "done" } : { end: r.end === "done" ? "more" : r.end, why: r.end === "done" ? "아직 못 본 것이 있음" : r.why, until: r.until, who: company(r.by) }) });
   },
@@ -211,8 +211,8 @@ const steps = {
     if (got?.verdict) s.verdict = got.verdict;
     const verdict = need ? s.verdict : { findings: [], notes: [], unseen: [] };
     if (!whole(verdict)) return take(gh, n, s, got && { ...got, left: verdict?.unseen }, { phase: "check", name: "검수" });
-    const findings = verdict.findings.filter((f) => REASONS[f?.reason]).map((f) => ({ kind: REASONS[f.reason], text: `${f.where ?? ""} ${f.what}` }));
-    s.notes = [...(s.notes ?? []), ...(verdict.notes ?? []), ...verdict.findings.filter((f) => !REASONS[f?.reason]).map((f) => f?.what)].filter(Boolean).map((x) => String(x).slice(0, 300)).slice(-12);
+    const findings = verdict.findings.filter((f) => CHECKS[f?.reason]).map((f) => ({ kind: CHECKS[f.reason].name, text: `${f.where ?? ""} ${f.what}` }));
+    s.notes = [...(s.notes ?? []), ...(verdict.notes ?? []), ...verdict.findings.filter((f) => !CHECKS[f?.reason]).map((f) => f?.what)].filter(Boolean).map((x) => String(x).slice(0, 300)).slice(-12);
     const ci = await waitCi(gh, s, findings.length ? 0 : end), failed = ci.ok === false;   // 돌려보낼 것이 있으면 자동 검사를 기다리지 않는다
     if (findings.length && ci.open && ci.run) await gh.stop(ci.run).catch(() => null);
     if (!findings.length && ci.moved) return moved(gh, s);
@@ -245,7 +245,7 @@ const steps = {
         if (pr.merged) s.merged = pr.merge_commit_sha;   // 합쳐졌는데 답만 못 받았다
         else if (again || pr.mergeable === false) {
           if ((await gh.get("/git/ref/heads/main")).object.sha !== s.base) return moved(gh, s);
-          s.back = "settle"; return ask(gh, n, s, "stop", `GitHub가 합치기를 거절했어요: ${e.message}\n\n막는 것을 풀고 \`${LABEL.go}\`를 붙여 주세요.`);   // main이 그대로면 다시 내도 같다
+          s.back = "settle"; return ask(gh, n, s, "stop", `GitHub가 합치기를 거절했어요: ${e.message}`, LABEL.human, { go: "막는 것을 푼 뒤 다시 합치려면" });   // main이 그대로면 다시 내도 같다
         }
       }
     }
@@ -263,7 +263,7 @@ async function ship(gh, s, end) {
   if (r.open) return goOn(gh, n, s, { phase: "settle", where: "ship", why: r.open, size: r.size });
   if (!r.ok) {
     const bad = r.all.filter((x) => x.done && !x.ok); s.back = "settle"; s.again = bad.flatMap((x) => x.run ?? []);
-    return ask(gh, n, s, "stop", `${r.lost ? `합쳤는데 배포를 확인하지 못했어요. ${SHIP_LOST}분이 지나도 안 보임: ${r.lost.join(", ")}` : `합쳤는데 배포가 실패했어요: ${bad.map((x) => x.name).join(", ")}`}${bad.map((x) => `\n- ${x.name}: ${x.url}`).join("")}\n\n실패한 배포를 다시 돌리고 확인하려면 \`${LABEL.go}\`, 코드를 고쳐야 하면 댓글로 적고 \`${LABEL.go}\`, 이대로 끝내려면 \`${LABEL.cancel}\`. 합친 것은 그대로 있어요.`);
+    return ask(gh, n, s, "stop", `${r.lost ? `합쳤는데 배포를 확인하지 못했어요. ${SHIP_LOST}분이 지나도 안 보임: ${r.lost.join(", ")}` : `합쳤는데 배포가 실패했어요: ${bad.map((x) => x.name).join(", ")}`}${bad.map((x) => `\n- ${x.name}: ${x.url}`).join("")}\n\n합친 것은 그만두어도 그대로 있어요.`, LABEL.human, { go: "실패한 배포를 다시 돌리고 확인하려면" });
   }
   Object.assign(s, { phase: "done", end: Date.now() });
   note(s, r.all.length ? `배포 초록: ${r.all.map((x) => x.name).join(", ")}` : "배포할 것이 없는 변경");

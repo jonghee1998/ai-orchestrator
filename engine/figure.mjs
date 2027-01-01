@@ -10,7 +10,7 @@ import { LOST_MS } from "./desk.mjs";
 import { PRICE } from "./meter.mjs";
 import { BIG, CI_WAIT, STUCK, WHERES } from "./next.mjs";
 import { KEEP, SHOW } from "./photos.mjs";
-import { LOOKS, MOST, QUESTIONS, REASONS, STORE, route } from "./scope.mjs";
+import { CHECKS, EXAMPLES, MOST, QUESTIONS, STORE, needed as must, route } from "./scope.mjs";
 import { SHIP_LOST } from "./runs.mjs";
 import { RULES } from "./secrets.mjs";
 import { NEED } from "./shots.mjs";
@@ -29,7 +29,7 @@ export function match(what, engine, told) {
 
 /** 그림에 값을 쓰지 않는 엔진 값과 그 까닭. 엔진에 대문자 이름의 값이 새로 생기면 위에서 가져다 설명하거나 여기에 까닭을 적어야 한다. */
 const QUIET = {
-  "단계 설명에 말로 적음": ["SHEET", "ACTS", "LOOK", "OUTSIDE", "TEST_FILE", "MEMO_FILE", "STORE_FILE", "FIGURE_FILE", "COMMAND_MS", "RUN", "SWITCH", "SHUT", "SAID", "ENDS", "KEY"],
+  "단계 설명에 말로 적음": ["SHEET", "ACTS", "LOOK", "OUTSIDE", "TEST_FILE", "MEMO_FILE", "STORE_FILE", "FIGURE_FILE", "COMMAND_MS", "RUN", "SWITCH", "SHUT", "SAID", "ENDS", "KEY", "BEYOND", "GO"],
   "보안: 무엇을 어떤 모양으로 거르는지 알리면 피해 가기 쉬움": ["PROTECTED", "SKIP", "PASS", "READ", "AUTH"],
   "프로그램끼리 쓰는 이름과 모양이라 볼 것이 없음": ["LABEL", "PHASES", "MARK", "RE", "WORKFLOW", "BRANCH", "HUB", "API", "OUT", "HOME", "LOCKED", "BIN", "STARTED", "OK", "ENGINE_FILE", "TESTS", "KINDS", "ONE_THREAD", "RUNS", "PNG_MAGIC", "CHANNELS", "SOURCE", "MADE", "NUMBER", "NAMED", "UNNAMED"],
   "잘못 읽은 값을 거르는 상한이라 평소에는 닿지 않음": ["WEEK", "AHEAD", "MAX", "MAX_PIXELS", "UNSEEN", "ROOM", "LAST"],
@@ -83,7 +83,7 @@ const FIELDS = {
   "바꿀 곳": ["변경 범위", "바꿀 파일"], "그대로 둘 것": ["유지 사항", "그대로 둘 것"],
 };
 const RETURNS = { 1: "완료 조건 미충족", 2: "기존 기능 손상", 3: "돈·삭제·비밀값 위험", 4: "변경 유형 오류" };
-const SEEN = { works: "완료 조건이 실제로 충족되는지", broke: "기존 기능이 망가지지 않았는지" };
+const SHOWN = { 바뀜: "바뀌어야 하는 경우", "없을 때": "값이 없거나 일부만 된 경우", 그대로: "전과 같아야 하는 경우" };
 /** 끝나지 않아 이어 가는 경우와 이어 가는 방법. */
 const AGAIN = {
   make: "구현 시간이 다 됨: 만든 데까지 저장하고 이어서 구현", check: "검수 시간이 다 됨: 못 본 부분만 이어서 검수", gate: "사전 검사에서 남은 문제: 그 문제를 갖고 구현으로",
@@ -115,18 +115,18 @@ function steps() {
       stuck: "승인할 때까지 구현하지 않고 대기" },
     precheck: { who: "ai", name: "명세 검토", sub: "누락 조건 확인", by: `${maker("review")} (${APART})`,
       rules: [`명세대로 구현하면 틀릴 경우를 찾아 완료 조건을 최대 ${MOST.more}개 추가`, "코드는 수정하지 않음", `최대 ${time(PRECHECK)}`, `모델: ${uses("review")}`],
-      stuck: "명세가 두 가지로 해석되면 멈추고 질문" },
+      stuck: "명세가 두 가지로 해석되거나 명세에 없는 일까지 해야 하면 멈추고 질문" },
     make: { who: "ai", name: "구현", sub: "AI 하나가 처음부터 끝까지", by: `${maker("make")} 1개`, asks: ["stop"], jobs: ["make"],
       rules: [`모델: ${uses("make")}`, "명세에 적힌 것만 변경. 명세에 없는 드문 경우는 다루지 않음", "명세의 '지금'이 실제와 같은지, 새 코드가 읽을 데이터가 올리는 순간 이미 있는지 먼저 확인", "사용자의 답이 명세와 다르면 답을 따름", `새 테스트는 ${TYPES.do.name} ${only("do").maxTests}개, ${TYPES.risk.name} ${only("risk").maxTests}개까지. ${TYPES.store.name}이면 ${only("store").maxTests}개 추가`, "화면 변경은 화면을 띄워 직접 확인", "문서는 문서 작업일 때만 수정", "확인하지 못한 값은 숫자 대신 '확인하지 못했어요'로 표시", `한 번에 최대 ${time(JOB.make)}. 넘으면 만든 데까지 저장하고 이어서 진행`],
-      stuck: ["명세가 실제와 다르면 멈추고 질문. 계속하라고만 답해도 그 답을 AI가 받음", "필요한 프로그램을 설치하지 못하면 AI를 부르지 않고 다시 준비"] },
+      stuck: ["명세가 실제와 달라 결과가 달라지거나, 두 가지로 해석되거나, 명세에 없는 일까지 해야 하면 멈추고 질문. 계속하라고만 답해도 그 답을 AI가 받음", "필요한 프로그램을 설치하지 못하면 AI를 부르지 않고 다시 준비"] },
     gate: { who: "app", name: "사전 검사 · PR 생성", sub: "실패하면 같은 AI가 바로 수정", by: APP, asks: ["rise"], jobs: ["publish"],
       rules: [`관련된 테스트(바뀐 테스트와, 바뀐 코드를 부르거나 읽는 테스트)만 최대 ${time(MINUTES)} 실행. 못 끝낸 테스트는 CI가 확인`, "문제가 줄어드는 동안만 같은 AI가 반복 수정",
-        "완료 조건과 목표에 적힌 조건마다 실제로 넣은 값과 나온 결과를 적음. 완료 조건이 빠지면 돌려보냄", `전과 같아야 하는 경우 1개도 확인. ${TYPES.do.name} 변경이면 값이 없는 경우 1개도 확인`, "바뀐 파일이 없거나 새 테스트가 한도를 넘으면 돌려보냄", "한도 숫자, 예약, 저장하는 표, 화면이 바뀌었는데 그 프로젝트의 구조 그림에 설명이 없으면 돌려보냄. 그림의 숫자는 코드에서 다시 읽어 맞춤",
+        "완료 조건과 목표에 적힌 조건마다 실제로 넣은 값과 나온 결과를 적음. 완료 조건이 빠지면 돌려보냄", `${must({}).map((k) => SHOWN[k]).join(", ")} 1개도 확인. ${TYPES.do.name} 변경이면 ${must({ do: true }).filter((k) => !must({}).includes(k)).map((k) => SHOWN[k]).join(", ")} 1개도 확인`, "바뀐 파일이 없거나 새 테스트가 한도를 넘으면 돌려보냄", "한도 숫자, 예약, 저장하는 표, 화면이 바뀌었는데 그 프로젝트의 구조 그림에 설명이 없으면 돌려보냄. 그림의 숫자는 코드에서 다시 읽어 맞춤",
         "명세에 없는 파일 변경은 되돌림. 꼭 필요한 파일은 이유를 적으면 허용하고 완료 보고에 표시", "비밀값이나 개인정보가 있으면 올리지 않음", `찾는 것: ${[...new Set(RULES.map(([name]) => name))].join(", ")}`,
         "화면 작업인데 동작도 바뀌었으면 독립 검수 추가", "변경 유형은 추가만 가능. 구현 AI가 뺄 수는 없음", "PR을 올리기 전에 최신 main에 맞춰 새 컴퓨터에서 한 번 더 검사"],
       stuck: ["저장이나 위험에 해당하는 변경이 새로 나오면 멈추고 질문", "비밀값이 보이면 같은 AI가 바로 고침. 남으면 그 줄만 가리고 이어서 구현", "마지막 검사에서도 비밀값이 나오면 멈추고 질문"] },
     review: { who: "ai", name: "독립 검수", sub: "만든 AI와 다른 AI", by: `${maker("review")} ${REVIEWS[maker("review")].length}개 (${APART})`, jobs: ["review"],
-      rules: [`모델: ${uses("review")}`, ...Object.entries(REVIEWS).map(([who, l]) => `${who}가 검수하면 ${l.length}개: ${l.map((ks) => ks.map((k) => SEEN[k]).join(", ")).join(" / ")}`), "코드는 수정하지 않음. 실제로 돌려 봤거나 코드로 확인한 것만 반려", "이미 통과한 테스트는 다시 돌리지 않고, 조건마다 짧은 확인 프로그램을 짜서 돌림", `반려 사유는 ${many(Object.keys(REASONS).length)}: ${Object.keys(REASONS).map((k) => RETURNS[k]).join(", ")}`, "약한 테스트, 이름, 더 좋은 방법은 참고로만 남기고 통과", "명세의 조건을 스스로 모두 뽑아, 하나를 찾아도 멈추지 않고 끝까지 본 뒤 한 번에 반려", "구현 AI가 받은 명세, 추가된 조건, 사용자의 답을 똑같이 받음", "재검수는 지금까지의 반려 사유가 모두 고쳐졌는지부터 확인하고 전체를 다시 봄. 구현 AI도 같은 목록을 받음", `한 번에 최대 ${time(JOB.review)}. 넘으면 못 본 부분부터 이어서 검수`],
+      rules: [`모델: ${uses("review")}`, ...Object.entries(REVIEWS).map(([who, l]) => `${who}가 검수하면 ${l.length}개: ${l.map((ks) => ks.map((k) => RETURNS[k]).join(", ")).join(" / ")}`), "코드는 수정하지 않음. 실제로 돌려 봤거나 코드로 확인한 것만 반려", "구현 AI도 같은 기준과 확인 방법을 받아 PR을 내기 전에 스스로 확인", "이미 통과한 테스트는 다시 돌리지 않고, 조건마다 짧은 확인 프로그램을 짜서 돌림", `반려 사유는 ${many(Object.keys(CHECKS).length)}: ${Object.keys(CHECKS).map((k) => RETURNS[k]).join(", ")}`, "약한 테스트, 이름, 더 좋은 방법은 참고로만 남기고 통과", "명세의 조건을 스스로 모두 뽑아, 하나를 찾아도 멈추지 않고 끝까지 본 뒤 한 번에 반려", "구현 AI가 받은 명세, 추가된 조건, 사용자의 답을 똑같이 받음", "재검수는 지금까지의 반려 사유가 모두 고쳐졌는지부터 확인하고 전체를 다시 봄. 구현 AI도 같은 목록을 받음", `한 번에 최대 ${time(JOB.review)}. 넘으면 못 본 부분부터 이어서 검수`],
       stuck: ["반려되면 CI를 기다리지 않고 바로 사유를 갖고 구현으로", "수정하러 가서 바뀐 것이 없으면 다시 검수하지 않고 진전이 없는 것으로 셈", "AI가 고치지 않고 최신 main에 맞추기만 했으면 재검수 생략. CI는 다시 실행"] },
     ci: { who: "app", name: "자동 검사 (CI)", sub: "전체 테스트 · 화면 사진 촬영", by: APP, jobs: ["settle"],
       rules: ["전체 테스트 실행", "화면 사진을 찍어 main과 비교", `사진 크기: ${NEED.map(([who, w]) => `${who} ${w}`).join(", ")}. 하나라도 빠지면 실패`, "도중에 끊긴 검사는 끊긴 것만 재실행"],
@@ -190,8 +190,8 @@ export function figure() {
   match("네 질문", QUESTIONS.map((q) => q.key), Object.keys(TYPES));
   match("route의 칸", Object.keys(route({})), Object.keys(TURNS));
   match("카드의 칸", HEADS, Object.keys(FIELDS));
-  match("돌아온 까닭", Object.keys(REASONS), Object.keys(RETURNS));
-  match("검수가 보는 것", Object.keys(LOOKS), Object.keys(SEEN));
+  match("돌아온 까닭", Object.keys(CHECKS), Object.keys(RETURNS));
+  match("예의 종류", Object.keys(EXAMPLES), Object.keys(SHOWN));
   match("검수하는 회사", [...new Set(usable(SEATS.review, {}).map(company))], Object.keys(REVIEWS));
   const all = steps(), always = common(), keys = QUESTIONS.map((q) => q.key), names = (ks) => ks.map((k) => TYPES[k].name);
   match("물음", ASKS, [...Object.values(all), ...Object.values(always)].flatMap((s) => s.asks ?? []));

@@ -42,8 +42,8 @@ export const past = (s) => few((s.fails ?? []).flatMap((f) => f.review ?? []).fi
  */
 export const ENDS = { done: null, left: "gate", same: "fix", more: null, none: "ready", gone: "gone", limit: null, login: null, ask: null };
 const KEY = {
-  Claude: (gh) => `컴퓨터에서 \`claude setup-token\`으로 새 값을 만들어 https://github.com/${gh.repo}/settings/secrets/actions 의 CLAUDE_CODE_OAUTH_TOKEN에 넣고`,
-  Codex: (gh) => `https://github.com/${gh.repo}/actions/workflows/orch.yml 을 phase에 login을 적어 돌려 다시 로그인하고`,
+  Claude: (gh) => `컴퓨터에서 \`claude setup-token\`으로 새 값을 만들어 https://github.com/${gh.repo}/settings/secrets/actions 의 CLAUDE_CODE_OAUTH_TOKEN에 넣어 주세요.`,
+  Codex: (gh) => `https://github.com/${gh.repo}/actions/workflows/orch.yml 을 phase에 login을 적어 돌려 다시 로그인해 주세요.`,
 };
 const kst = (ms) => new Date(ms + 9 * 3600e3).toISOString().slice(5, 16).replace("T", " ");
 
@@ -54,8 +54,8 @@ export async function take(gh, n, s, r, { phase, name, size = 0 }) {
   if (!["none", "gone"].includes(end)) passed(s, "ready", "gone");   // 일을 했으면 자리의 탈은 잊는다
   if (end === "done") return true;
   if (end === "limit") await saveState(gh, n, note(Object.assign(pause(s), { until }), `${name} 중 사용량 한도. ${kst(until)}에 풀리면 이어서 해요`));   // desk가 그때 이어서 한다
-  else if (end === "login") { s.back = phase; await ask(gh, n, s, "stop", `${name} 중에 ${who} 로그인이 거절됐어요. ${KEY[who](gh)} \`${LABEL.go}\`를 붙여 주세요.`); }
-  else if (end === "ask") { await ask(gh, n, s, "stop", `${why}\n\n답을 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요. 그대로 이어 가려면 \`${LABEL.go}\`만 붙이면 돼요.`, undefined, why); }
+  else if (end === "login") { s.back = phase; await ask(gh, n, s, "stop", `${name} 중에 ${who} 로그인이 거절됐어요. ${KEY[who](gh)}`, LABEL.human, { go: "로그인한 뒤 이어서 하려면" }); }
+  else if (end === "ask") { await ask(gh, n, s, "stop", why, LABEL.human, { what: why }); }
   else await goOn(gh, n, s, { phase, where: ENDS[end] ?? phase, why: `${name}: ${why}`, left, size });
   return false;
 }
@@ -69,13 +69,12 @@ export async function goOn(gh, n, s, { phase, where = phase, why, left = null, s
   s.track = { ...s.track, [where]: track(s.track?.[where], { left, size }) }; s.back = phase;
   note(s, `${why}${left ? `(남은 것 ${left.length}개)` : ""}`);
   const rest = left?.length ? `\n\n남은 것:\n${few(left, 20).map((x) => `- ${String(x).split("\n")[0]}`).join("\n")}` : "";
-  const how = `\n\n이어서 하려면 \`${LABEL.go}\`, 그만두려면 \`${LABEL.cancel}\`. 방향이 있으면 댓글로 적어 주세요.`;
   const old = past(s).map((x) => `- ${x.split("\n")[0].slice(0, 200)}`);
-  if (stuck(s.track[where])) return ask(gh, n, s, "stuck", `이어서 해도 나아지지 않아 멈췄어요. ${why}.${rest}${old.length ? `\n\n앞서 돌아왔던 것(최근 것부터). 같은 곳에서 이어졌으면 방법을 바꾸는 답이 빨라요:\n${old.join("\n")}` : ""}${how}`);
+  if (stuck(s.track[where])) return ask(gh, n, s, "stuck", `이어서 해도 나아지지 않아 멈췄어요. ${why}.${rest}${old.length ? `\n\n앞서 돌아왔던 것(최근 것부터). 같은 곳에서 이어졌으면 방법을 바꾸는 답이 빨라요:\n${old.join("\n")}` : ""}`);
   const minutes = spent(s, now), times = (s.big ?? 0) + 1;
   if (minutes >= BIG.minutes * times || s.cost >= BIG.dollars * times) {
     s.big = Math.floor(Math.max(minutes / BIG.minutes, s.cost / BIG.dollars));   // 다음 물음은 지금 쓴 것 위의 첫 눈금
-    return ask(gh, n, s, "big", `지금까지 가장 컸던 일만큼 썼어요(${Math.round(minutes)}분, $${s.cost.toFixed(2)}). 나아지고는 있어요. 더 할까요?${rest}${how}`);
+    return ask(gh, n, s, "big", `지금까지 가장 컸던 일만큼 썼어요(${Math.round(minutes)}분, $${s.cost.toFixed(2)}). 나아지고는 있어요. 더 할까요?${rest}`);
   }
   delete s.back;
   return wake(gh, n, s, phase, now, run);

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { decide, desk } from "../desk.mjs";
-import { ask, finalText, newState, readState, render } from "../state.mjs";
+import { ASKS, ask, finalText, newState, readState, render } from "../state.mjs";
 import { needsReview } from "../scope.mjs";
 import { CARD } from "./fixture.mjs";
 
@@ -104,6 +104,13 @@ test("사진과 되돌리기 어려운 일은 한 글로 묻고, 둘 다 적힌�
   const both = finalText({ photo: "바뀐 화면을 봐 주세요.", risk: "되돌리기 어려운 일이라 합치기 전에 여쭤요." });
   assert.ok(both.includes("바뀐 화면을 봐 주세요.") && both.includes("되돌리기 어려운 일이라"));
   assert.ok(!finalText({ photo: "바뀐 화면을 봐 주세요.", risk: false }).includes("되돌리기"));
+});
+test("어느 물음이든 답하는 법이 끝에 한 번, 같은 모양으로 붙는다", async () => {
+  for (const kind of ASKS) {
+    const said = [], gh = { async label() {}, async say(_, t) { said.push(t); }, async post() { return { id: 1 }; } };
+    await ask(gh, 1, newState(NOW), kind, "물음");
+    assert.match(said[0], /^물음\n\n[^`]+ `orch:go`, [^`]+ `orch:go`, 그만두려면 `orch:cancel`\. 라벨은 [^`]+Claude가 붙여요\.$/, kind);
+  }
 });
 test("취소하면 도는 것을 끄고 갈래를 지우고 닫는다", async () => {
   const a = issue(1, CARD, "orch:run", "orch:cancel"); a.comments = [{ id: 90, user: { login: "me" }, body: render(st({ pr: 5 }), NOW) }];
