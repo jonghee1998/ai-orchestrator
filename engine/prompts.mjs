@@ -50,7 +50,7 @@ ${material(card, s)}
 
 ## 맡은 것
 ${looks.length > 1 ? `두 가지를 모두 본다. 첫째, ${LOOKS[looks[0]]} 둘째, ${LOOKS[looks[1]]}` : `${LOOKS[looks[0]]} 나머지는 다른 검수자가 본다.`}
-바뀐 것: \`git diff ${from}...HEAD\`. 확인은 \`.orch/check.mjs\` 같은 짧은 프로그램으로 하고, 테스트가 필요하면 \`${TESTS} 파일...\`로 돌린다. 전체 테스트는 자동 검사가 돌린다.
+바뀐 것: \`git diff ${from}...HEAD\`. 확인은 \`.orch/check.mjs\` 같은 짧은 프로그램으로 한다. 이어진 테스트는 만든 자리에서 통과했고 전체는 자동 검사가 지금 돌리니, 있는 테스트는 돌리지 않는다.
 하나를 찾아도 멈추지 말고 끝까지 본 뒤 한 번에 모두 적는다.
 만든 AI가 적은 결과(주장일 뿐 근거가 아니다):
 ${list((done?.examples ?? []).map((e) => `${e.kind}: ${e.example} — ${e.input} → ${e.result}`))}

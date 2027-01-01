@@ -143,6 +143,8 @@ test("만들기, 명세 검토, 검수의 글에는 언제나 낼 파일이 적�
 test("만들기, 명세 검토, 검수는 같은 재료를 받는다: 사용자의 답과 더한 예가 한쪽에만 가지 않는다", () => {
   const { card } = parseCard("카드", CARD), s = at({ answers: card.answers, said: "그 고침은 따로 올려요", more: ["빈 값 → 0"], done: DONE });
   for (const p of [makePrompt(card, s), cardCheckPrompt(card, s), reviewPrompt(card, s, ["works"], { base: "x" })]) assert.ok(p.includes("그 고침은 따로 올려요") && p.includes("빈 값 → 0") && p.includes(card.text));
+  // 검수로 오는 것은 이어진 시험을 통과한 것뿐이다. Codex의 막힌 공간에서는 다른 명령을 부르는 시험이 오류로 끝나거나(EPERM) 입력이 안 닫혀 멈춘다.
+  assert.ok(makePrompt(card, s).includes("tests.mjs") && !reviewPrompt(card, s, ["works"], { base: "x" }).includes("tests.mjs"));
 });
 test("고치러 와서 아무것도 안 바꿨으면 같은 코드를 또 검수하지 않고 여쭙고, 그대로 가라고 하면 검수부터 한다", () => {
   const w = world({ ...START, state: at({ round: 2, pr: 5, sha: "x", fails: [{ sha: "x" }], findings: ["[카드의 예가 안 됨] .github/a.yml:1 안 됨"] }) });
