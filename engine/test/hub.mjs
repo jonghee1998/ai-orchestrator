@@ -46,7 +46,7 @@ if (FILE) {
 
 /** files: main의 파일. state: 카드의 상태. */
 export function world({ body, files, state }) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "flow-")), at = (...p) => path.join(dir, ...p), hub = at("hub.json");
+  let jobs = 0; const dir = fs.mkdtempSync(path.join(os.tmpdir(), "flow-")), at = (...p) => path.join(dir, ...p), hub = at("hub.json");
   const git = (cwd, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd: at(cwd), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   for (const d of ["origin", "seed", "tmp", "bin"]) fs.mkdirSync(at(d));
   git("origin", "init", "-q", "--bare", "-b", "main"); git("seed", "init", "-q", "-b", "main");
@@ -64,7 +64,7 @@ export function world({ body, files, state }) {
     get state() { return readState(w.hub.comments, "me"); },
     /** 새 컴퓨터에서 단계 하나를 돌린다. 앞 자리가 남긴 것(tmp/out)은 이어진다. ai: 부를 때마다 차례로 하는 일(자바스크립트). */
     step(name, { env = {}, ai = [], ref = "main" } = {}) {
-      const cwd = at(`job${fs.readdirSync(dir).length}`), out = `${cwd}.out`;
+      const cwd = at(`job${++jobs}`), out = `${cwd}.out`;
       execFileSync("git", ["clone", "-q", at("origin"), cwd]); execFileSync("git", ["checkout", "-q", "--detach", `origin/${ref}`], { cwd });
       fs.writeFileSync(at("ai.json"), JSON.stringify(ai)); fs.rmSync(at("ai.n"), { force: true });
       fs.writeFileSync(at("bin", "claude"), `#!${process.execPath}\nconst fs = require("fs"), n = fs.existsSync("${at("ai.n")}") ? +fs.readFileSync("${at("ai.n")}", "utf8") : 0;\nfs.writeFileSync("${at("ai.n")}", String(n + 1));\neval(JSON.parse(fs.readFileSync("${at("ai.json")}", "utf8"))[n] ?? "");\nconsole.log(JSON.stringify({ type: "result", is_error: false, session_id: "s" }));\n`, { mode: 0o755 });

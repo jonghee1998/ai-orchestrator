@@ -155,3 +155,15 @@ test("고치러 와서 아무것도 안 바꿨으면 같은 코드를 또 검수
   const x = world({ ...START, state: at({ round: 2, pr: 5, sha: "x", fails: [{ sha: "x" }], findings: ["a"] }) }); x.commit({ "src/add.mjs": ADD + "// 2\n" }, "orch/card-1");
   x.step("make", { ai: [write("src/add.mjs", GOOD) + done] }); assert.equal(x.out("result.json").stop, undefined);   // 바꿨으면 그대로 간다
 });
+test("처음부터 끝까지 한 바퀴: 틀린 코드 → 검수가 돌려보냄 → 자동 검사를 끄고 고침 → 다시 검수 → 합침 → 배포 확인 → 끝", () => {
+  const w = world(START), all = [], verdict = (findings) => write(".orch/verdict.json", JSON.stringify({ findings, notes: [] }));
+  const phase = (name, o = {}) => { const r = w.step(name, { env: { PHASE: "make" }, ...o }); assert.ok(r.ok, `${name}: ${r.text}`); all.push(`${name}${r.calls ? ` ${r.calls}` : ""}`); return r; };
+  const lap = (code, findings) => {
+    w.clear(); phase("prep"); phase("make", { ai: [write("src/add.mjs", code) + write("test/add.test.mjs", "") + done] });
+    assert.equal(phase("publish").out.who, "[1]"); phase("review", { env: { WHO: "1" }, ref: "orch/card-1", ai: [verdict(findings), verdict([])] }); phase("settle");
+  };
+  w.set({ slow: true }); lap(ADD.replace("a - b", "a * b"), FOUND.findings);
+  assert.ok(w.hub.log.includes("POST /actions/runs/9/cancel")); assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches make"); assert.ok(!w.hub.log.some((l) => l.includes("/merge")));
+  w.set({ slow: false, deploys: [{ id: 30, name: "deploy", path: "d.yml", status: "completed", conclusion: "success", created_at: "1" }] }); lap(GOOD, []);
+  assert.deepEqual([w.state.phase, w.state.merged, w.state.fails.length, all.filter((x) => x === "review 2").length], ["done", "abc", 1, 2]); assert.match(w.hub.comments.at(-1).body, /끝났어요[^]*배포 초록: deploy[^]*돌아온 횟수 1번/);
+});
