@@ -23,7 +23,7 @@ if (FILE) {
       if (is(/^\/actions\/runs\?head_sha=/)) return { workflow_runs: [{ id: 1, name: "ci", path: ".github/workflows/ci.yml", status: "queued" }, ...w.deploys ?? []] };
       if (is(/^\/actions\/workflows\/3\/runs/)) return { workflow_runs: w.newer ?? [] };
       if (is(/^\/actions\/workflows\/ci\.yml\/runs\?branch=main/)) return { workflow_runs: [] };
-      if (is(/^\/actions\/workflows\/ci\.yml\/runs/)) return { workflow_runs: [{ id: 9, status: "completed", ...(w.slow && { status: "in_progress" }), conclusion: w.cut ? "cancelled" : w.ci ? "failure" : "success" }] };
+      if (is(/^\/actions\/workflows\/ci\.yml\/runs/)) return { workflow_runs: w.norun ? [] : [{ id: 9, status: "completed", ...(w.slow && { status: "in_progress" }), conclusion: w.cut ? "cancelled" : w.ci ? "failure" : "success" }] };
       if (is(/^\/actions\/runs\/9\/jobs/)) return { jobs: w.cut ? [{ id: 0, name: "test", conclusion: "cancelled", completed_at: "2026-01-01T00:00:00Z" }] : Object.keys(w.ci ?? {}).map((name, id) => ({ id, name, conclusion: "failure", completed_at: "2026-01-01T00:00:00Z" })) };
       if ((m = is(/^\/actions\/jobs\/(\d+)\/logs/))) return Object.values(w.ci)[m[1]];
       if (is(/^\/git\/ref\/heads\/main/)) return { object: { sha: w.main } };

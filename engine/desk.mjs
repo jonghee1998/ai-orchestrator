@@ -4,19 +4,23 @@ import { WORKFLOW } from "./gh.mjs";
 import { goOn } from "./next.mjs";
 import { route } from "./scope.mjs";
 import { closed, paused } from "./switches.mjs";
-import { LABEL, ask, branchOf, newState, note, pause, readState, resume, saveState } from "./state.mjs";
+import { LABEL, ask, branchOf, newState, note, mark, pause, readState, resume, saveState } from "./state.mjs";
 
 const runName = /^card #(\d+) /;
 export const LOST_MS = 4 * 60_000;   // 깨운 실행이 목록에 보이기까지 기다려 주는 시간
 
+/** 사용자가 이 작업을 세웠나: 그만두기(cancel)나 멈춤(halt). 깨우는 자리와 도는 자리가 이것 하나로 본다. 엔진이 여쭙느라 붙인 것은 멈춤이 아니다. */
+export function halted({ labels, open, state }) {
+  if (!open || labels.includes(LABEL.cancel)) return "cancel";
+  return labels.includes(LABEL.human) && state?.phase !== "ask" ? "halt" : null;
+}
 /** 카드 하나에 할 일. 순수 함수라 표로 시험한다. 카드끼리는 기다리지 않는다: 같은 곳을 고쳤으면 나중 것이 합칠 때 새 main에 맞춘다. */
 export function decide({ labels, open, state, active, now }) {
   const has = (l) => labels.includes(LABEL[l]);
-  if (has("cancel") || (!open && has("run"))) return "cancel";
-  if (!open) return "none";
-  const mine = state?.phase === "ask";              // 엔진이 여쭤보고 기다리는 중
-  if (has("human") && !mine) return active || has("run") ? "halt" : "none";   // 사용자가 직접 멈춤: 그 라벨을 떼기 전에는 다시 시작하지 않는다
-  if (mine) return has("go") || (has("photoOk") && state.ask?.kind === "final") ? "answer" : "none";
+  const stop = halted({ labels, open, state });
+  if (stop === "cancel") return has("cancel") || has("run") ? "cancel" : "none";   // 이미 닫힌 것은 손댈 것이 없다
+  if (stop === "halt") return active || has("run") ? "halt" : "none";   // 그 라벨을 떼기 전에는 다시 시작하지 않는다
+  if (state?.phase === "ask") return has("go") || (has("photoOk") && state.ask?.kind === "final") ? "answer" : "none";
   if (active) return "none";
   if (state?.until && state.until > now) return "none";
   if (!has("run")) return has("go") ? "start" : "none";
@@ -71,22 +75,20 @@ export const ACTS = {
     await wake(gh, c.n, s, "make", now);
   },
   async answer(gh, c, { owner, now }) {
-    const s = c.state, { kind, at, what } = s.ask, said = owned(c.comments, owner, at) || (what && `${what}\n→ 이대로 이어 간다`), { back } = s;   // AI가 물은 것에 이어 가라고만 하셔도 답이다
-    resume(s, now); delete s.back;
-    if (said) { s.said = [s.said, said].filter(Boolean).join("\n\n").slice(-6000); s.findings = []; for (const k of ["reuse", "checked", "merged", "again"]) delete s[k]; }   // 합친 뒤의 답이면 새 main에서 새로 만든다
-    if (["before", "rise"].includes(kind)) s.ok[kind] = true;
-    if (kind === "final" && !said) s.ok.final = s.sha;   // 보신 그 코드에만
+    const s = c.state, { kind, at, what, then } = s.ask, said = owned(c.comments, owner, at) || (what && `${what}\n→ 이대로 이어 간다`);   // AI가 물은 것에 이어 가라고만 하셔도 답이다
+    resume(s, now);
+    if (said) { s.said = [s.said, said].filter(Boolean).join("\n\n").slice(-6000); s.findings = []; for (const k of ["seen", "merged", "again"]) delete s[k]; }   // 뜻이 달라졌으니 같은 코드라도 다시 본다. 합친 뒤의 답이면 새 main에서 새로 만든다
+    if (kind === "before") s.ok.before = true;   // 코드가 아니라 카드에 대한 답
+    if (kind === "final" && !said) mark(s, "final");   // 보신 그 코드에만
     s.track = {};
     note(s, said ? "답을 받아 고침" : "이어서 하라는 답을 받음");
-    const phase = said ? "make" : kind === "final" ? "settle" : back ?? "make";
-    if (kind === "rise" && !said) s.reuse = "rise";
     if (kind === "card") {   // 카드를 고쳤을 수 있으니 처음부터 다시 읽는다
       s.phase = "make"; delete s.ok.before;
       await gh.label(c.n, [], [LABEL.human]);
       return ACTS.start(gh, c, { now });
     }
     await gh.label(c.n, [LABEL.run], [LABEL.human, LABEL.go, LABEL.photo, LABEL.photoOk]);
-    await wake(gh, c.n, s, phase, now);
+    await wake(gh, c.n, s, said ? "make" : then, now);
   },
   async resume(gh, c, { now }) {
     if (!c.state) return ACTS.start(gh, c, { now });   // 카드인지부터 본다

@@ -38,6 +38,16 @@ export async function saveState(gh, n, s) {
   else s.comment = (await gh.post(`/issues/${n}/comments`, { body })).id;
   return s;
 }
+/**
+ * 이 코드에 이미 한 일: made(다 만들어 프로그램 확인을 지남) · review(끝까지 검수했고 지적이 없음) · final(합쳐도 좋다고 하심).
+ * 일마다 그 일을 마친 코드의 이름을 적는다. 이름(code)은 AI가 마지막으로 손댄 코드의 커밋 번호다: 새 main에 얹기만 하면 커밋(sha)은 바뀌어도
+ * 이름은 그대로라 한 일이 남고, AI가 손대면 이름이 달라져 저절로 모두 안 한 것이 된다.
+ */
+export const did = (s, what) => !!s.code && s.seen?.[what] === s.code;
+export const mark = (s, what) => { s.seen = { ...s.seen, [what]: s.code }; };
+/** 더 만들 것이 생겼다: 다음 만들기는 AI가 한다. */
+export const unmake = (s) => { delete s.seen?.made; };
+
 export const note = (s, text) => { s.log.push(text); if (s.log.length > 30) s.log.splice(1, 1); return s; };
 
 /** 합치기 전에 한 번 여쭙는 글. 답 하나가 여기 적힌 것 모두에 대한 답이다. */
@@ -48,11 +58,11 @@ const GO = { card: "카드를 고친 뒤 시작하려면", before: "이대로 �
 export const ASKS = Object.keys(GO);
 const howTo = (go) => `${go} \`${LABEL.go}\`, 답이나 고칠 것이 있으면 댓글로 적고 \`${LABEL.go}\`, 그만두려면 \`${LABEL.cancel}\`. 라벨은 사용자의 답을 받은 Claude가 붙여요.`;
 
-/** 사용자에게 여쭙고 멈춘다. go: 이어 가라는 답의 뜻이 이 물음에서만 다를 때. what: AI가 물은 것(이어 가라고만 하셔도 다음 AI가 그 답을 안다). */
-export async function ask(gh, n, s, kind, text, label = LABEL.human, { go = GO[kind], what } = {}) {
+/** 사용자에게 여쭙고 멈춘다. then: 말없이 이어 가라고 하시면 갈 단계(말씀이 있으면 언제나 만들기다). go: 이어 가라는 답의 뜻이 이 물음에서만 다를 때. what: AI가 물은 것(이어 가라고만 하셔도 다음 AI가 그 답을 안다). */
+export async function ask(gh, n, s, kind, text, label = LABEL.human, { then = "make", go = GO[kind], what } = {}) {
   if (!ASKS.includes(kind)) throw new Error(`모르는 물음: ${kind}`);
   await gh.label(n, [], [LABEL.go, LABEL.photoOk]);   // 먼저 뗀다: 앞서 붙은 라벨이 이 물음의 답으로 읽히면 안 된다
-  s.phase = "ask"; s.ask = { kind, at: Date.now(), ...(what && { what }) };
+  s.phase = "ask"; s.ask = { kind, at: Date.now(), then, ...(what && { what }) };
   note(s, `여쭤봄: ${text.split("\n")[0]}`);
   await gh.say(n, `${text}\n\n${howTo(go)}`);
   await saveState(gh, n, s);

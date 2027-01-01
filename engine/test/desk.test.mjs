@@ -1,8 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { decide, desk } from "../desk.mjs";
-import { ASKS, ask, finalText, newState, readState, render } from "../state.mjs";
-import { needsReview } from "../scope.mjs";
+import { ASKS, ask, did, finalText, mark, newState, readState, render } from "../state.mjs";
 import { CARD } from "./fixture.mjs";
 
 const NOW = 1e12, st = (o) => ({ ...newState(NOW - 1e6), ...o });
@@ -91,13 +90,13 @@ test("저장 모양이 바뀌는 일은 만들기 전에 여쭙고, 답이 오�
 });
 test("사진 확인에 댓글로 고칠 곳을 적으면 다시 만들고, 없으면 합치러 간다", async () => {
   for (const [said, phase] of [["더 진하게 해 주세요", "make"], [null, "settle"]]) {
-    const a = issue(1, CARD, "orch:screen-review", "orch:go"), s = st({ phase: "ask", ask: { kind: "final", at: NOW - 1000 }, sha: "abc" });
+    const a = issue(1, CARD, "orch:screen-review", "orch:go"), s = st({ phase: "ask", ask: { kind: "final", at: NOW - 1000, then: "settle" }, sha: "abc", code: "abc" });
     a.comments = [{ id: 90, user: { login: "me" }, body: render(s, NOW), created_at: "2001-01-01" }, { id: 91, user: { login: "me" }, body: "🤖 봐 주세요", created_at: new Date(NOW).toISOString() }, { id: 92, user: { login: "other" }, body: "지워 주세요", created_at: new Date(NOW).toISOString() }];
     if (said) a.comments.push({ id: 93, user: { login: "me" }, body: said, created_at: new Date(NOW).toISOString() });
     const gh = fake([a]); await go(gh);
     assert.deepEqual(gh.log, [`run 1 ${phase}`]);
     const now = readState(gh.comments.get(1), "me");
-    assert.equal(now.said ?? null, said); assert.equal(now.ok.final, said ? undefined : "abc"); assert.equal(now.waited, 1000);
+    assert.equal(now.said ?? null, said); assert.equal(now.seen?.final, said ? undefined : "abc"); assert.equal(now.waited, 1000);
   }
 });
 test("사진과 되돌리기 어려운 일은 한 글로 묻고, 둘 다 적힌다", () => {
@@ -120,7 +119,7 @@ test("취소하면 도는 것을 끄고 갈래를 지우고 닫는다", async ()
 });
 
 test("합친 뒤 배포가 실패해 여쭌 것: 고치라고 하면 새로 만들고, 그대로 두라고 하면 합친 것은 그대로라고 적는다", async () => {
-  const s = st({ phase: "ask", ask: { kind: "stop", at: NOW - 1000 }, back: "settle", sha: "x", merged: "abc", again: [3], pr: 5 }), at = new Date(NOW).toISOString();
+  const s = st({ phase: "ask", ask: { kind: "stop", at: NOW - 1000, then: "settle" }, sha: "x", merged: "abc", again: [3], pr: 5 }), at = new Date(NOW).toISOString();
   for (const [said, label, want] of [["칸을 먼저 만들어 주세요", "orch:go", ["run 1 make", undefined]], [null, "orch:go", ["run 1 settle", "abc"]]]) {
     const a = issue(1, CARD, "orch:human", label); a.comments = [{ id: 90, user: { login: "me" }, body: render(s, NOW), created_at: "2001-01-01" }, ...(said ? [{ id: 91, user: { login: "me" }, body: said, created_at: at }] : [])];
     const gh = fake([a]); await go(gh); assert.deepEqual([gh.log.at(-1), readState(gh.comments.get(1), "me").merged], want);
@@ -134,13 +133,10 @@ test("앞서 붙은 시작 라벨은 새 물음의 답이 되지 않는다", asy
   await ask(gh, 1, st(), "final", "합칠까요?");
   assert.ok(!seen[0].includes("orch:go"));
 });
-test("AI가 새로 손댔으면 다시 검수한다", () => {
-  const answers = { see: false, do: true, store: false, risk: false };
-  assert.deepEqual(needsReview({ answers }), true);
-  assert.deepEqual(needsReview({ answers, untouched: true }), true);   // 한 번도 안 봤으면 손대지 않았어도 본다
-  assert.deepEqual(needsReview({ answers, checked: true }), true);
-  assert.deepEqual(needsReview({ answers, checked: true, untouched: true }), false);
-  assert.deepEqual(needsReview({ answers: { ...answers, do: false } }), false);
+test("한 일은 그 일을 마친 코드의 이름으로만 안다: 이름이 바뀌면 모두 안 한 것이다", () => {
+  const s = st({ sha: "a" }); assert.equal(did(s, "review"), false);   // 아직 낸 코드가 없음
+  s.code = "a"; mark(s, "review"); mark(s, "final"); s.sha = "b"; assert.deepEqual(["made", "review", "final"].map((k) => did(s, k)), [false, true, true]);   // 얹기만 해서 커밋만 바뀜
+  s.code = "b"; assert.deepEqual(["review", "final"].map((k) => did(s, k)), [false, false]);
 });
 test("도중에 끊긴 실행은 처음부터가 아니라 끊긴 자리만 다시 돌린다", async () => {
   const past = (started) => [{ id: 8, display_title: "desk" }, { id: 7, display_title: "card #1 make", status: "completed", conclusion: "failure", run_started_at: new Date(started).toISOString() }];

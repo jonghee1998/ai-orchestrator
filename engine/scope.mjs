@@ -48,11 +48,6 @@ export function route(a) {
     askMerge: !!a.risk,         // 합치기 전에 여쭙기
   };
 }
-/**
- * 지금 낸 것을 검수해야 하나. 정하는 곳은 여기뿐이고, 부를 때마다 카드의 상태에서 다시 셈한다.
- * checked: 이 카드를 한 번 끝까지 검수했나. untouched: 그 뒤로 AI가 손대지 않고 새 main에 얹기만 했나.
- */
-export const needsReview = ({ answers, checked, untouched }) => route(answers).review && !(checked && untouched);
 
 /** 카드에 적는 예의 상한과, 카드 점검이 더할 수 있는 예. */
 export const MOST = { examples: 4, more: 3 };

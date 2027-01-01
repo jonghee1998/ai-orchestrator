@@ -6,12 +6,13 @@ import { failures, tail } from "./tests.mjs";
 /** 합친 커밋에 있어야 할 배포가 이만큼(분) 지나도 안 붙으면 확인하지 못한 것으로 본다. */
 export const SHIP_LOST = 5;
 
+const sleep = (ms) => new Promise((f) => setTimeout(f, ms));
 /** look이 답을 낼 때까지 10초마다 본다. 때가 지나면 null(적어도 한 번은 본다). */
 async function until(end, look) {
   for (;;) {
     const r = await look();
     if (r || Date.now() >= end) return r ?? null;
-    await new Promise((f) => setTimeout(f, 10_000));
+    await sleep(10_000);
   }
 }
 const passed = (x) => ["success", "skipped"].includes(x.conclusion), jobsOf = (gh, id) => gh.all(`/actions/runs/${id}/jobs?filter=latest`, "jobs");
@@ -36,6 +37,20 @@ export async function waitCi(gh, { sha, pr }, end) {
   }
   const bad = all.filter((j) => j.conclusion === "failure"), logs = await Promise.all(bad.map((j) => gh.get(`/actions/jobs/${j.id}/logs`, { raw: true }).then((b) => b.toString().replace(/^\S+Z /gm, ""), () => "기록을 못 읽음")));
   return { ok: false, run: run.id, names: bad.map((j) => j.name), failed: [...new Set(logs.flatMap(failures))], log: bad.slice(0, 3).map((j, i) => `[${j.name}]\n${tail(logs[i], 2000)}\n`).join("") };
+}
+
+/** PR을 합친다. 지금 낸 커밋(sha)과 같을 때만. → { merged: 커밋 } 또는 main이 바뀌어 다시 얹어야 하면 { moved }, main은 그대로인데 거절하면 { refused: 까닭 } */
+export async function merge(gh, { pr, sha, base }, { title, message }) {
+  for (let again = false; ; again = true) {
+    try { return { merged: (await gh.put(`/pulls/${pr}/merge`, { merge_method: "squash", sha, commit_title: title, commit_message: message })).sha }; }
+    catch (e) {
+      if (![405, 409].includes(e.status)) throw e;
+      let now, i = 0;   // main이 막 바뀌면 GitHub가 합칠 수 있는지 다시 셈하는 동안에도 거절한다(mergeable이 null). 다 셀 때까지 기다려 한 번 더 해 본다
+      do { await sleep(3000); now = await gh.get(`/pulls/${pr}`); } while (!now.merged && now.mergeable === null && ++i < 10);
+      if (now.merged) return { merged: now.merge_commit_sha };   // 합쳐졌는데 답만 못 받았다
+      if (again || now.mergeable === false) return (await gh.get("/git/ref/heads/main")).object.sha !== base ? { moved: true } : { refused: e.message };
+    }
+  }
 }
 
 /** main의 사진이 있을 실행들, 이 커밋의 것부터 옛것으로. 이 커밋을 찍는 중이면 사진을 찍는 작업만 기다린다. */

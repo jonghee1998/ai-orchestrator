@@ -42,7 +42,7 @@ test("끊겨서 못 셀 때는 남긴 것이 늘었는지로 보고, 무엇을 �
 });
 test("가장 컸던 일만큼 쓰면 나아지고 있어도 한 번 여쭙는다", async () => {
   const { gh, s } = await run([{ left: ["a"] }], { ...newState(NOW), cost: 81 });
-  assert.equal(gh.log.at(-1), "orch:human"); assert.equal(s.back, "make");
+  assert.equal(gh.log.at(-1), "orch:human"); assert.equal(s.ask.then, "make");
   delete s.ask; await goOn(gh, 1, s, { phase: "make", why: "까닭", left: [] }, NOW);
   assert.equal(gh.log.at(-1), "run make");
 });
