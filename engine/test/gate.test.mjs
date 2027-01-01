@@ -122,6 +122,8 @@ test("바이너리로 보이거나 차이를 안 보이게 해 둔 파일의 비
   assert.deepEqual(scan(git([...ADDED, "--cached", r.base], { cwd: r.cwd })).map((h) => h.file), ["b.dat", "c.txt"]);
   const o = { phone: Number("10" + "12345678"), card: Number("4111" + "111111111111"), t0: 1767312000000, usd: 1.25 }, h = hide(o);
   assert.match(h.card, /가림/); assert.deepEqual([h.t0, h.usd], [o.t0, o.usd]);
+  let sum = 0; const costs = [2.4306570000000005, ...Array.from({ length: 50_000 }, (_, i) => (sum = (sum + ((i * 7919) % 99991) / 1e6) % 80))];   // 더해 온 비용: 점 뒤가 카드번호 모양이어도 숫자로 남아야 상한을 잰다
+  assert.ok(costs.some((c) => /\.[2-9]\d{15}$/.test(c))); assert.deepEqual(hide(costs), costs); assert.equal(hide(`비용 ${costs[0]}달러`), `비용 ${costs[0]}달러`);
 });
 test("비밀값과 개인정보를 찾고, 값은 돌려주지 않는다", () => {
   const d = (l) => `+++ b/a.js\n@@ -0,0 +5 @@\n+${l}`;

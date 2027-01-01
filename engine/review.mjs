@@ -12,7 +12,7 @@ export async function review() {
   const { card, state: s } = await load(github()), base = git(["merge-base", "origin/main", "HEAD"]).trim();
   fs.mkdirSync(".orch", { recursive: true });
   const file = ".orch/verdict.json", had = begun(s);   // 앞서 본 데까지는 다시 보지 않는다
-  const seats = (id) => (had ? [Object.keys(CHECKS)] : REVIEWS[company(id)]), list = (x) => [x ?? []].flat(), parts = had ? [{ ...had, unseen: [] }] : [];
+  const seats = (id) => (had ? [Object.keys(CHECKS)] : REVIEWS[company(id)]), list = (x) => [x].flat().filter(Boolean), parts = had ? [{ ...had, unseen: [] }] : [];
   let who = models("review"), i = 0, passed = "", r, v;
   fs.rmSync(file, { force: true });   // 판정은 이 자리의 AI가 쓴 것뿐이다
   do {
