@@ -15,7 +15,7 @@ const GOOD = {
   ".github/workflows/ci.yml": "name: ci\njobs:\n  test:\n    steps:\n      - run: npm test\n",
   ".github/workflows/brief.yml": "jobs:\n  a:\n    steps:\n      - uses: x/engine@y\n        with: { run: allow, model: opus }\n      - uses: anthropics/claude-code-action@v1\n        env:\n          CLAUDE_CODE_PROMPT_CACHE_TTL: 5m\n        with:\n          claude_args: --tools Read\n      - uses: x/engine@y\n        with: { run: spent }\n",
   "next.config.mjs": SEC_HEADERS.join(" "),
-  "package.json": JSON.stringify({ scripts: { screens: "node scripts/screens/run.mjs" } }),
+  "package.json": JSON.stringify({ scripts: { screens: "node scripts/screens/run.mjs" }, devDependencies: { "@playwright/test": "1" } }),
   "app/page.tsx": "", "app/news/[id]/page.tsx": "", "scripts/screens/run.mjs": "go('/'); go(`/news/${id}`)",
 };
 /** 좋은 저장소에서 몇 파일만 바꾼 것(null이면 뺌)을 만들고 점검한 줄. */
@@ -42,6 +42,7 @@ test("고칠 것이 없으면 빈 목록, 있으면 고칠 것마다 한 줄", (
   one({ "next.config.mjs": SEC_HEADERS.slice(1).join(" ") }, /보안 헤더 없음: X-Content-Type-Options/);
   one({ "scripts/screens/run.mjs": "go('/')" }, /열지 않는 화면 1개: \/news\/\[id\]/);
   one({ "package.json": "{}" }, /screens가 .*부르지 않음/);
+  one({ "package.json": '{"scripts":{"screens":"node scripts/screens/run.mjs"}}' }, /찍는 도구\(@playwright\/test\)가 없음/);
   one({ "scripts/screens/run.mjs": null }, /화면 2개를 아무도 안 봄/);
 });
 

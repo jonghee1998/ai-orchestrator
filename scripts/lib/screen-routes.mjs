@@ -20,11 +20,13 @@ export function routeCovered(route, text) {
   return new RegExp(`["'\`]${escRe("/" + fixed.join("/"))}${dynamic ? "/" : "(?=[\"'`?#/])"}`).test(text);
 }
 
-/** 화면 검사가 없거나, `npm run screens`가 그것을 안 부르거나, 안 여는 화면이 있으면 그 말. 없으면 null. */
+/** 화면 검사가 없거나, `npm run screens`가 그것을 안 부르거나, 찍는 도구가 없거나, 안 여는 화면이 있으면 그 말. 없으면 null. */
 export function screensProblem(files, read) {
   const routes = [...new Set(files.filter((f) => !f.startsWith(DIR)).map(routeOf).filter((r) => r !== null))];
   if (!files.includes(RUNNER)) return `화면 검사(${RUNNER})가 없어 화면 ${routes.length}개를 아무도 안 봄`;
-  if (!JSON.parse(read("package.json") ?? "{}").scripts?.screens?.includes(RUNNER)) return `package.json의 screens가 ${RUNNER}를 부르지 않음`;
+  const pkg = JSON.parse(read("package.json") ?? "{}");
+  if (!pkg.scripts?.screens?.includes(RUNNER)) return `package.json의 screens가 ${RUNNER}를 부르지 않음`;
+  if (!["@playwright/test", "playwright"].some((n) => pkg.devDependencies?.[n] ?? pkg.dependencies?.[n])) return "package.json에 화면을 찍는 도구(@playwright/test)가 없음";
   const text = files.filter((f) => f.startsWith(DIR) && /\.(?:mjs|cjs|js|ts|tsx|json)$/.test(f)).map((f) => read(f) ?? "").join("\n");
   const miss = routes.filter((r) => !routeCovered(r, text)).sort();
   return miss.length ? `화면 검사가 열지 않는 화면 ${miss.length}개: ${miss.slice(0, 10).join(", ")}${miss.length > 10 ? " 등" : ""}` : null;
