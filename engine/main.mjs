@@ -246,15 +246,18 @@ const steps = {
       note(s, shot.found ? "화면 사진이 전과 같음" : "화면 사진 없음");
     }
     if ((await load(gh)).stopped) return;   // 합치기 바로 앞에서 한 번 더
-    try { s.merged = (await gh.put(`/pulls/${s.pr}/merge`, { merge_method: "squash", sha: s.sha, commit_title: `${card.title} (#${s.pr})`, commit_message: `카드 #${n}` })).sha; }
-    catch (e) {
-      if (![405, 409].includes(e.status)) throw e;
-      const pr = await gh.get(`/pulls/${s.pr}`);   // 합쳐졌는데 답만 못 받았을 수 있다
-      if (!pr.merged) {
-        if ((await gh.get("/git/ref/heads/main")).object.sha !== s.base) return moved(gh, s);
-        s.back = "settle"; return ask(gh, n, s, "stop", `GitHub가 합치기를 거절했어요: ${e.message}\n\n막는 것을 풀고 \`${LABEL.go}\`를 붙여 주세요.`);   // main이 그대로면 다시 내도 같다
+    for (let again = false; !s.merged; again = true) {
+      try { s.merged = (await gh.put(`/pulls/${s.pr}/merge`, { merge_method: "squash", sha: s.sha, commit_title: `${card.title} (#${s.pr})`, commit_message: `카드 #${n}` })).sha; }
+      catch (e) {
+        if (![405, 409].includes(e.status)) throw e;
+        let pr, i = 0;   // main이 막 바뀌면 GitHub가 합칠 수 있는지 다시 셈하는 동안에도 거절한다(mergeable이 null). 다 셀 때까지 기다려 한 번 더 해 본다
+        do { await sleep(3000); pr = await gh.get(`/pulls/${s.pr}`); } while (!pr.merged && pr.mergeable === null && ++i < 10);
+        if (pr.merged) s.merged = pr.merge_commit_sha;   // 합쳐졌는데 답만 못 받았다
+        else if (again || pr.mergeable === false) {
+          if ((await gh.get("/git/ref/heads/main")).object.sha !== s.base) return moved(gh, s);
+          s.back = "settle"; return ask(gh, n, s, "stop", `GitHub가 합치기를 거절했어요: ${e.message}\n\n막는 것을 풀고 \`${LABEL.go}\`를 붙여 주세요.`);   // main이 그대로면 다시 내도 같다
+        }
       }
-      s.merged = pr.merge_commit_sha;
     }
     s.mergedAt = Date.now();
     await saveState(gh, n, note(s, "합침"));   // 여기서 끊겨도 다시 합치지 않고 배포부터 본다

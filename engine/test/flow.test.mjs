@@ -58,10 +58,10 @@ test("검수가 돌려보내면 자동 검사를 기다리지 않고 끄고 바�
   x.leave("verdict.json", { ...FOUND, findings: [] }); x.set({ cut: true }); x.step("settle", { env: { PHASE: "make" } });
   assert.equal(x.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches settle"); assert.deepEqual(x.state.verdict.findings, []);   // 본 것은 남는다
 });
-test("합치기를 거절당하면, main이 바뀐 것은 맞춰서 다시 내고 그대로면 되풀이하지 않고 여쭙는다", () => {
-  for (const [main, want] of [["new", "make"], ["old", "ask"]]) {
-    const w = world({ ...START, state: at({ phase: "settle", sha: "x", base: "old", pr: 5, done: DONE, lines: {}, checked: true, untouched: true }) }); w.set({ refuse: "Required review is missing", main });
-    const r = w.step("settle", { env: { PHASE: "settle" } }); assert.ok(r.ok, r.text); assert.equal(w.state.phase, want); assert.equal(w.state.merged, undefined);
+test("합치기를 거절당하면 한 번 더 해 보고, 또 거절되면 main이 바뀐 것만 맞춰서 다시 내고 그대로면 여쭙는다", () => {
+  for (const [main, want, o] of [["new", "make", { pulls: [{ mergeable: false }] }], ["old", "ask"], ["new", "done", { times: 1, pulls: [{ mergeable: null }, { mergeable: true }] }]]) {   // 셈하는 중에 거절된 것은 다 세면 합쳐진다
+    const w = world({ ...START, state: at({ phase: "settle", sha: "x", base: "old", pr: 5, done: DONE, lines: {}, checked: true, untouched: true }) }); w.set({ refuse: "Required review is missing", main, ...o });
+    const r = w.step("settle", { env: { PHASE: "settle" } }); assert.ok(r.ok, r.text); assert.equal(w.state.phase, want); assert.equal(w.state.merged, want === "done" ? "abc" : undefined);
     if (want === "ask") { assert.equal(w.state.back, "settle"); assert.match(w.hub.comments.at(-1).body, /Required review is missing/); }
   }
 });

@@ -17,7 +17,7 @@ if (FILE) {
       if (is(/^\/issues\/1$/)) return { ...w.issue, labels: w.labels.map((name) => ({ name })) };
       if (is(/^\/issues\/1\/comments/)) return w.comments;
       if (is(/^\/pulls\?/)) return w.pr ? [{ number: 5 }] : [];
-      if (is(/^\/pulls\/5/)) return { merged: false, mergeable: true };
+      if (is(/^\/pulls\/5/)) return { merged: false, mergeable: true, ...w.pulls?.shift() };
       if (is(/^\/contents\/vercel\.json/)) return { content: Buffer.from(w.vercel ?? '{"git":{"deploymentEnabled":false}}').toString("base64") };
       if (is(/^\/commits\/\w+\/status/)) return { statuses: w.statuses ?? [] };
       if (is(/^\/actions\/runs\?head_sha=/)) return { workflow_runs: [{ id: 1, name: "ci", path: ".github/workflows/ci.yml", status: "queued" }, ...w.deploys ?? []] };
@@ -34,7 +34,7 @@ if (FILE) {
     if (is(/^\/issues\/1\/comments/)) { w.comments.push({ id: w.comments.length + 1, user: me, body: b.body, created_at: new Date().toISOString() }); return w.comments.at(-1); }
     if (is(/^\/issues\/1\/labels$/)) w.labels = [...new Set([...w.labels, ...b.labels])];
     if ((m = is(/^\/issues\/1\/labels\/(.+)/))) w.labels = w.labels.filter((l) => l !== decodeURIComponent(m[1]));
-    if (is(/\/merge$/)) return w.refuse ? new Response(JSON.stringify({ message: w.refuse }), { status: 405 }) : { sha: "abc" };
+    if (is(/\/merge$/)) return w.refuse && (w.times = (w.times ?? Infinity) - 1) >= 0 ? new Response(JSON.stringify({ message: w.refuse }), { status: 405 }) : { sha: "abc" };
     if (is(/^\/pulls$/)) { w.pr = true; return { number: 5 }; }
     return {};
   };
