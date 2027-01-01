@@ -147,6 +147,9 @@ test("가린 글을 다시 훑으면 아무것도 안 걸리고, 걸렸던 값�
     const text = [a, b, c].join(gap), out = hide(text);
     assert.deepEqual([spots(out), spots(text).filter((s) => out.includes(text.slice(s.from, s.to)))], [[], []], text);
   }
+  const phone = ["010", "1234", "5678"].join(""), sha = `${"a".repeat(20)}${phone}${"b".repeat(9)}`;   // 커밋 번호 안의 숫자는 번호가 아니다. 가리면 다음 자리가 그 커밋을 못 찾는다
+  assert.equal(hide(sha), sha); assert.deepEqual(hide({ base: sha }), { base: sha });
+  for (const x of [`tel%3A${phone}`, `${sha}c`, `abc${phone}`, `${sha} ${phone}`]) assert.match(hide(x), /가림: 휴대폰/, x);
   assert.equal(hide("값 9,000원 → 15,000원으로"), "값 9,000원 → (가림: 금액(원)처럼 보임)");   // pii-allow
 });
 test("구조 그림이 있는 저장소: 바뀐 값은 그림에 저절로 들어가고, 설명 없는 새 규칙은 돌려준다", () => {

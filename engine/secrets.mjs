@@ -21,8 +21,9 @@ export const RULES = [
 ];
 const SKIP = /^package-lock\.json$|^\.claude\/skills\/impeccable\//;   // 받아 온 그대로인 것만
 
+const HASH = /\b(?:[0-9a-f]{40}|[0-9a-f]{64})\b/g;   // 커밋 번호와 파일 지문. 2,500개에 하나쯤은 안에 휴대폰 번호 모양이 있다
 /** 비밀값처럼 보이는 자리 모두. 찾는 곳은 여기뿐이고, 막는 것(scan)과 가리는 것(hide)이 같이 쓴다. */
-export const spots = (text) => RULES.flatMap(([name, re, test]) => [...text.matchAll(new RegExp(re, "g"))].filter((m) => !test || test(m[0])).map((m) => ({ name, from: m.index, to: m.index + m[0].length })));
+export const spots = (all, text = all.replace(HASH, (h) => "x".repeat(h.length))) => RULES.flatMap(([name, re, test]) => [...text.matchAll(new RegExp(re, "g"))].filter((m) => !test || test(m[0])).map((m) => ({ name, from: m.index, to: m.index + m[0].length })));
 /** 글 묶음에서 그 자리를, 띄어쓰기 없이 붙어 있는 글자까지 가린다. */
 export function hide(x) {
   if (Array.isArray(x)) return x.map(hide);
