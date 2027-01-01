@@ -35,6 +35,14 @@ test("다시 고친 뒤에도 검수하고, 이미 끝난 검수는 다시 부�
   const whole = world({ ...START, state: at({ phase: "check", sha: "x", verdict: FOUND }) });
   assert.equal(whole.step("publish", { env: { PHASE: "check" } }).out.who, "[]");
 });
+test("만들다 되돌리기 어려운 일이 됐으면 남은 것부터 고치고 여쭤본다: 좋다고 하시면 만든 그대로 내므로", () => {
+  const risky = (o) => write(".orch/done.json", JSON.stringify({ ...DONE, answers: { risk: true }, ...o })), w = world(START);
+  const r = w.step("make", { ai: [write("src/add.mjs", GOOD) + risky({ examples: [] }), risky({})] });
+  assert.equal(r.calls, 2, r.text); assert.deepEqual(w.out("result.json").left, []);
+  const p = w.step("publish"); assert.ok(p.ok, p.text); assert.equal(w.state.ask.kind, "rise");
+  const bad = world(START); bad.step("make", { ai: Array(6).fill(write("src/add.mjs", GOOD) + risky({ examples: [] })) }); bad.step("publish");
+  assert.equal(bad.state.phase, "make"); assert.equal(bad.state.track.gate.stuck, 0);
+});
 test("Codex가 막혀 Claude가 검수하면 둘이 나눠 보고, 하나만 끝나면 남은 것부터 잇는다", () => {
   const verdict = (o) => write(".orch/verdict.json", JSON.stringify({ findings: [], notes: [], ...o })), one = { reason: 2, where: "b:2", what: "망가짐" };
   const w = world({ ...START, state: at({ phase: "check", sha: "x", done: DONE, answers: { see: false, do: true, store: false, risk: false } }) });

@@ -2,9 +2,9 @@
 // 카드(desk)도, 카드 밖에서 AI를 부르는 워크플로(`run: allow`)도 여기에 묻는다.
 import { memo, read, weekly } from "./week.mjs";
 
-export const MODELS = { fable: "claude-fable-5-2", opus: "claude-opus-5-6", sonnet: "claude-sonnet-5-5", astra: "gpt-6.3-astra", sol: "gpt-6.2-sol" };
+export const MODELS = { fable: "claude-fable-5-2", opus: "claude-opus-5-6", sonnet: "claude-sonnet-5-5", astra: "gpt-6.3-astra" };
 /** 상황판 스위치의 이름(ORCH_…). 없으면 모델 이름 그대로. */
-const SWITCH = { astra: "codex", sol: "codex" };
+const SWITCH = { astra: "codex" };
 export const isClaude = (id) => id.startsWith("claude-");
 export const company = (id) => (isClaude(id) ? "Claude" : "Codex");
 /** 카드의 자리마다 바라는 모델. 자리 이름은 claude.mjs의 MODES와 같다. review는 만들기 전에 명세를 보는 일도 한다. */
@@ -12,7 +12,7 @@ export const SEATS = { make: "sonnet", review: "astra" };
 /** 어느 회사의 AI가 검수하면 몇 개가 무엇을 보나. 묶음 하나가 검수 하나이고, 안의 이름은 scope.mjs의 LOOKS. */
 export const REVIEWS = { Codex: [["works", "broke"]], Claude: [["works"], ["broke"]] };
 /** 바라는 모델이 꺼져 있거나 그 회사의 한도가 찼으면 차례로 다음 것. */
-const NEXT = { fable: ["fable", "opus", "sonnet"], opus: ["opus", "sonnet"], sonnet: ["sonnet", "opus"], astra: ["astra", "opus", "sonnet"], sol: ["sol", "opus", "sonnet"] };
+const NEXT = { fable: ["fable", "opus", "sonnet"], opus: ["opus", "sonnet"], sonnet: ["sonnet", "opus"], astra: ["astra", "opus", "sonnet"] };
 const HUB = "/repos/jonghee1998/ai-orchestrator";
 const on = (v, d = true) => (v == null || String(v).trim() === "" ? d : ["on", "true", "1"].includes(String(v).trim().toLowerCase()));
 

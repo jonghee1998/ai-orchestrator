@@ -38,8 +38,8 @@ function formProblems(card, answers, done) {
   const ex = Array.isArray(done.examples) ? done.examples : [], out = [];
   const full = ex.filter((e) => e?.example && String(e.input ?? "").trim() && String(e.result ?? "").trim());
   if (full.length < ex.length) out.push("예 가운데 넣은 값이나 나온 결과가 빈 것이 있어요. 실제로 돌려 적어 주세요");
-  const want = card.examples.filter((e) => e.kind === "바뀜").length;
-  if (full.filter((e) => e.kind === "바뀜").length < want) out.push(`카드의 고칠 예 ${want}개를 모두 돌려 결과를 적어 주세요`);
+  const want = card.examples.length;   // 수만 본다. 카드에는 그냥 적힌 예도 '문제 0개 → 그대로 0개'나 '값이 없으면'의 일이면 만드는 AI는 그렇게 이름 붙인다(돌려보낸 18번 가운데 9번이 그것이었다: 퀀트 #861, 867, 868, 888)
+  if (full.length < want) out.push(`카드의 예 ${want}개를 모두 돌려 적어 주세요. 지금 ${full.length}개예요`);
   if (!full.some((e) => e.kind === "그대로")) out.push("'그대로'인 예(같이 걸리지만 지금 맞는 것)를 하나 돌려 적어 주세요");
   if (answers.do && !full.some((e) => e.kind === "없을 때")) out.push("'없을 때' 예(값이 없거나 일부만 있을 때)를 하나 돌려 적어 주세요");
   if (answers.see && !(Array.isArray(done.places) && done.places.length && done.places.every((p) => p?.screen && p.shot))) out.push("places에 바뀌어 보이는 화면마다 screen과, 자동 검사가 그 화면을 찍는 사진 파일 이름 shot을 적어 주세요. 찍는 장면이 없으면 더해 주세요");

@@ -16,7 +16,7 @@ import { SHIP_LOST, shipped, waitCi } from "./runs.mjs";
 import { MINUTES, linked } from "./tests.mjs";
 import { REVIEWS, allow, company, models, nameOf, paused, remember } from "./switches.mjs";
 import { hide, hideLines, scan } from "./secrets.mjs";
-import { compare, placesOf, publish as publishPhotos } from "./photos.mjs";
+import { compare, publish as publishPhotos } from "./photos.mjs";
 import { desk, wake } from "./desk.mjs";
 import { LABEL, ask, branchOf, finalText, note, readState, saveState, spent } from "./state.mjs";
 
@@ -116,9 +116,10 @@ const steps = {
       r = await talk("make", prompt, ".orch/done.json", { resume: r?.session, minutes: work(), look: diff });
       hits = put();
       if (r.until || r.auth || r.missing) break;
-      g = gate({ card, answers, done: readJson(".orch/done.json"), base });
+      const done = readJson(".orch/done.json");
+      g = gate({ card, answers, done, base });
       const bad = hits.length ? [...g.problems, hitText(hits)] : g.problems;
-      if (!hits.length && (g.stop || !bad.length)) break;   // 올리면 안 되는 값은 여쭙기 전에 먼저 고친다
+      if (!hits.length && (done?.stop || !bad.length)) break;   // 올리면 안 되는 값과, 만들다 네 답이 바뀐 일에서 남은 것은 여쭙기 전에 먼저 고친다: 좋다고 하시면 만든 그대로 낸다
       console.log(`[gate] 돌려줌 ${rounds + 1}: ${bad.map((p) => p.split("\n")[0]).join(" / ")}`);
       t = track(t, { left: bad });
       if (t.stuck || work() < 15) break;
@@ -165,12 +166,12 @@ const steps = {
     const stat = git(["diff", "--shortstat", base]).trim(), lines = { add: Number(/(\d+) insertion/.exec(stat)?.[1] ?? 0), del: Number(/(\d+) deletion/.exec(stat)?.[1] ?? 0) };
     if (r.why) return goOn(gh, n, s, { phase: "make", where: "ready", why: r.why, size: lines.add + lines.del });
     if (!left && !r.stop) return goOn(gh, n, s, { phase: "make", why: "만드는 시간이 다 돼 이어서 만듦", size: lines.add + lines.del });
+    if (left?.length && !r.stop && !done.stop) return goOn(gh, n, s, { phase: "make", where: "gate", why: "프로그램 확인에서 남은 것이 있음", left });
     if (r.stop || g.stop) {
       if (r.same && s.pr) s.back = "check";   // 그대로 이어 가라고 하시면 만들지 않고 검수부터
       if (!r.stop && !done.stop) { s.answers = g.answers; s.done = done; }
       return ask(gh, n, s, r.stop || done.stop ? "stop" : "rise", `${r.stop || g.stop}${!r.stop && !done.stop && done.summary ? `\n- 만든 것: ${done.summary}` : ""}\n\n답을 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요. 그대로 이어 가려면 \`${LABEL.go}\`만 붙이면 돼요.`);
     }
-    if (left.length) return goOn(gh, n, s, { phase: "make", where: "gate", why: "프로그램 확인에서 남은 것이 있음", left });
     if (both.length) { s.findings = both.map((f) => `${f}: 그사이 main이 바뀌어 겹쳤음. 둘 다 살려 푼다`); return goOn(gh, n, s, { phase: "make", where: "both", why: "그사이 바뀐 main과 겹친 곳을 풀러 감", left: both }); }
     passed(s, "make", "gate", "ready", "lost", "both"); closeLook(card, s);
     if (r.open?.length) note(s, `오래 걸리는 시험 ${r.open.length}개는 자동 검사가 끝까지 봄`);
@@ -235,10 +236,10 @@ const steps = {
     }
     s.findings = []; s.ci = ""; passed(s, "check", "ci", "lost");
     if (s.ok.final !== s.sha) {   // 합치기 전 물음은 한 번에: 달라진 사진과 되돌리기 어려운 일
-      const shot = await compare(gh, ci.run, s.base, a.see ? placesOf(s.done) : [], end), photo = shot.changed.length && (shot.base || a.see);
+      const shot = await compare(gh, ci.run, s.base, a.see ? s.done.places : [], end), photo = shot.changed.length && (shot.base || a.see);
       if (shot.unseen.length) return sendBack(gh, card, s, { photo: shot.unseen }, { where: "photo", why: "바뀐 화면이 사진에 안 찍혀 찍는 장면을 더하러 감" });   // 사진에 없으면 여쭐 수 없다
       if (photo || r.askMerge) return ask(gh, n, s, "final", finalText({
-        photo: photo && `${a.see ? "바뀐 화면을 봐 주세요." : "화면이 그대로일 줄 알았는데 달라졌어요. 봐 주세요."}\n\n${await publishPhotos(gh, n, s.sha, shot)}\n\n${changedWords(first.card, s)}`,
+        photo: photo && `${a.see ? "바뀐 화면을 봐 주세요." : "화면이 그대로일 줄 알았는데 달라졌어요. 봐 주세요."}\n\n${await publishPhotos(gh, n, s.sha, shot)}\n\n${changedWords(s)}`,
         risk: r.askMerge && `되돌리기 어려운 일이라 합치기 전에 여쭤요.\n- ${s.done.summary}\n- 바뀐 것: https://github.com/${gh.repo}/pull/${s.pr}/files`,
       }), photo ? LABEL.photo : LABEL.human);
       note(s, shot.found ? "화면 사진이 전과 같음" : "화면 사진 없음");
@@ -286,7 +287,7 @@ const moved = (gh, s) => { s.reuse = "moved"; note(s, "그사이 main이 바뀌�
 const hitText = (hits) => `공개 저장소에 올릴 수 없는 값이 있어요. 지우거나 드러나지 않게 바꿔 주세요. 가짜 값이 분명하면 그 줄에 pii-allow를, 진짜인데 꼭 있어야 하면 stop에 적어요: ${hitWords(hits)}`;
 const hitWords = (hits) => hits.slice(0, 10).map((h) => `${h.file} ${h.line}번째 줄 ${h.name}`).join(", ");
 const kst = (ms) => new Date(ms + 9 * 3600e3).toISOString().slice(5, 16).replace("T", " ");
-const changedWords = (card, s) => (s.done?.examples ?? []).filter((e) => e.kind === "바뀜").slice(0, 4).map((e) => `- ${e.example}`).join("\n") + "\n";
+const changedWords = (s) => (s.done?.examples ?? []).filter((e) => e.kind === "바뀜").slice(0, 4).map((e) => `- ${e.example}`).join("\n") + "\n";
 function pushUrl(gh) {
   // 토큰은 주소나 명령 줄이 아니라 git 설정 환경 변수로.
   Object.assign(env, { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader", GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${env.BOT_PAT}`).toString("base64")}` });

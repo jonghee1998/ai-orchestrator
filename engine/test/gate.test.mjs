@@ -86,6 +86,11 @@ test("만드는 AI는 네 답을 예로만 바꾼다", () => {
   const g = go(r, card(["src/add.mjs"], { do: true }), { ...DONE, answers: { see: true, do: false, risk: true } });
   assert.deepEqual([g.answers.see, g.answers.do], [true, true]); assert.match(g.stop, /되돌리기 어려운 것/);
 });
+test("카드의 예는 수로 센다: 이름을 달리 적었다고 되돌리지 않고, 빠지면 되돌린다", () => {
+  const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => b + a;\n");
+  const c = { ...card(["src/add.mjs"], { do: true }), examples: [{ kind: "바뀜" }, { kind: "바뀜" }, { kind: "없을 때" }] }, told = (...k) => go(r, c, { examples: k.map(ex) }).problems;
+  assert.deepEqual(told("바뀜", "없을 때", "그대로"), []); assert.match(told("없을 때", "그대로")[0], /예 3개를.*지금 2개/);
+});
 test("카드와 실제가 다르면 멈춘다", () => { const r = repo(); assert.equal(go(r, card(["src/add.mjs"], { do: true }), { stop: "지금 값이 달라요" }).stop, "지금 값이 달라요"); });
 test("비밀값과 개인정보를 찾고, 값은 돌려주지 않는다", () => {
   const d = (l) => `+++ b/a.js\n@@ -0,0 +5 @@\n+${l}`;
