@@ -48,7 +48,7 @@ type FetchLike = (input: string, init: { cache: "no-store"; credentials: "same-o
 /** 같은 경로·토큰의 동시 GET 을 하나로 합친다. 완료 후에는 캐시하지 않으므로 매 호출이 신선한 재검증이다.
  *  opts.join === false 면 진행 중 GET 에 합류하지도, 자기를 합류 대상으로 등록하지도 않고 항상 새로 요청한다
  *  (새로고침·쓰기 직후 재조회가 다른 로더의 오래된 GET 을 받지 않게). */
-export function createSharedGet(fetchFn: FetchLike) {
+export function createSharedGet(fetchFn: FetchLike, onExpired: () => void = () => {}) {
   const pending = new Map<string, Promise<SharedResponse>>();
   return function sharedGet(path: string, token: string, opts?: { join?: boolean }): Promise<SharedResponse> {
     const join = opts?.join !== false;
@@ -60,6 +60,7 @@ export function createSharedGet(fetchFn: FetchLike) {
     const run = (async () => {
       const r = await fetchFn(path, { cache: "no-store", credentials: "same-origin", headers: tokenHeaders(token) });
       const body = await r.json().catch(() => null);
+      if (r.status === 401) onExpired();   // 읽기 요청이 모두 여기를 지나므로, 로그인이 풀린 것은 여기서만 안다
       return { status: r.status, body };
     })();
     if (!join) return run;
