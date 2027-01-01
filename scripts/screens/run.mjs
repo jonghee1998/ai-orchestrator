@@ -425,9 +425,9 @@ try {
       if (!(await page.getByRole("heading", { name: "지금 일하는 AI" }).count())) problems.push("[agents] '지금 일하는 AI' 제목이 없음");
       // 작업마다 [이름, 작은 글]. 프로젝트 이름은 줄이지 않은 저장소 이름.
       for (const [name, works] of [
-        ["orch-screens", [["상황판 시험 작업", "Opus · 구현 중 1/1 · #11"], ["사진 기다리는 시험 작업", "나 · 사진 확인 대기 · #12"]]],
-        ["orch-second", [["의견 보내기 멈춤 고치기", "Opus · 구현 중 1/1 · #31"], ["둘째저장소 검수 작업", "Opus · 검수 중 1/1 · #32"], ["구조 탭 설명 글 고치기", "나 · 사진 확인 대기 · #33"]]],
-        ["orch-third", [["셋째저장소 카드 작업", "Opus · 검수 중 1/1 · #41"]]],
+        ["orch-screens", [["상황판 시험 작업", "Sonnet · 구현 중 1/1 · #11"], ["사진 기다리는 시험 작업", "나 · 사진 확인 대기 · #12"]]],
+        ["orch-second", [["의견 보내기 멈춤 고치기", "Sonnet · 구현 중 1/1 · #31"], ["둘째저장소 검수 작업", "Codex · 검수 중 1/1 · #32"], ["구조 탭 설명 글 고치기", "나 · 사진 확인 대기 · #33"]]],
+        ["orch-third", [["셋째저장소 카드 작업", "Codex · 검수 중 1/1 · #41"]]],
       ]) {
         const row = page.getByTestId(`orch-agents-project-${name}`);
         const head = await text1(row.locator(":scope > div").first());
@@ -439,7 +439,7 @@ try {
       const heads = await page.locator('[data-testid^="orch-agents-project-"] > div').evaluateAll((els) => els.map((e) => (e.textContent ?? "").replace(/\s+/g, " ").trim()));
       if (heads.join(" / ") !== "orch-screens 2개 / orch-second 3개 / orch-third 1개 / orch-fourth 쉬는 중") problems.push(`[agents] '지금 일하는 AI' 프로젝트 줄이 넷(일하는 셋, 쉬는 하나) 차례가 아님 (${heads.join(" / ")})`);
       const idle = await page.getByTestId("orch-agents-idle").locator("p").evaluateAll((els) => els.map((e) => (e.textContent ?? "").replace(/\s+/g, " ").trim()));
-      if (idle.join(" / ") !== "쉬는 AI Sonnet · Codex / OFF Fable") problems.push(`[agents] 쉬는 AI 줄이 '쉬는 AI Sonnet · Codex / OFF Fable' 이 아님 (${idle.join(" / ")})`);
+      if (idle.join(" / ") !== "쉬는 AI Opus / OFF Fable") problems.push(`[agents] 쉬는 AI 줄이 '쉬는 AI Opus / OFF Fable' 이 아님 (${idle.join(" / ")})`);
       // 원문 링크는 눌렀을 때만
       const work = page.getByTestId("orch-agents-project-orch-second").getByTestId("orch-agent-work").nth(2);
       const issueLink = work.locator('a[href$="/issues/33"][target="_blank"]');

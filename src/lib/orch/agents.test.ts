@@ -32,17 +32,20 @@ test("status → agent assignment", () => {
     { "o/a": sw() },
   );
   assert.deepEqual(rows.map((r) => r.agent), ["sonnet", "opus", "fable", "codex", "user"]);
-  assert.deepEqual(row(rows, "opus").items.map((i) => [i.number, i.activity]), [[1, "구현 중"], [2, "수정 중"], [3, "검수 중"]]);
+  assert.deepEqual(row(rows, "sonnet").items.map((i) => [i.number, i.activity]), [[1, "구현 중"], [2, "수정 중"]]);
+  assert.deepEqual(row(rows, "codex").items.map((i) => [i.number, i.activity]), [[3, "검수 중"]]);
   assert.deepEqual(row(rows, "user").items.map((i) => [i.number, i.activity]), [[5, "답을 기다림"]]);
-  assert.deepEqual([row(rows, "sonnet").items, row(rows, "codex").items], [[], []]);
+  assert.deepEqual(row(rows, "opus").items, []);
+  const off = activeAgents([mk("implementing", 1), mk("reviewing", 3)], { "o/a": sw({ codex: false, sonnet: false }) });
+  assert.deepEqual(row(off, "opus").items.map((i) => i.number), [1, 3], "Codex나 Sonnet을 끄면 Opus가 한다");
 });
 
 test("multiple repos mix per their own switches; item fields", () => {
   const a = run({ repo: "o/a", number: 1, goal: "ga", name: "na", step: 2, total: 4, steps: [step(2)] });
   const b = run({ repo: "o/b", number: 2, url: "u2" });
-  const rows = activeAgents([a, b], { "o/a": sw(), "o/b": sw({ opus: false }) });
-  assert.deepEqual(row(rows, "opus").items, [{ repo: "o/a", number: 1, url: "u1", goal: "ga", name: "na", step: 2, total: 4, activity: "구현 중" }]);
-  assert.deepEqual(row(rows, "sonnet").items.map((i) => i.repo), ["o/b"]);
+  const rows = activeAgents([a, b], { "o/a": sw(), "o/b": sw({ sonnet: false }) });
+  assert.deepEqual(row(rows, "sonnet").items, [{ repo: "o/a", number: 1, url: "u1", goal: "ga", name: "na", step: 2, total: 4, activity: "구현 중" }]);
+  assert.deepEqual(row(rows, "opus").items.map((i) => i.repo), ["o/b"]);
 });
 
 test("empty input: four idle rows", () => {
@@ -53,9 +56,9 @@ test("empty input: four idle rows", () => {
 // ---- switches
 test("null switches → engine defaults (all on)", () => {
   const rows = activeAgents([run(), run({ status: "reviewing", number: 2 })], { "o/a": null });
-  assert.equal(row(rows, "opus").items.length, 2);
+  assert.deepEqual([row(rows, "sonnet").items.length, row(rows, "codex").items.length], [1, 1]);
   assert.ok(rows.every((r) => !r.off));
-  assert.equal(row(activeAgents([run()], {}), "opus").items.length, 1); // repo missing from map
+  assert.equal(row(activeAgents([run()], {}), "sonnet").items.length, 1); // repo missing from map
 });
 
 test("off: true only when OFF in every repo with switches", () => {
@@ -109,10 +112,10 @@ test("Actions AI jobs: lab-fable·lab-idea → Fable (OFF면 Opus), brief → Op
 
 // ---- AI 브리프 실행 줄
 
-test("activeAgents: codex 단계면 codex 줄, Claude 작업은 꺼진 모델 대신 다음 모델 줄", () => {
+test("activeAgents: 꺼진 모델의 일은 다음 모델 줄", () => {
   const base = { repo: "o/a", workflow: "brief.yml", title: "t", url: "u", activity: "AI 브리프 작성 중", startedAt: "" };
   const rows = activeAgents([], { "o/a": sw({ codex: false }) }, [{ ...base, agent: "codex" }]);
-  assert.equal(row(rows, "codex").items.length, 1, "스위치와 상관없이 codex 줄");
+  assert.equal(row(rows, "opus").items.length, 1, "Codex를 껐으면 Opus가 한다");
   const next = activeAgents([], { "o/a": sw({ opus: false }) }, [{ ...base, agent: "opus" }]);
   assert.equal(row(next, "sonnet").items.length, 1, "Opus를 껐으면 Sonnet이 한다");
   const unread = activeAgents([], {}, [{ ...base, agent: "sonnet" }]);

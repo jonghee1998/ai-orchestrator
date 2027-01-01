@@ -68,10 +68,10 @@ test("screens fixtures: two repos give the 지금 일하는 AI example rows", as
   const rows = activeAgents(views.flatMap((v) => v.runs), Object.fromEntries(views.map((v) => [v.repo, v.switches])));
   const got = Object.fromEntries(rows.map((r) => [r.agent, [r.off, r.items.map((i) => `${i.repo}#${i.number} ${i.activity}`)]]));
   assert.deepEqual(got, {
-    sonnet: [false, []],
-    opus: [false, ["example/orch-screens#11 구현 중", "example/orch-second#31 구현 중", "example/orch-second#32 검수 중"]],
+    sonnet: [false, ["example/orch-screens#11 구현 중", "example/orch-second#31 구현 중"]],
+    opus: [false, []],
     fable: [true, []],
-    codex: [false, []],
+    codex: [false, ["example/orch-second#32 검수 중"]],
     user: [false, ["example/orch-screens#12 사진 확인 대기", "example/orch-second#33 사진 확인 대기"]],
   });
 });
