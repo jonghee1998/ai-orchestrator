@@ -6,7 +6,7 @@ import { route } from "./scope.mjs";
 import { closed, paused } from "./switches.mjs";
 import { LABEL, ask, branchOf, newState, note, mark, pause, readState, resume, saveState } from "./state.mjs";
 
-const runName = /^card #(\d+) /;
+export const runName = /^card #(\d+) /;
 export const LOST_MS = 4 * 60_000;   // 깨운 실행이 목록에 보이기까지 기다려 주는 시간
 
 /** 사용자가 이 작업을 세웠나: 그만두기(cancel)나 멈춤(halt). 깨우는 자리와 도는 자리가 이것 하나로 본다. 엔진이 여쭙느라 붙인 것은 멈춤이 아니다. */
