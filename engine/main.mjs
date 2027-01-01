@@ -46,6 +46,14 @@ function closeLook(card, s) {
   delete s.verdict;
 }
 
+/** 낸 것을 만들기로 돌려보낸다. 횟수와 까닭은 여기서만 센다. */
+function sendBack(gh, card, s, findings, fail, to) {
+  s.findings = findings; s.fails = [...(s.fails ?? []), { sha: s.sha, round: s.round, ...fail }]; s.round += 1; closeLook(card, s);
+  return goOn(gh, n, s, { phase: "make", ...to });
+}
+/** 사용량 한도가 풀릴 때까지 그대로 둔다. desk가 그때 이어서 한다. */
+const hold = (gh, s, until, when) => { Object.assign(s, { until, held: Date.now() }); return saveState(gh, n, note(s, `${when} 사용량 한도. ${kst(until)}에 풀리면 이어서 해요`)); };
+
 const steps = {
   desk: () => desk(github(), { owner }),
 
@@ -123,14 +131,13 @@ const steps = {
 
   /** 새 컴퓨터에서 다시 걸러 올린다. 만든 AI가 돌던 자리에는 GitHub 쓰기 토큰이 없다. */
   async publish() {
-    const gh = github(), { card, state: s, stopped } = await load(gh), stop = () => out({ go: false, who: seatsFor(false) });
-    if (stopped || !s) return stop();
+    const gh = github(), { card, state: s, stopped } = await load(gh);   // 내보내는 값(go) 없이 끝나면 뒤 자리는 돌지 않는다
+    if (stopped || !s) return;
     if (env.PHASE === "check") return out({ go: true, who: seatsFor(toReview(card, s) && !whole(s.verdict)) });
     const r = readJson(path.join(OUT, "result.json")); await remember(gh, pay(s));
-    if (!r) { await goOn(gh, n, s, { phase: "make", where: "lost", why: "만드는 자리가 결과를 못 남기고 끝남" }); return stop(); }
+    if (!r) return goOn(gh, n, s, { phase: "make", where: "lost", why: "만드는 자리가 결과를 못 남기고 끝남" });
     if (r.more) s.more = r.more;
     if (!r.reused) delete s.reuse;   // AI가 손댔으면 이미 본 코드가 아니다
-    if (r.auth) { await ask(gh, n, s, "stop", `Claude 로그인 열쇠가 거절됐어요. 컴퓨터에서 \`claude setup-token\`으로 새 값을 만들어 https://github.com/${gh.repo}/settings/secrets/actions 의 CLAUDE_CODE_OAUTH_TOKEN에 넣고 \`${LABEL.go}\`를 붙여 주세요.`); return stop(); }
     const done = readJson(path.join(OUT, "done.json")) ?? {}, patch = path.join(OUT, "work.patch"), before = answersOf(card, s);
     const base = git(["rev-parse", "HEAD"]).trim(), commit = () => git(["-c", "user.name=orch-bot", "-c", "user.email=orch-bot@users.noreply.github.com", "commit", "-q", "-m", `${card.title} (#${n})`]);
     let both = [];
@@ -142,28 +149,26 @@ const steps = {
     const g = gate({ card, answers: before, done, base, tests: false });
     restore(base, g.outside);
     const hits = scan(git(["diff", "--cached", "--unified=0", base]));
-    if (hits.length) { await ask(gh, n, s, "stop", `비밀값이나 개인정보처럼 보이는 것이 있어 올리지 않았어요: ${hitWords(hits)}\n\n어떻게 할지 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요.`); return stop(); }
+    if (hits.length) return ask(gh, n, s, "stop", `비밀값이나 개인정보처럼 보이는 것이 있어 올리지 않았어요: ${hitWords(hits)}\n\n어떻게 할지 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요.`);
     const files = git(["diff", "--cached", "--name-only", base]).split("\n").filter(Boolean);
     if (files.length) {
       commit();
       git(["push", "-q", "--force", pushUrl(gh), `HEAD:refs/heads/${branchOf(n)}`]);
       s.sha = git(["rev-parse", "HEAD"]).trim(); s.base = base;
     }
-    if (r.until) {
-      s.until = r.until; s.held = Date.now(); note(s, `Claude 사용량 한도. ${kst(r.until)}에 풀리면 이어서 해요`);
-      await saveState(gh, n, s); return stop();
-    }
+    if (r.until) return hold(gh, s, r.until, "만드는 중");
+    if (r.auth) return ask(gh, n, s, "stop", `Claude 로그인 열쇠가 거절됐어요. 컴퓨터에서 \`claude setup-token\`으로 새 값을 만들어 https://github.com/${gh.repo}/settings/secrets/actions 의 CLAUDE_CODE_OAUTH_TOKEN에 넣고 \`${LABEL.go}\`를 붙여 주세요.`);
     const stat = git(["diff", "--shortstat", base]).trim(), lines = { add: Number(/(\d+) insertion/.exec(stat)?.[1] ?? 0), del: Number(/(\d+) deletion/.exec(stat)?.[1] ?? 0) };
-    if (r.why) { await goOn(gh, n, s, { phase: "make", where: "ready", why: r.why }); return stop(); }
-    if (!r.left && !r.stop) { await goOn(gh, n, s, { phase: "make", why: "만드는 시간이 다 돼 이어서 만듦", size: lines.add + lines.del }); return stop(); }
+    if (r.why) return goOn(gh, n, s, { phase: "make", where: "ready", why: r.why });
+    if (!r.left && !r.stop) return goOn(gh, n, s, { phase: "make", why: "만드는 시간이 다 돼 이어서 만듦", size: lines.add + lines.del });
     if (r.stop || g.stop) {
       if (r.same && s.pr) s.back = "check";   // 그대로 이어 가라고 하시면 만들지 않고 검수부터
       if (!r.stop && !done.stop) { s.answers = g.answers; s.done = done; }
-      await ask(gh, n, s, r.stop || done.stop ? "stop" : "rise", `${r.stop || g.stop}${!r.stop && !done.stop && done.summary ? `\n- 만든 것: ${done.summary}` : ""}\n\n답을 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요. 그대로 이어 가려면 \`${LABEL.go}\`만 붙이면 돼요.`); return stop();
+      return ask(gh, n, s, r.stop || done.stop ? "stop" : "rise", `${r.stop || g.stop}${!r.stop && !done.stop && done.summary ? `\n- 만든 것: ${done.summary}` : ""}\n\n답을 댓글로 적고 \`${LABEL.go}\`를 붙여 주세요. 그대로 이어 가려면 \`${LABEL.go}\`만 붙이면 돼요.`);
     }
     if (r.hits?.length) r.left.push(...r.hits.map((h) => `${h.file} ${h.line}번째 줄이 ${h.name}처럼 보여 그 파일만 뺐음. 드러나지 않게 다시 만들기(가짜 값이 분명하면 그 줄에 pii-allow)`));
-    if (r.left.length) { s.findings = few(r.left); await goOn(gh, n, s, { phase: "make", where: "gate", why: "프로그램 확인에서 남은 것이 있음", left: r.left }); return stop(); }
-    if (both.length) { s.findings = both.map((f) => `${f}: 그사이 main이 바뀌어 겹쳤음. 둘 다 살려 푼다`); await goOn(gh, n, s, { phase: "make", where: "both", why: "그사이 바뀐 main과 겹친 곳을 풀러 감", left: both }); return stop(); }
+    if (r.left.length) { s.findings = few(r.left); return goOn(gh, n, s, { phase: "make", where: "gate", why: "프로그램 확인에서 남은 것이 있음", left: r.left }); }
+    if (both.length) { s.findings = both.map((f) => `${f}: 그사이 main이 바뀌어 겹쳤음. 둘 다 살려 푼다`); return goOn(gh, n, s, { phase: "make", where: "both", why: "그사이 바뀐 main과 겹친 곳을 풀러 감", left: both }); }
     passed(s, "make", "gate", "ready", "lost", "both"); closeLook(card, s);
     if (r.open?.length) note(s, `오래 걸리는 시험 ${r.open.length}개는 자동 검사가 끝까지 봄`);
     s.answers = raise(g.answers, r); if (r.look) note(s, `검수도 받음: ${r.look}`);
@@ -208,7 +213,7 @@ const steps = {
     if (got?.findings) s.verdict = { findings: got.findings, notes: got.notes, unseen: got.unseen, by: got.by };
     const verdict = need ? s.verdict : { findings: [], notes: [], unseen: [] };
     if (!whole(verdict)) {
-      if (got?.until) { s.until = got.until; s.held = Date.now(); note(s, `검수 중 사용량 한도. ${kst(got.until)}에 풀리면 이어서 해요`); return saveState(gh, n, s); }
+      if (got?.until) return hold(gh, s, got.until, "검수 중");
       return goOn(gh, n, s, { phase: "check", why: "검수가 안 끝나 남은 데부터 이어서 봄", left: verdict?.unseen });
     }
     const findings = verdict.findings.filter((f) => REASONS[f?.reason]).map((f) => `[${REASONS[f.reason]}] ${f.where ?? ""} ${f.what}`);
@@ -222,17 +227,13 @@ const steps = {
     if (need) note(s, findings.length ? `검수에서 ${findings.length}개로 돌아옴: ${[...new Set(findings.map((f) => /\[(.+?)\]/.exec(f)[1]))].join(", ")} · ${verdict.by}` : `검수 통과 · ${verdict.by}`);
     if (failed) note(s, `자동 검사 실패: ${ci.names.join(", ")}`);
     if (findings.length || failed) {
-      s.findings = findings; s.ci = failed ? ci.log : ""; s.fails = [...(s.fails ?? []), { sha: s.sha, round: s.round, review: findings, ci: failed ? ci.names : [] }];
-      s.round += 1; closeLook(card, s);
-      return goOn(gh, n, s, { phase: "make", where: "fix", why: `${s.round}번째로 고치러 감`, left: [...findings, ...(failed ? [...ci.names.map((x) => `자동 검사 '${x}' 실패`), ...ci.failed] : [])] });
+      s.ci = failed ? ci.log : "";
+      return sendBack(gh, card, s, findings, { review: findings, ci: failed ? ci.names : [] }, { where: "fix", why: `${s.round + 1}번째로 고치러 감`, left: [...findings, ...(failed ? [...ci.names.map((x) => `자동 검사 '${x}' 실패`), ...ci.failed] : [])] });
     }
     s.findings = []; s.ci = ""; passed(s, "check", "ci", "lost");
     if (s.ok.final !== s.sha) {   // 합치기 전 물음은 한 번에: 달라진 사진과 되돌리기 어려운 일
       const shot = await compare(gh, ci.run, s.base, a.see ? placesOf(s.done) : [], end), photo = shot.changed.length && (shot.base || a.see);
-      if (shot.unseen.length) {   // 바뀐 화면이 사진에 없으면 여쭐 수 없다: 찍히게 고치러 간다
-        s.findings = shot.unseen; s.fails = [...(s.fails ?? []), { sha: s.sha, round: s.round, photo: shot.unseen }]; s.round += 1; closeLook(card, s);
-        return goOn(gh, n, s, { phase: "make", where: "photo", why: "바뀐 화면이 사진에 안 찍혀 찍는 장면을 더하러 감", left: s.findings });
-      }
+      if (shot.unseen.length) return sendBack(gh, card, s, shot.unseen, { photo: shot.unseen }, { where: "photo", why: "바뀐 화면이 사진에 안 찍혀 찍는 장면을 더하러 감", left: shot.unseen });   // 사진에 없으면 여쭐 수 없다
       if (photo || r.askMerge) return ask(gh, n, s, "final", finalText({
         photo: photo && `${a.see ? "바뀐 화면을 봐 주세요." : "화면이 그대로일 줄 알았는데 달라졌어요. 봐 주세요."}\n\n${await publishPhotos(gh, n, s.sha, shot)}\n\n${changedWords(first.card, s)}`,
         risk: r.askMerge && `되돌리기 어려운 일이라 합치기 전에 여쭤요.\n- ${s.done.summary}\n- 바뀐 것: https://github.com/${gh.repo}/pull/${s.pr}/files`,

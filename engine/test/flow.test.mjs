@@ -117,7 +117,7 @@ test("그사이 main과 겹치면 겹친 채로 남기고, 이어서 풀게 한�
   w.step("make", { ai: [write("src/add.mjs", GOOD) + done] });
   w.commit({ "src/add.mjs": ADD.replace("a - b", "a * b"), ".github/workflows/ci.yml": "b\n" });
   const r = w.step("publish", { env: { PHASE: "make" } });
-  assert.ok(r.ok, r.text); assert.equal(r.out.go, "false"); assert.match(w.file("orch/card-1", "src/add.mjs"), /<{7}[^]*a \* b[^]*a \+ b/);
+  assert.ok(r.ok, r.text); assert.notEqual(r.out.go, "true"); assert.match(w.file("orch/card-1", "src/add.mjs"), /<{7}[^]*a \* b[^]*a \+ b/);
   assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches make"); assert.match(w.state.findings[0], /src\/add\.mjs/);
   w.clear();
   const next = w.step("make", { ai: [`if (!fs.readFileSync("src/add.mjs", "utf8").includes("<<<<<<<")) throw 1;` + write("src/add.mjs", GOOD) + done] });
@@ -156,6 +156,16 @@ test("고치러 와서 아무것도 안 바꿨으면 같은 코드를 또 검수
   y.step("make", { ai: [done] }); assert.equal(y.out("result.json").stop, undefined);   // 적는 것만 모자라 온 것이면 코드는 그대로여도 된다
   const x = world({ ...START, state: at({ round: 2, pr: 5, sha: "x", fails: [{ sha: "x" }], findings: ["a"] }) }); x.commit({ "src/add.mjs": ADD + "// 2\n" }, "orch/card-1");
   x.step("make", { ai: [write("src/add.mjs", GOOD) + done] }); assert.equal(x.out("result.json").stop, undefined);   // 바꿨으면 그대로 간다
+});
+test("만드는 도중에 로그인이 거절되거나 한도가 차도, 그때까지 만든 것은 올려 둔다", () => {
+  const shut = { auth: `console.log(JSON.stringify({ type: "result", is_error: true, session_id: "s", result: "OAuth token has expired" })); process.exit(1);`,
+    until: `console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${Math.round(Date.now() / 1000) + 3600} } })); process.exit(1);` };
+  for (const [why, end] of Object.entries(shut)) {
+    const w = world(START); w.step("prep"); w.step("make", { ai: [write("src/add.mjs", GOOD) + end] });
+    const r = w.step("publish", { env: { PHASE: "make" } });
+    assert.ok(r.ok, r.text); assert.notEqual(r.out.go, "true"); assert.equal(w.file("orch/card-1", "src/add.mjs"), GOOD.trim());
+    assert.deepEqual([w.state.phase, w.state.ask?.kind, !!w.state.until], why === "auth" ? ["ask", "stop", false] : ["make", undefined, true]);
+  }
 });
 test("처음부터 끝까지 한 바퀴: 틀린 코드 → 검수가 돌려보냄 → 자동 검사를 끄고 고침 → 다시 검수 → 합침 → 배포 확인 → 끝", () => {
   const w = world(START), all = [], verdict = (findings) => write(".orch/verdict.json", JSON.stringify({ findings, notes: [] }));
