@@ -113,6 +113,7 @@ const steps = {
     }
     if (hits.length && r.session && !r.until && !r.auth)   // 시간이 다 됐어도, 올리면 안 되는 값은 만든 AI가 이 자리에서 고치고 끝낸다
       await claude("make", againPrompt([hitText(hits)]), { resume: r.session, minutes: Math.min(FIX, left("make")) });
+    if (r.quit) return put({ why: `만드는 AI가 낼 것을 안 쓰고 끝냄: ${hide(r.text).slice(0, 200)}` });
     put(g && { answers: g.answers, look: g.look, open: g.open, left: hide(g.problems.filter((p) => !p.startsWith(OUTSIDE))) });
   },
 

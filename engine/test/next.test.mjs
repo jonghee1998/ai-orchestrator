@@ -40,7 +40,8 @@ test("턴이 다 되면 같은 대화를 잇고, 시간이 다 되면 본 데까
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "talk-")), file = path.join(dir, "v.json"), said = [];
   const fakeRun = (writeAt) => async (_, say, { resume, minutes }) => { said.push([say, resume, minutes > 0]); if (said.length === writeAt) fs.writeFileSync(file, "{}"); return { session: "s", until: null, auth: false }; };
   const r = await talk("review", "시작", file, { minutes: 40, run: fakeRun(2) });
-  assert.deepEqual([r.missing, said.length, said[1][1]], [false, 2, "s"]);
+  assert.deepEqual([r.missing, said.length, said[1][1]], [false, 2, "s"]); assert.ok(said[1][0].includes(file));
+  said.length = 0; await talk("review", "시작", path.join(dir, "more.json"), { minutes: 40, run: async (...a) => ({ ...await fakeRun(9)(...a), more: said.length < 5 }) }); assert.equal(said.length, 6);   // 턴이 모자란 것은 세지 않는다
   said.length = 0;
   const w = await talk("review", "시작", path.join(dir, "none.json"), { minutes: 0.001, wrap: "마무리", run: fakeRun(9) });
   assert.deepEqual([said.map((x) => x[0]), w.missing], [["시작", "마무리"], true]);
