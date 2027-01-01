@@ -10,7 +10,7 @@ export const start = (bin, args, prompt, { cwd = process.cwd(), minutes, pass = 
   const stop = () => { cut = true; p.kill("SIGTERM"); }, timer = setTimeout(stop, minutes * 60_000);
   p.stdout.on("data", (d) => {
     const lines = (rest + d).split("\n"); rest = lines.pop();
-    for (const l of lines) { let e; try { e = JSON.parse(l); } catch { continue; } if (e && each(e, stop)) events.push(e); }   // JSON이 아닌 줄은 넘긴다
+    for (const l of lines) { let e; try { e = JSON.parse(l); } catch { continue; } if (e && each(e)) events.push(e); }   // JSON이 아닌 줄은 넘긴다
   });
   p.stderr.on("data", (d) => { err = (err + d).slice(-2000); });
   p.on("error", (e) => { err = e.message; });

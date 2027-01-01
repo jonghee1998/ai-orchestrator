@@ -9,7 +9,7 @@ import { LOOKS, MOST, REASONS, needsReview, route } from "./scope.mjs";
 import { PRECHECK, left, startClock, talk } from "./claude.mjs";
 import { mask } from "./codex.mjs";
 import { OUT, pay, spentOf } from "./meter.mjs";
-import { CI_WAIT, few, goOn, passed, room, track } from "./next.mjs";
+import { CI_WAIT, few, goOn, passed, track } from "./next.mjs";
 import { againPrompt, cardCheckPrompt, makePrompt, reviewPrompt, wrapPrompt } from "./prompts.mjs";
 import { OUTSIDE, gate, git, lay, raise, readJson, restore } from "./gate.mjs";
 import { SHIP_LOST, shipped, waitCi } from "./runs.mjs";
@@ -89,19 +89,22 @@ const steps = {
     const mine = ["--", ".", ":(exclude).orch", ":(exclude).screens"];
     /**
      * 여기까지 만든 것을 남긴다. AI가 손을 뗄 때마다 부르니, 뒤에서 무엇이 끊겨도 만든 것은 남는다. → 올리면 안 되는 값
-     * 공개 저장소의 보관함은 누구나 받을 수 있으니, 비밀값이 보이는 파일과 글은 빼고 넘긴다.
+     * 공개 저장소의 보관함은 누구나 받을 수 있으니, 비밀값이 보이는 줄은 가리고 넘긴다. 이 자리의 파일은 그대로 둔다.
      */
-    const diff = (...out) => { git(["add", "-A"]); return git(["diff", "--cached", "--binary", base, ...mine, ...out]); }, before = diff();
+    const diff = () => { git(["add", "-A"]); return git(["diff", "--cached", "--binary", base, ...mine]); }, before = diff();
     const put = (x) => {
       git(["add", "-A"]);
       const hits = scan(git(["diff", "--cached", "--unified=0", base, ...mine])), done = readJson(".orch/done.json");
-      save("work.patch", diff(...new Set(hits.map((h) => `:(exclude,literal)${h.file}`))));
+      const real = new Map(hits.map((h) => [h.file, fs.readFileSync(h.file)]));
+      for (const [f, text] of real) fs.writeFileSync(f, String(text).split("\n").map((l, i) => (hits.some((h) => h.file === f && h.line === i + 1) ? hide(l) : l)).join("\n"));
+      save("work.patch", diff());
+      for (const [f, text] of real) fs.writeFileSync(f, text);
       if (done) save("done.json", hide(done));
       save("result.json", { hits, base, more, until: r?.until, auth: r?.auth, left: null, returns: rounds, ...x });
       return hits;
     };
     if (route(answers).cardCheck && !s.more) {
-      const file = ".orch/card-check.json", c = await talk("review", cardCheckPrompt(card, s), file, { minutes: Math.min(PRECHECK, left("make") / 2), dollars: room(s), wrap: wrapPrompt(file) }), found = readJson(file);
+      const file = ".orch/card-check.json", c = await talk("review", cardCheckPrompt(card, s), file, { minutes: Math.min(PRECHECK, left("make") / 2), wrap: wrapPrompt(file) }), found = readJson(file);
       if (!found) return save("result.json", { until: c.until, auth: c.auth, why: "카드 점검이 안 끝남" });
       more = (found.missing ?? []).slice(0, MOST.more).map(String);
       if (found.unclear) return save("result.json", { stop: String(found.unclear), more });
@@ -110,7 +113,7 @@ const steps = {
     const work = () => left("make") - MINUTES;   // 마지막 시험에 쓸 것은 남겨 둔다
     let hits = [];
     for (let t; ; rounds++) {   // 프로그램이 거른 것은, 줄어드는 동안 같은 대화에서 고친다
-      r = await talk("make", prompt, ".orch/done.json", { resume: r?.session, minutes: work(), dollars: room(s) });
+      r = await talk("make", prompt, ".orch/done.json", { resume: r?.session, minutes: work(), look: diff });
       hits = put();
       if (r.until || r.auth || r.missing) break;
       g = gate({ card, answers, done: readJson(".orch/done.json"), base });
@@ -154,13 +157,13 @@ const steps = {
       git(["push", "-q", "--force", pushUrl(gh), `HEAD:refs/heads/${branchOf(n)}`]);
       s.sha = git(["rev-parse", "HEAD"]).trim(); s.base = base;
     }
-    // 어디서 멈췄든, 빼고 올린 파일은 다음에 만드는 AI에게 꼭 알린다
-    const cut = (r.hits ?? []).map((h) => `${h.file} ${h.line}번째 줄이 ${h.name}처럼 보여 그 파일만 뺐음. 드러나지 않게 다시 만들기(가짜 값이 분명하면 그 줄에 pii-allow)`), left = cut.length ? [...(r.left ?? []), ...cut] : r.left;
-    if (left?.length) s.findings = few(left);
+    // 어디서 멈췄든, 가리고 올린 줄은 다음에 만드는 AI에게 꼭 알린다
+    const cut = (r.hits ?? []).map((h) => `${h.file} ${h.line}번째 줄이 ${h.name}처럼 보여 그 줄만 가렸음. 드러나지 않게 다시 쓰기(가짜 값이 분명하면 그 줄에 pii-allow)`), left = r.left && [...cut, ...r.left];
+    if (cut.length || left?.length) s.findings = few([...new Set(left ?? [...cut, ...(s.findings ?? [])])]);   // 덜 만들고 끊겼으면 고치던 것도 그대로 남는다
     if (r.until) return hold(gh, s, r.until, "만드는 중");
     if (r.auth) return ask(gh, n, s, "stop", `Claude 로그인 열쇠가 거절됐어요. 컴퓨터에서 \`claude setup-token\`으로 새 값을 만들어 https://github.com/${gh.repo}/settings/secrets/actions 의 CLAUDE_CODE_OAUTH_TOKEN에 넣고 \`${LABEL.go}\`를 붙여 주세요.`);
     const stat = git(["diff", "--shortstat", base]).trim(), lines = { add: Number(/(\d+) insertion/.exec(stat)?.[1] ?? 0), del: Number(/(\d+) deletion/.exec(stat)?.[1] ?? 0) };
-    if (r.why) return goOn(gh, n, s, { phase: "make", where: "ready", why: r.why });
+    if (r.why) return goOn(gh, n, s, { phase: "make", where: "ready", why: r.why, size: lines.add + lines.del });
     if (!left && !r.stop) return goOn(gh, n, s, { phase: "make", why: "만드는 시간이 다 돼 이어서 만듦", size: lines.add + lines.del });
     if (r.stop || g.stop) {
       if (r.same && s.pr) s.back = "check";   // 그대로 이어 가라고 하시면 만들지 않고 검수부터
@@ -194,7 +197,7 @@ const steps = {
     const seats = (id) => (had ? [Object.keys(LOOKS)] : REVIEWS[company(id)]), list = (x) => (Array.isArray(x) ? x : []), parts = had ? [{ ...had, unseen: [] }] : [];
     let who = models("review"), i = 0, passed = "", r, v;
     do {
-      r = await talk("review", (id) => reviewPrompt(card, { ...s, answers: answersOf(card, s) }, seats(id)[i], { base, unseen: had?.unseen }), file, { who, minutes: left("review"), dollars: room(s), wrap: wrapPrompt(file, 'findings와 notes에는 지금까지 확인한 것만, "unseen": ["아직 못 본 것"]에는 남은 것을') });
+      r = await talk("review", (id) => reviewPrompt(card, { ...s, answers: answersOf(card, s) }, seats(id)[i], { base, unseen: had?.unseen }), file, { who, minutes: left("review"), wrap: wrapPrompt(file, 'findings와 notes에는 지금까지 확인한 것만, "unseen": ["아직 못 본 것"]에는 남은 것을') });
       v = readJson(file); fs.rmSync(file, { force: true }); passed ||= r.passed; who = who.slice(who.indexOf(r.by));   // 막힌 회사는 다시 부르지 않는다
       if (!Array.isArray(v?.findings)) break;
       parts.push(v);

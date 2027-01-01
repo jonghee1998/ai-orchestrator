@@ -92,18 +92,23 @@ test("시계는 하나: 앞에서 시간을 다 써도 만든 것을 남기고, 
   x.step("make", { ai: [write("src/add.mjs", GOOD) + write("package.json", "{") + done] });
   assert.ok(fs.readFileSync(path.join(x.dir, "tmp/out/work.patch"), "utf8").includes("a + b"));
 });
-test("낼 것을 안 쓰고 스스로 끝내면 두 번만 묻고 넘긴다: 만든 것은 남고, 되풀이되면 멈춰서 알린다", () => {
-  const w = world(START);
-  for (const phase of ["make", "ask"]) {
-    const r = w.step("make", { ai: [write("src/add.mjs", GOOD)] }); assert.equal(r.calls, 2, r.text); assert.match(w.out("result.json").why, /안 쓰고 끝냄/);
+test("낼 것을 안 쓰고 스스로 끝내기를 되풀이하면 두 번만 더 묻고 넘기지만, 그사이 코드가 나아가면 끊지 않는다", () => {
+  const w = world(START);   // 첫 번은 코드를 만들었고, 그 뒤 두 번은 아무것도 안 함
+  for (const [phase, calls] of [["make", 3], ["make", 2], ["ask", 2]]) {
+    const r = w.step("make", { ai: [write("src/add.mjs", GOOD)] }); assert.equal(r.calls, calls, r.text); assert.match(w.out("result.json").why, /안 쓰고 끝냄/);
     assert.ok(w.step("publish", { env: { PHASE: "make" } }).ok); assert.equal(w.state.phase, phase);
   }
   assert.match(w.file("orch/card-1", "src/add.mjs"), /a \+ b/);
+  const x = world(START), grow = (n) => write("src/add.mjs", ADD + "// 만드는 중\n".repeat(n));   // 큰 일을 나눠 만들며 그때마다 손을 떼는 AI
+  const r = x.step("make", { ai: [grow(1), grow(2), grow(3), grow(4), write("src/add.mjs", GOOD) + done] }); assert.equal(r.calls, 5, r.text); assert.deepEqual(x.out("result.json").left, []);
 });
-test("돈 상한은 하나: AI가 도는 도중에도 거기에 닿으면 손을 떼고, 만든 것을 남긴 채 한 번 여쭙는다", () => {
-  const w = world({ ...START, state: at({ cost: 79.5 }) }), eat = (id) => `console.log(JSON.stringify({ type: "assistant", session_id: "s", message: { id: "${id}", model: "claude-sonnet-5-5", usage: { output_tokens: 60000 }, content: [] } })); require("child_process").execSync("sleep 20");`;
-  const r = w.step("make", { ai: [write("src/add.mjs", GOOD) + eat("a"), eat("b")] }); assert.equal(r.calls, 1, r.text);   // $0.60을 쓰자마자 멈춤
-  assert.ok(w.step("publish", { env: { PHASE: "make" } }).ok); assert.deepEqual([w.state.phase, w.state.ask.kind, w.state.big], ["ask", "big", 1]); assert.match(w.file("orch/card-1", "src/add.mjs"), /a \+ b/);
+test("돈 상한은 자리 사이에서만 본다: 도는 AI는 끄지 않고, 이어서 할 것이 남았을 때만 만든 것을 남긴 채 한 번 여쭙는다", () => {
+  const eat = `console.log(JSON.stringify({ type: "assistant", session_id: "s", message: { id: String(process.pid), model: "claude-sonnet-5-5", usage: { output_tokens: 60000 }, content: [] } }));`;
+  for (const [end, calls, phase] of [[done, 2, "check"], ["", 4, "ask"]]) {   // 첫 대화에서 이미 $80을 넘음
+    const w = world({ ...START, state: at({ cost: 79.5 }) }), r = w.step("make", { ai: [eat + write("src/add.mjs", `${ADD}// 만드는 중\n`), eat + write("src/add.mjs", GOOD) + end] });
+    assert.equal(r.calls, calls, r.text); assert.ok(w.step("publish", { env: { PHASE: "make" } }).ok); assert.ok(w.state.cost > 80);
+    assert.deepEqual([w.state.phase, w.state.ask?.kind], [phase, phase === "ask" ? "big" : undefined]); assert.equal(w.file("orch/card-1", "src/add.mjs"), GOOD.trim());
+  }
 });
 test("만드는 동안 main의 워크플로 파일이 바뀌어도 지금 main 위에 올린다", () => {
   const w = world(START); w.strict();
@@ -167,13 +172,15 @@ test("만드는 도중에 로그인이 거절되거나 한도가 차도, 그때�
     assert.deepEqual([w.state.phase, w.state.ask?.kind, !!w.state.until], why === "auth" ? ["ask", "stop", false] : ["make", undefined, true]);
   }
 });
-test("비밀값이 보여 뺀 파일은, 시간이 다 됐거나 한도가 찼어도 다음에 만드는 AI에게 알린다", () => {
+test("비밀값이 보인 줄은 그 줄만 가려 올리고, 덜 만든 채 끊겼어도 고치던 지적과 함께 다음에 만드는 AI에게 알린다", () => {
   const key = `gh${"p"}_${"a1B2".repeat(9)}`, limit = `console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${Math.round(Date.now() / 1000) + 3600} } })); process.exit(1);`;
-  for (const [end, phase] of [[limit, "make"], ["", "make"]]) {   // ""는 낼 것을 안 쓰고 끝내는 AI
-    const w = world(START); w.step("prep"); w.step("make", { ai: [write("src/add.mjs", GOOD) + write("src/key.mjs", `export const k = "${key}";\n`) + end] });
+  for (const end of [limit, "", "late"]) {   // ""는 낼 것을 안 쓰고 끝내는 AI, late는 시간이 다 돼 꺼진 AI
+    const w = world({ ...START, state: at({ round: 2, findings: ["검수가 돌려보낸 것"] }) });
+    w.step("make", { ai: [write("src/add.mjs", `${GOOD}export const k = "${key}";\nexport const b = 2;\n`) + (end === "late" ? "" : end)] });
+    if (end === "late") { const f = path.join(w.dir, "tmp/out/result.json"), { why, ...rest } = JSON.parse(fs.readFileSync(f, "utf8")); fs.writeFileSync(f, JSON.stringify(rest)); }
     const r = w.step("publish", { env: { PHASE: "make" } });
-    assert.ok(r.ok, r.text); assert.equal(w.state.phase, phase); assert.match(w.state.findings.join(), /src\/key\.mjs 1번째 줄/); assert.equal(w.file("orch/card-1", "src/add.mjs"), GOOD.trim());
-    assert.throws(() => w.file("orch/card-1", "src/key.mjs")); assert.ok(!JSON.stringify(w.hub).includes(key));
+    assert.ok(r.ok, r.text); assert.equal(w.state.phase, "make"); assert.match(w.state.findings[0], /src\/add\.mjs 5번째 줄/); assert.equal(w.state.findings[1], "검수가 돌려보낸 것");
+    assert.equal(w.file("orch/card-1", "src/add.mjs"), `${GOOD}(가림: 비밀 열쇠처럼 보임)\nexport const b = 2;`); assert.ok(!JSON.stringify(w.hub).includes(key)); assert.equal(w.state.track?.gate, undefined);
   }
 });
 test("처음부터 끝까지 한 바퀴: 틀린 코드 → 검수가 돌려보냄 → 자동 검사를 끄고 고침 → 다시 검수 → 합침 → 배포 확인 → 끝", () => {
