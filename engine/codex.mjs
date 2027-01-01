@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { start } from "./ai.mjs";
 import { keep } from "./meter.mjs";
 
 const HOME = path.join(os.homedir(), ".codex"), AUTH = path.join(HOME, "auth.json"), LOCKED = path.join(os.homedir(), ".orch", "codex-auth.enc");
@@ -14,7 +15,6 @@ const HOME = path.join(os.homedir(), ".codex"), AUTH = path.join(HOME, "auth.jso
 export const LOGIN_DAYS = 5;
 /** 얼마나 깊이 생각하나(Codex의 말로). */
 export const EFFORT = "medium";
-const PASS = ["PATH", "HOME", "USER", "LANG", "TMPDIR", "RUNNER_TEMP", "VIRTUAL_ENV", "CI"];
 
 /** app-server에 하나 묻는다. */
 export const ask = (method, params = {}, { bin = "codex", ms = 45_000 } = {}) => new Promise((done) => {
@@ -55,30 +55,15 @@ const values = (x) => (typeof x === "string" ? [x] : Object.values(x ?? {}).flat
 export const mask = (text, secrets = held) => (secrets.length ? text.replace(/[\w.+/=-]{16,}/g, (run) => (Array.from({ length: run.length - 15 }, (_, i) => run.slice(i, i + 16)).some((x) => secrets.some((s) => s.includes(x))) ? "(가림)" : run)) : text);
 
 /** claude()와 같은 모양으로 부르고 답한다. */
-export function codex(mode, prompt, { model, resume, minutes, cwd = process.cwd(), bin = "codex" } = {}) {
+export async function codex(mode, prompt, { model, resume, minutes, cwd, bin = "codex" } = {}) {
   if (mode !== "review") throw new Error("Codex는 검수만 한다");
-  if (!fs.existsSync(AUTH)) return Promise.resolve({ ok: false, session: null, shut: "로그인 안 됨" });
+  if (!fs.existsSync(AUTH)) return { ok: false, session: null, shut: "로그인 안 됨" };
   held = values(JSON.parse(fs.readFileSync(AUTH, "utf8")));
-  const env = Object.fromEntries(PASS.filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
   const args = ["exec", ...(resume ? ["resume", resume] : ["-s", "workspace-write"]), "--json", "--skip-git-repo-check", "-m", model, "-c", `model_reasoning_effort="${EFFORT}"`, ...(resume ? ["-c", 'sandbox_mode="workspace-write"'] : []), "-"];
-  return new Promise((done) => {
-    const p = spawn(bin, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] }), events = []; let rest = "", err = "", cut = false;
-    const timer = setTimeout(() => { cut = true; p.kill("SIGTERM"); }, minutes * 60_000);
-    p.stdout.on("data", (d) => {
-      const lines = (rest + d).split("\n"); rest = lines.pop();
-      for (const l of lines) try { const e = JSON.parse(l); events.push(e); if (e.type === "item.completed") console.log(`[codex] ${e.item?.type}`); } catch { /* JSON이 아닌 줄 */ }
-    });
-    p.stderr.on("data", (d) => { err = (err + d).slice(-2000); });
-    p.on("error", (e) => { err = e.message; });
-    p.on("close", async (code) => {
-      clearTimeout(timer); const r = readRun(events, cut ? null : code ?? 1);
-      keep({ total: () => ({ cost: 0, tokens: r.tokens, week: null }) });
-      console.log(`[codex] 끝 코드 ${code} 토큰 ${Math.round(r.tokens / 1000)}천 ${r.shut} ${r.ok ? "" : mask(err).slice(-200)}`);
-      done({ ...r, cut, until: r.shut === "사용량 한도" ? resetOf(await ask("account/rateLimits/read", {}, { bin })) ?? Date.now() + 30 * 60_000 : null });   // 풀리는 때를 못 읽으면 30분 뒤에 다시
-    });
-    p.stdin.on("error", () => {});
-    p.stdin.end(prompt);
-  });
+  const { code, events, err } = await start(bin, args, prompt, { cwd, minutes, each: (e) => { if (e.type === "item.completed") console.log(`[codex] ${e.item?.type}`); return true; } }), r = readRun(events, code);
+  keep({ total: () => ({ cost: 0, tokens: r.tokens, week: null }) });
+  console.log(`[codex] 끝 코드 ${code} 토큰 ${Math.round(r.tokens / 1000)}천 ${r.shut} ${r.ok ? "" : mask(err).slice(-200)}`);
+  return { ...r, cut: code === null, until: r.shut === "사용량 한도" ? resetOf(await ask("account/rateLimits/read", {}, { bin })) ?? Date.now() + 30 * 60_000 : null };   // 풀리는 때를 못 읽으면 30분 뒤에 다시
 }
 /** 풀어 둔 로그인을 지운다: 다른 AI가 볼 까닭이 없다. 내 컴퓨터의 로그인은 건드리지 않는다. */
 export const logout = () => { if (process.env.GITHUB_ACTIONS) fs.rmSync(HOME, { recursive: true, force: true }); };

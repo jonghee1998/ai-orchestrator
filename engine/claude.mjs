@@ -1,7 +1,7 @@
 // Claude Code를 명령줄로 부른다. AI에게는 로그인 열쇠만 주고 GitHub 토큰은 주지 않는다.
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { start } from "./ai.mjs";
 import { keep, meter } from "./meter.mjs";
 import { codex, logout } from "./codex.mjs";
 import { company, isClaude, models, nameOf } from "./switches.mjs";
@@ -31,7 +31,6 @@ const STARTED = path.join(process.env.RUNNER_TEMP ?? "/tmp", "started");
 export const startClock = (now = Date.now()) => fs.writeFileSync(STARTED, String(now));
 export const left = (job, now = Date.now()) => JOB[job] - SAVE - (now - (fs.existsSync(STARTED) ? Number(fs.readFileSync(STARTED, "utf8")) : now)) / 60_000;
 const COMMAND_MS = String((MINUTES + 1) * 60_000);   // 명령 하나의 한도: 이어진 시험이 끝까지 돌 만큼
-const PASS = ["PATH", "HOME", "USER", "LANG", "TMPDIR", "RUNNER_TEMP", "VIRTUAL_ENV", "CLAUDE_CODE_OAUTH_TOKEN", "PLAYWRIGHT_BROWSERS_PATH", "CI"];
 
 export function args(mode, model, resume) {
   const m = MODES[mode];
@@ -64,23 +63,13 @@ export function readRun(events, now = Date.now()) {
   return out;
 }
 
-export function claude(mode, prompt, { model = models(mode)[0], resume, minutes, cwd = process.cwd(), bin = "claude" } = {}) {
-  const env = Object.fromEntries(PASS.filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
-  Object.assign(env, { DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_PROMPT_CACHE_TTL: "5m", BASH_DEFAULT_TIMEOUT_MS: COMMAND_MS, BASH_MAX_TIMEOUT_MS: COMMAND_MS });
-  return new Promise((done) => {
-    const p = spawn(bin, args(mode, model, resume), { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
-    const events = [], m = meter(); let rest = "", err = "";
-    const timer = setTimeout(() => p.kill("SIGTERM"), minutes * 60_000);
-    p.stdout.on("data", (d) => {
-      const lines = (rest + d).split("\n"); rest = lines.pop();
-      for (const l of lines) try { const e = JSON.parse(l); if (m.add(e)) keep(m); if (e.type !== "stream_event") { events.push(e); show(e, m); } } catch { /* JSON이 아닌 줄 */ }
-    });
-    p.stderr.on("data", (d) => { err = (err + d).slice(-2000); });
-    p.on("error", (e) => { err = e.message; });
-    p.on("close", (code) => { clearTimeout(timer); const r = readRun(events); if (!r.ok) console.log(`[claude] 끝 코드 ${code} ${err.slice(-300)}`); done(r); });
-    p.stdin.on("error", () => {});
-    p.stdin.end(prompt);
-  });
+export async function claude(mode, prompt, { model = models(mode)[0], resume, minutes, cwd, bin = "claude" } = {}) {
+  const m = meter(), { code, events, err } = await start(bin, args(mode, model, resume), prompt, { cwd, minutes, pass: ["CLAUDE_CODE_OAUTH_TOKEN", "PLAYWRIGHT_BROWSERS_PATH"],
+    set: { DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_BUNDLED_SKILLS: "1", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_CODE_PROMPT_CACHE_TTL: "5m", BASH_DEFAULT_TIMEOUT_MS: COMMAND_MS, BASH_MAX_TIMEOUT_MS: COMMAND_MS },
+    each: (e) => { if (m.add(e)) keep(m); if (e.type === "stream_event") return false; show(e, m); return true; } });
+  const r = readRun(events);
+  if (!r.ok) console.log(`[claude] 끝 코드 ${code} ${err.slice(-300)}`);
+  return r;
 }
 const RUN = { Claude: claude, Codex: codex };
 /**
