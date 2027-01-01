@@ -7,6 +7,7 @@ import { stuck, track } from "./next.mjs";
 import { codex, logout } from "./codex.mjs";
 import { company, isClaude, models, nameOf } from "./switches.mjs";
 import { MINUTES } from "./tests.mjs";
+import { ends } from "./week.mjs";
 
 const READ = ["Read", "Glob", "Grep", "LS"];
 const b = (l) => l.map((x) => `Bash(${x}:*)`);
@@ -42,7 +43,7 @@ export function args(mode, model, resume) {
 
 const OK = new Set(["allowed", "allowed_warning"]);
 const AUTH = /oauth token (has )?expired|invalid (api key|bearer token|x-api-key)|authentication_error|please run \/login|token (has been |was )?revoked/i;
-/** 실행 기록 → { ok, more: 턴이 모자라 끊김, session, shut: 막힌 것(SHUT), until: 한도가 풀리는 때, text }. 8일보다 먼 때는 잘못 읽은 값으로 본다. code가 null이면 우리가 멈춘 것. */
+/** 실행 기록 → { ok, more: 턴이 모자라 끊김, session, shut: 막힌 것(SHUT), until: 한도가 풀리는 때, text }. 믿을 수 없는 때(week.mjs ends)면 until은 null. code가 null이면 우리가 멈춘 것. */
 export function readRun(events, code = 1, now = Date.now()) {
   const out = { ok: false, more: false, session: null, shut: null, until: null, text: "" };
   for (const e of events) {
@@ -58,7 +59,7 @@ export function readRun(events, code = 1, now = Date.now()) {
       if (!e.is_error) out.until = null;
     }
   }
-  if (out.until && (out.until <= now || out.until - now > 8 * 864e5)) out.until = null;
+  if (!ends(out.until, now)) out.until = null;
   out.shut ??= out.until ? "limit" : !out.ok && !out.session && code !== null ? "none" : null;
   return out;
 }

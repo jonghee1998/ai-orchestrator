@@ -5,8 +5,8 @@
 /** 이번 주 잠금을 정하지 않았을 때의 %. */
 export const CAP = 50;
 const WEEK = 8 * 864e5, AHEAD = 5 * 60_000;
-/** 이번 주가 끝나는 때로 볼 수 있나: 지났거나 너무 멀면 지난 주 것이거나 잘못 적힌 것이다. @param {string} t @param {number} now */
-const ends = (t, now) => Date.parse(t) > now && Date.parse(t) - now <= WEEK;
+/** 한도가 풀리는 때로 믿을 수 있나: 지났거나 8일보다 멀면 지난 주 것이거나 잘못 적힌 것이다. @param {string | number} t @param {number} now */
+export const ends = (t, now) => +new Date(t) > now && +new Date(t) - now <= WEEK;
 
 /** @param {Reading} r */
 export const memo = (r) => `7일 ${Math.min(100, Math.round(r.pct * 10) / 10)}% · 초기화 ${new Date(r.resetsAt).toISOString()} · 확인 ${new Date(r.checkedAt).toISOString()}`;
