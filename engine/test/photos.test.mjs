@@ -40,5 +40,6 @@ test("바뀌어 보인다고 적은 화면이 사진에서 그대로거나 안 �
   const r = await look({ screen: "종목 화면", shot: "stock-390.png" }, { screen: "글이 있는 종목", shot: "note-webkit-390.png" }, { screen: "메뉴", shot: "note-390.png" });
   assert.equal(r.unseen.length, 2); assert.match(r.unseen[0].text, /종목 화면.*전과 같음/); assert.match(r.unseen[1].text, /글이 있는 종목.*찍히지 않음/);
   assert.deepEqual((await look({ screen: "새 장면", shot: "note-390.png" })).changed, ["note-390.png", "menu-390.png"]);   // 바뀐 화면을 먼저 보여 드린다
+  kept.pr = zip({ "menu-390.png": B }); assert.match((await look({ screen: "종목 화면", shot: "stock-390.png" })).unseen[0].text, /찍히지 않음/);   // 전에는 있던 사진이 사라진 것은 본 것이 아니다
   assert.deepEqual((await compare(gh, "pr", "b")).unseen, []);   // 보이는 것이 안 바뀌는 일
 });

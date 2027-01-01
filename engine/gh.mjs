@@ -7,7 +7,7 @@ export const WORKFLOW = { engine: "orch.yml", ci: "ci.yml" };
 export function github({ repo = process.env.GITHUB_REPOSITORY, read = process.env.READ_TOKEN, write = process.env.BOT_PAT, fetchFn = fetch, waits = [2000, 8000, 30000] } = {}) {
   async function call(method, path, body, { raw = false, token, missing = false, again = method !== "POST" } = {}) {
     const auth = token ?? (method === "GET" ? read ?? write : write);
-    if (!auth) throw new Error("GitHub 토큰이 없음");
+    if (!auth) throw new Error(`GitHub 토큰이 없음${method === "GET" ? "" : ": 저장소 비밀값 BOT_PAT을 넣어야 함"}`);
     const url = path.startsWith("http") ? path : `${API}${path.startsWith("/repos/") ? "" : `/repos/${repo}`}${path}`;
     for (let i = 0; ; i++) {
       let res = null, err = null;
