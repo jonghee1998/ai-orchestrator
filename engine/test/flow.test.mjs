@@ -128,16 +128,25 @@ test("바꿀 곳이 화면뿐이어도 이어진 시험이 파이썬이면 파�
   const python = (more) => world({ body: CARD, files: { ...files, ...more }, state: at() }).step("prep").out.python;
   assert.deepEqual([python({}), python({ "tests/test_a.py": 'open("app/globals.css")\n' })], ["false", "true"]);
 });
+test("만들기, 명세 검토, 검수의 글에는 언제나 낼 파일이 적혀 있다", () => {
+  const { card } = parseCard("카드", CARD);
+  for (const s of [{}, { round: 2, findings: ["a"], ci: "b", said: "c", more: ["d"], done: DONE }]) for (const see of [true, false]) {
+    const x = at({ answers: { ...card.answers, see }, ...s });
+    for (const [p, file] of [[makePrompt(card, x, { conflict: true, started: true }), "done"], [cardCheckPrompt(card, x), "card-check"], [reviewPrompt(card, x, ["works", "broke"], { base: "x" }), "verdict"]]) assert.ok(p.includes(`\`.orch/${file}.json\``) && !/undefined|NaN/.test(p), p.slice(-300));
+  }
+});
 test("만들기, 명세 검토, 검수는 같은 재료를 받는다: 사용자의 답과 더한 예가 한쪽에만 가지 않는다", () => {
   const { card } = parseCard("카드", CARD), s = at({ answers: card.answers, said: "그 고침은 따로 올려요", more: ["빈 값 → 0"], done: DONE });
   for (const p of [makePrompt(card, s), cardCheckPrompt(card, s), reviewPrompt(card, s, ["works"], { base: "x" })]) assert.ok(p.includes("그 고침은 따로 올려요") && p.includes("빈 값 → 0") && p.includes(card.text));
 });
 test("고치러 와서 아무것도 안 바꿨으면 같은 코드를 또 검수하지 않고 여쭙고, 그대로 가라고 하면 검수부터 한다", () => {
-  const w = world({ ...START, state: at({ round: 2, pr: 5, findings: ["[카드의 예가 안 됨] .github/a.yml:1 안 됨"] }) });
+  const w = world({ ...START, state: at({ round: 2, pr: 5, sha: "x", fails: [{ sha: "x" }], findings: ["[카드의 예가 안 됨] .github/a.yml:1 안 됨"] }) });
   w.commit({ "src/add.mjs": GOOD }, "orch/card-1");
   const r = w.step("make", { ai: [done] }); assert.ok(r.ok, r.text);
   assert.ok(w.step("publish", { env: { PHASE: "make" } }).ok);
   assert.deepEqual([w.state.phase, w.state.ask.kind, w.state.back], ["ask", "stop", "check"]); assert.match(w.hub.comments.at(-1).body, /고칠 수 없었어요[^]*a\.yml:1/);
-  const x = world({ ...START, state: at({ round: 2, pr: 5, findings: ["a"] }) }); x.commit({ "src/add.mjs": ADD + "// 2\n" }, "orch/card-1");
+  const y = world({ ...START, state: at({ sha: "x", findings: ["'그대로'인 예를 하나 돌려 적어 주세요"] }) }); y.commit({ "src/add.mjs": GOOD }, "orch/card-1");
+  y.step("make", { ai: [done] }); assert.equal(y.out("result.json").stop, undefined);   // 적는 것만 모자라 온 것이면 코드는 그대로여도 된다
+  const x = world({ ...START, state: at({ round: 2, pr: 5, sha: "x", fails: [{ sha: "x" }], findings: ["a"] }) }); x.commit({ "src/add.mjs": ADD + "// 2\n" }, "orch/card-1");
   x.step("make", { ai: [write("src/add.mjs", GOOD) + done] }); assert.equal(x.out("result.json").stop, undefined);   // 바꿨으면 그대로 간다
 });

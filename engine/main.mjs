@@ -115,7 +115,7 @@ const steps = {
     }
     if (hits.length && r.session && !r.until && !r.auth)   // 시간이 다 됐어도, 올리면 안 되는 값은 만든 AI가 이 자리에서 고치고 끝낸다
       await claude("make", againPrompt([hitText(hits)]), { resume: r.session, minutes: Math.min(FIX, left("make")) });
-    if (g && !g.stop && s.findings?.length && diff() === before)   // 고치러 왔는데 바뀐 것이 없으면, 같은 코드를 또 검수하지 않고 여쭌다
+    if (g && !g.stop && s.findings?.length && s.sha && s.fails?.at(-1)?.sha === s.sha && diff() === before)   // 검수나 자동 검사가 돌려보낸 코드 그대로면, 또 보내지 않고 여쭌다
       return put({ same: true, stop: `돌려보낸 것을 고칠 수 없었어요. ${readJson(".orch/done.json")?.summary ?? ""}\n${few(s.findings, 5).map((f) => `- 돌려보낸 것: ${String(f).split("\n")[0]}`).join("\n")}` });
     if (r.quit) return put({ why: `만드는 AI가 낼 것을 안 쓰고 끝냄: ${hide(r.text).slice(0, 200)}` });
     put(g && { answers: g.answers, look: g.look, open: g.open, left: hide(g.problems.filter((p) => !p.startsWith(OUTSIDE))) });
@@ -222,7 +222,7 @@ const steps = {
     if (need) note(s, findings.length ? `검수에서 ${findings.length}개로 돌아옴: ${[...new Set(findings.map((f) => /\[(.+?)\]/.exec(f)[1]))].join(", ")} · ${verdict.by}` : `검수 통과 · ${verdict.by}`);
     if (failed) note(s, `자동 검사 실패: ${ci.names.join(", ")}`);
     if (findings.length || failed) {
-      s.findings = findings; s.ci = failed ? ci.log : ""; s.fails = [...(s.fails ?? []), { round: s.round, review: findings, ci: failed ? ci.names : [] }];
+      s.findings = findings; s.ci = failed ? ci.log : ""; s.fails = [...(s.fails ?? []), { sha: s.sha, round: s.round, review: findings, ci: failed ? ci.names : [] }];
       s.round += 1; closeLook(card, s);
       return goOn(gh, n, s, { phase: "make", where: "fix", why: `${s.round}번째로 고치러 감`, left: [...findings, ...(failed ? [...ci.names.map((x) => `자동 검사 '${x}' 실패`), ...ci.failed] : [])] });
     }
@@ -230,7 +230,7 @@ const steps = {
     if (s.ok.final !== s.sha) {   // 합치기 전 물음은 한 번에: 달라진 사진과 되돌리기 어려운 일
       const shot = await compare(gh, ci.run, s.base, a.see ? placesOf(s.done) : [], end), photo = shot.changed.length && (shot.base || a.see);
       if (shot.unseen.length) {   // 바뀐 화면이 사진에 없으면 여쭐 수 없다: 찍히게 고치러 간다
-        s.findings = shot.unseen; s.fails = [...(s.fails ?? []), { round: s.round, photo: shot.unseen }]; s.round += 1; closeLook(card, s);
+        s.findings = shot.unseen; s.fails = [...(s.fails ?? []), { sha: s.sha, round: s.round, photo: shot.unseen }]; s.round += 1; closeLook(card, s);
         return goOn(gh, n, s, { phase: "make", where: "photo", why: "바뀐 화면이 사진에 안 찍혀 찍는 장면을 더하러 감", left: s.findings });
       }
       if (photo || r.askMerge) return ask(gh, n, s, "final", finalText({
