@@ -25,10 +25,10 @@ jobs:
     concurrency: { group: orch-desk, cancel-in-progress: false }
     permissions: { actions: write, issues: read, pull-requests: read, contents: read }
     steps:
-      - uses: jonghee1998/ai-orchestrator/engine@engine-next
+      - uses: jonghee1998/ai-orchestrator/engine@engine-live
         with: { run: desk }
         env: { BOT_PAT: "${{ secrets.BOT_PAT }}", READ_TOKEN: "${{ github.token }}" }
-      - uses: jonghee1998/ai-orchestrator/engine@engine-next
+      - uses: jonghee1998/ai-orchestrator/engine@engine-live
         with: { run: login }
         env: { FRESH: "true", CODEX_AUTH_KEY: "${{ secrets.CODEX_AUTH_KEY }}" }
 
@@ -38,7 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: jonghee1998/ai-orchestrator/engine@engine-next
+      - uses: jonghee1998/ai-orchestrator/engine@engine-live
         with: { run: login }
         env: { PHONE: "true", CODEX_AUTH_KEY: "${{ secrets.CODEX_AUTH_KEY }}" }
 
@@ -51,7 +51,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { ref: main, fetch-depth: 0, persist-credentials: false }
-      - uses: jonghee1998/ai-orchestrator/engine@engine-next
+      - uses: jonghee1998/ai-orchestrator/engine@engine-live
         id: prep
         with: { run: prep }
         env: { READ_TOKEN: "${{ github.token }}" }
@@ -65,15 +65,15 @@ jobs:
         uses: actions/cache@v4
         with: { path: ~/.cache/ms-playwright, key: "orch-next-pw-${{ runner.os }}-${{ hashFiles('package-lock.json') }}" }
       - if: steps.prep.outputs.go == 'true'
-        uses: jonghee1998/ai-orchestrator/engine@engine-next
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
         with: { run: setup }
         env: { BROWSER: "${{ steps.prep.outputs.browser }}", PYTHON: "${{ steps.prep.outputs.python }}", NPM: "${{ steps.prep.outputs.npm }}" }
       - if: steps.prep.outputs.go == 'true' && steps.prep.outputs.precheck == 'true'   # 만들기 전에 명세를 보는 검수가 쓴다
-        uses: jonghee1998/ai-orchestrator/engine@engine-next
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
         with: { run: login }
         env: { CODEX_AUTH_KEY: "${{ secrets.CODEX_AUTH_KEY }}" }
       - if: steps.prep.outputs.go == 'true'
-        uses: jonghee1998/ai-orchestrator/engine@engine-next
+        uses: jonghee1998/ai-orchestrator/engine@engine-live
         with: { run: make, claude: 'true' }
         env: { READ_TOKEN: "${{ github.token }}", CLAUDE_CODE_OAUTH_TOKEN: "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}" }
       - if: always()
@@ -93,7 +93,7 @@ jobs:
       - uses: actions/download-artifact@v4
         continue-on-error: true
         with: { name: work, path: "${{ runner.temp }}/out" }
-      - uses: jonghee1998/ai-orchestrator/engine@engine-next
+      - uses: jonghee1998/ai-orchestrator/engine@engine-live
         id: s
         with: { run: publish }
         env: { BOT_PAT: "${{ secrets.BOT_PAT }}", READ_TOKEN: "${{ github.token }}" }
@@ -107,7 +107,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { ref: "orch/card-${{ inputs.issue }}", fetch-depth: 0, persist-credentials: false }
-      - uses: jonghee1998/ai-orchestrator/engine@engine-next
+      - uses: jonghee1998/ai-orchestrator/engine@engine-live
         id: prep
         with: { run: prep }
         env: { READ_TOKEN: "${{ github.token }}" }
@@ -117,13 +117,13 @@ jobs:
       - if: steps.prep.outputs.python == 'true' && hashFiles('requirements.txt') != ''
         uses: actions/cache@v4
         with: { path: ~/.orch-venv, key: "orch-next-venv-${{ runner.os }}-${{ hashFiles('.python-version', 'requirements.txt') }}" }
-      - uses: jonghee1998/ai-orchestrator/engine@engine-next
+      - uses: jonghee1998/ai-orchestrator/engine@engine-live
         with: { run: setup }
         env: { PYTHON: "${{ steps.prep.outputs.python }}", NPM: "${{ steps.prep.outputs.npm }}" }
-      - uses: jonghee1998/ai-orchestrator/engine@engine-next
+      - uses: jonghee1998/ai-orchestrator/engine@engine-live
         with: { run: login }
         env: { CODEX_AUTH_KEY: "${{ secrets.CODEX_AUTH_KEY }}" }
-      - uses: jonghee1998/ai-orchestrator/engine@engine-next
+      - uses: jonghee1998/ai-orchestrator/engine@engine-live
         with: { run: review, claude: 'true' }
         env: { READ_TOKEN: "${{ github.token }}", CLAUDE_CODE_OAUTH_TOKEN: "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}" }
       - if: always()
@@ -141,6 +141,6 @@ jobs:
         uses: actions/download-artifact@v4
         continue-on-error: true
         with: { name: verdict, path: "${{ runner.temp }}/out" }
-      - uses: jonghee1998/ai-orchestrator/engine@engine-next
+      - uses: jonghee1998/ai-orchestrator/engine@engine-live
         with: { run: settle }
         env: { BOT_PAT: "${{ secrets.BOT_PAT }}", READ_TOKEN: "${{ github.token }}" }

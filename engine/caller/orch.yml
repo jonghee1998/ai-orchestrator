@@ -19,7 +19,7 @@ concurrency:
 jobs:
   engine:
     if: github.event_name != 'issues' || startsWith(github.event.label.name, 'orch:') || github.event.action == 'closed'
-    uses: jonghee1998/ai-orchestrator/.github/workflows/next.yml@engine-next
+    uses: jonghee1998/ai-orchestrator/.github/workflows/next.yml@engine-live
     permissions: { actions: write, checks: read, contents: read, issues: read, pull-requests: read }
     secrets:
       BOT_PAT: ${{ secrets.BOT_PAT }}
