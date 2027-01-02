@@ -43,7 +43,7 @@ const RANK = { info: 0, green: 0, yellow: 1, red: 2 };
 const ICON = { info: "ℹ️", green: "🟢", yellow: "🟡", red: "🔴" };
 /** main 자동 검사가 실패한 채 이 시간이 지나면 🔴. */
 export const RED_AFTER_H = 3;
-// 2.152.0: 시각 읽기는 scripts/lib/time.mjs 한 곳(deploy-verify.mjs도 같은 함수). canary·health.test가 여기서 가져가므로 그대로 내보낸다.
+// 2.152.0: 시각 읽기는 scripts/lib/time.mjs 한 곳. canary·health.test가 여기서 가져가므로 그대로 내보낸다.
 export { isoTime };
 
 export { kstDay };   // 2.159.0: 한국 날짜는 lib/time.mjs 한 곳(health.test가 여기서 가져감)

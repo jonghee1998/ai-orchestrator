@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 
 process.env.ORCH_RETRY_WAITS_MS = "0,0,0";
-const { client, RETRYABLE, rateLimitWaitMs, apiCounter, apiKind, etagStore, ETAG_MAX_CHARS, tokenWho, countApi } = await import("./github.mjs");
+const { client, RETRYABLE, rateLimitWaitMs, apiCounter, apiKind, etagStore, ETAG_MAX_CHARS, tokenWho } = await import("./github.mjs");
 
 function fakeFetch(statuses) {
   const calls = [];
@@ -175,23 +175,14 @@ const { client } = await import(${JSON.stringify(new URL("./github.mjs", import.
   assert.match(r.stderr, /\[github\] API 호출 1번 — core\/5000: 1번, 남은 몫 12/);
 });
 
-test("2.218.0 [재발 방지] GitHub API를 직접 fetch하는 곳은 호출마다 countApi로 센다", async () => {
+test("GitHub API는 lib/github.mjs의 client로만 부른다(쓴 횟수를 세고, 다시 부르는 규칙이 하나)", async () => {
   const fs = await import("node:fs"), path = await import("node:path");
   const root = new URL("..", import.meta.url).pathname;
-  const files = fs.readdirSync(root, { recursive: true }).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs") && f !== path.join("lib", "github.mjs"));
-  const NOT_GITHUB = /\?orch-verify=/;   // 운영 사이트를 열어 보는 호출
-  let counted = 0; const missed = [];
-  for (const f of files) {
+  const direct = fs.readdirSync(root, { recursive: true }).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs")).filter((f) => {
     const s = fs.readFileSync(path.join(root, f), "utf8");
-    if (!/api\.github\.com|\bAPI\b[^\n]*github\.mjs"/.test(s)) continue;   // 주소를 github.mjs에서 가져와 쓰는 곳도(2.242.0)
-    for (const m of s.matchAll(/\bfetch(?:Fn|Impl)?\((?=[^)\s])/g)) {
-      const line = s.slice(s.lastIndexOf("\n", m.index) + 1, s.indexOf("\n", m.index));
-      if (NOT_GITHUB.test(line) || /^\s*(\/\/|\*)/.test(line)) continue;
-      if (/countApi\([\w.]+, await $/.test(s.slice(0, m.index))) counted++; else missed.push(`${f}: ${line.trim().slice(0, 120)}`);
-    }
-  }
-  assert.deepEqual(missed, []);
-  assert.ok(counted >= 1, `찾는 방법이 깨지지 않았는지(${counted})`);
+    return /api\.github\.com|\bAPI\b[^\n]*github\.mjs"/.test(s) && /\bfetch\((?=[^)\s])/.test(s);
+  });
+  assert.deepEqual(direct, [path.join("lib", "github.mjs")]);
 });
 
 /** 주소마다 { body, etag }를 주는 GitHub: 묻는 etag가 지금 것과 같으면 304(본문 없음). */

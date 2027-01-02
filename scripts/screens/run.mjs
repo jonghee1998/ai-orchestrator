@@ -251,7 +251,7 @@ try {
 
   /** Each tab: path, nav label, texts that must appear (from fixtures), texts that must not. */
   const TABS = [
-    { name: "projects", path: "/projects", nav: "프로젝트", expect: ["배포 대기 4", "완료 기록", "답 필요 · 병합 승인", "진행 중인 작업 없음", "직접 할 일", "로드맵", "아이디어"], forbid: ["설정되지 않았습니다", "로드맵 없음", "로드맵 읽기 실패", "흐름 보기", "5 완료", "다음 배포까지", "끝난 시험 작업", "배포된 시험 작업", "Vercel에 배포", "바로 배포", "전체 39과정", "남은 할 일", "추가 검토", "대시보드 열기"] },
+    { name: "projects", path: "/projects", nav: "프로젝트", expect: ["완료 기록", "답 필요 · 병합 승인", "진행 중인 작업 없음", "직접 할 일", "로드맵", "아이디어"], forbid: ["배포 대기", "배포 완료", "설정되지 않았습니다", "로드맵 없음", "로드맵 읽기 실패", "흐름 보기", "5 완료", "다음 배포까지", "끝난 시험 작업", "배포된 시험 작업", "Vercel에 배포", "바로 배포", "전체 39과정", "남은 할 일", "추가 검토", "대시보드 열기"] },
     { name: "agents", path: "/agents", nav: "AI 팀", expect: ["AI 사용량", "42% 사용", "AI ON/OFF"], forbid: ["확인 불가"] },
     { name: "briefing", path: "/briefing", nav: "PM 브리핑", expect: ["결정 필요", "사진 기다리는 시험 작업", "orch-screens #12", "승인 대기 계획", "승인 기다리는 시험 카드", "아이디어함", "상황판 채팅", "알림 모아보기", "아이디어 적기"], forbid: ["승인 대기 계획 없음", "주간 회고", "의견 수집 중", "의견 완료", "Claude·Codex 의견 표", "묻고 답하는 흐름을 먼저 붙이면 효과가 큽니다"] },
     { name: "architecture", path: "/architecture", nav: "구조", expect: ["단계를 누르면 규칙, 변경 유형을 누르면 분류 기준 표시", "변경 유형을 누르면 분류 기준과 해당 경로 표시", "모든 단계 공통", ...FIGURE.sections[0].steps.map((s) => s.name), PROJECT_FIGURE.hint, "구조 문서 없음", "구조 읽기 실패"], forbid: ["엔진 구조 읽기 실패", "지금은 못 읽음", "보조 도구", "20분마다"] },
@@ -466,10 +466,8 @@ try {
       // 판은 처음엔 닫혀 있고, 옛 화면의 것(39과정 표·단계 줄·접기 버튼)은 없다
       if (await page.getByTestId("orch-sheet").isVisible()) problems.push("[projects] 판이 처음부터 열려 있음");
       for (const old of ["orch-stage-1", "orch-remaining", "orch-project-toggle", "orch-cell-2", "orch-roadmap", "orch-flow", "orch-review"]) if (await page.getByTestId(old).count()) problems.push(`[projects] 옛 화면의 '${old}' 이 남아 있음`);
-      // 머리: 이름, 그 아래 작은 글 '배포 대기 4'(compare first-parent 커밋 4개), 오른쪽 '완료 기록'(/patch-notes). 자기 저장소는 '앱 열기' 없음
+      // 머리: 이름, 오른쪽 '완료 기록'(/patch-notes). 자기 저장소는 '앱 열기' 없음
       if ((await flat(card.locator("h2"))) !== "orch-screens") problems.push(`[projects] 카드 이름이 'orch-screens' 가 아님 (${await flat(card.locator("h2"))})`);
-      const head = await flat(card.getByTestId("orch-deploy-pending"));
-      if (head !== "배포 대기 4") problems.push(`[projects] 이름 아래 배포 문구가 '배포 대기 4' 가 아님 (${head})`);
       const doneLink = card.getByRole("link", { name: "완료 기록" });
       if (!(await doneLink.isVisible()) || !/\/patch-notes$/.test((await doneLink.getAttribute("href")) ?? "")) problems.push("[projects] '완료 기록' 이 /patch-notes 로 가는 링크가 아님");
       if (await card.getByTestId("orch-app-link").count()) problems.push("[projects] 자기 저장소(orch-screens) 카드에 '앱 열기' 링크가 있음");
@@ -527,49 +525,39 @@ try {
         try { await page.getByText("방금 갱신", { exact: false }).first().waitFor({ state: "visible", timeout: 10000 }); }
         catch { problems.push("[projects] 새로고침을 눌러도 '방금 갱신' 이 안 보임"); }
 
-        // 캐시 적중 + 새로고침 우회: 카드 orch-screens 머리의 '배포 대기 N'(compare prod-deployed...main 응답에서 옴)을 쓴다.
-        // (1) 지금 표시 기록 (2) 가짜 GitHub compare 응답을 커밋 2개로 바꿈 (3) 일반 GET(페이지 다시 열기) → compare 조회 0회·값 그대로
-        // (4) '새로고침' → URL 에 fresh=1 인 GET (5) '배포 대기 2' 표시. 끝에서 덮어쓰기를 지우고 다시 새로고침해 '배포 대기 4' 로 되돌린다.
-        const comparePath = `/repos/${REPO}/compare/prod-deployed...main`;
-        const pendingSel = '[data-testid="orch-project-orch-screens"] [data-testid="orch-deploy-pending"]';
-        const pendingText = async () => ((await page.locator(pendingSel).first().textContent().catch(() => "")) ?? "").replace(/\s+/g, " ").trim();
-        const waitPending = (want) => page.waitForFunction(([sel, w]) => (document.querySelector(sel)?.textContent ?? "").includes(w), [pendingSel, want], { timeout: 15000 });
-        const shown = await pendingText(); // (1)
-        if (!shown.startsWith("배포 대기 4")) problems.push(`[projects] 캐시 검사 전 '배포 대기 4' 가 아님 (${shown})`);
-        const sha = (n) => `${n}`.padStart(40, "0");
-        ghOverrides.set(comparePath, { status: 200, body: { status: "ahead", commits: [ // (2) first-parent 2개 → '배포 대기 2'
-          { sha: sha(1), parents: [{ sha: sha(90) }], commit: { message: "docs: 메모 정리" } },
-          { sha: sha(2), parents: [{ sha: sha(1) }, { sha: sha(91) }], commit: { message: "Merge pull request #98 from example/orch/run-10" } },
-        ] } });
+        // 캐시 적중 + 새로고침 우회: 카드 orch-screens 의 '로드맵' 줄(docs/roadmap.json 응답에서 옴)을 쓴다.
+        // (1) 지금 표시 기록 (2) 가짜 GitHub 로드맵을 '확장 1/1' 로 바꿈 (3) 일반 GET(페이지 다시 열기) → 로드맵 조회 0회·값 그대로
+        // (4) '새로고침' → URL 에 fresh=1 인 GET (5) 바뀐 값 표시. 끝에서 덮어쓰기를 지우고 다시 새로고침해 처음 값으로 되돌린다.
+        const roadmapPath = `/repos/${REPO}/contents/docs/roadmap.json`, roadSel = '[data-testid="orch-project-orch-screens"] [data-testid="orch-row-road"]';
+        const roadText = async () => ((await page.locator(roadSel).first().textContent().catch(() => "")) ?? "").replace(/\s+/g, " ").trim();
+        const waitRoad = (want) => page.waitForFunction(([sel, w]) => (document.querySelector(sel)?.textContent ?? "").includes(w), [roadSel, want], { timeout: 15000 });
+        const shown = await roadText(); // (1)
+        if (!shown.includes("확장 0/1")) problems.push(`[projects] 캐시 검사 전 로드맵 줄에 '확장 0/1' 이 없음 (${shown})`);
+        const changed = { version: 1, setup: [{ id: "0.1", title: "로드맵시험 저장소", status: "done" }], expansion: [{ id: "6.1", title: "확장시험 두번째 저장소", status: "done" }] };
+        ghOverrides.set(roadmapPath, { status: 200, body: { type: "file", encoding: "base64", content: Buffer.from(JSON.stringify(changed)).toString("base64") } }); // (2)
         try {
           // (3) 일반 GET: 페이지를 다시 열어 fresh=1 없는 GET /api/orch 응답 하나를 기다린다
           const n0 = ghCalls.length;
           const plain = page.waitForResponse((r) => r.request().method() === "GET" && new URL(r.url()).pathname === "/api/orch" && !new URL(r.url()).searchParams.has("fresh"), { timeout: 20000 });
           await page.reload();
           const resp = await plain.catch(() => null);
-          let cacheOk = Boolean(resp);
-          if (resp) {
-            const j = await resp.json().catch(() => null);
-            const mine = j?.repos?.find?.((x) => x?.repo === REPO);
-            if (mine?.deployPending !== 4) cacheOk = false;
-          }
-          try { await waitPending("배포 대기"); } catch {}
+          try { await waitRoad("확장"); } catch {}
           await page.waitForTimeout(300);
-          const added = ghCalls.slice(n0).filter((c) => c.startsWith(`GET ${comparePath}`));
-          if (!cacheOk || added.length || (await pendingText()) !== shown) problems.push(`[projects] 일반 GET 이 캐시를 쓰지 않음 (응답 ${resp ? "있음" : "없음"}, compare 조회 ${added.length}회, 표시 '${await pendingText()}')`);
+          const added = ghCalls.slice(n0).filter((c) => c.startsWith(`GET ${roadmapPath}`));
+          if (!resp || added.length || (await roadText()) !== shown) problems.push(`[projects] 일반 GET 이 캐시를 쓰지 않음 (응답 ${resp ? "있음" : "없음"}, 로드맵 조회 ${added.length}회, 표시 '${await roadText()}')`);
           // (4) 새로고침 → fresh=1
           const freshReq = page.waitForRequest((r) => r.method() === "GET" && new URL(r.url()).pathname === "/api/orch" && new URL(r.url()).searchParams.get("fresh") === "1", { timeout: 10000 });
           await page.getByRole("button", { name: "새로고침", exact: true }).click();
           if (!(await freshReq.then(() => true, () => false))) problems.push("[projects] 새로고침이 fresh=1 을 보내지 않음");
           // (5) 바뀐 값
-          try { await waitPending("배포 대기 2"); }
-          catch { problems.push(`[projects] 새로고침 뒤 바뀐 값이 안 보임 (${await pendingText()})`); }
+          try { await waitRoad("확장 1/1"); }
+          catch { problems.push(`[projects] 새로고침 뒤 바뀐 값이 안 보임 (${await roadText()})`); }
         } finally {
-          ghOverrides.delete(comparePath);
+          ghOverrides.delete(roadmapPath);
         }
         await page.getByRole("button", { name: "새로고침", exact: true }).click();
-        try { await waitPending("배포 대기 4"); }
-        catch { problems.push(`[projects] compare 덮어쓰기를 되돌린 뒤 '배포 대기 4' 가 안 보임 (${await pendingText()})`); }
+        try { await waitRoad("확장 0/1"); }
+        catch { problems.push(`[projects] 로드맵 덮어쓰기를 되돌린 뒤 '확장 0/1' 이 안 보임 (${await roadText()})`); }
         try { await page.getByText("방금 갱신", { exact: false }).first().waitFor({ state: "visible", timeout: 10000 }); } catch {}
       }
     }
@@ -758,13 +746,9 @@ try {
         if (h < 44) problems.push(`[projects] ${who} '앱 열기' 높이 ${Math.round(h)}px < 44px`);
       };
       await checkApp(appLink, "orch-second", "https://example.com/");
-      // orch-third: compare 404(태그 prod-deployed 없음) → '배포 완료', ORCH_APP_URLS 항목 → '앱 열기' 새 탭 링크. orch-fourth: compare 200 · 대기 0 → '배포 완료'
+      // orch-third: ORCH_APP_URLS 항목 → '앱 열기' 새 탭 링크
       const third = page.getByTestId("orch-project-orch-third");
       await checkApp(third.getByTestId("orch-app-link"), "orch-third", "https://app.example.invalid/third");
-      for (const [who, loc] of [["orch-third", third], ["orch-fourth", page.getByTestId("orch-project-orch-fourth")]]) {
-        const h = await flat(loc.getByTestId("orch-deploy-pending"));
-        if (h !== "배포 완료") problems.push(`[projects] ${who} 배포 문구가 '배포 완료' 가 아님 (${h})`);
-      }
       // 진행 단계가 있는 orch-second: 로드맵 줄 '6단계 중 3단계'(P1·P2 끝, P3 구현 중), 누르면 판에 진행 단계와 그 할 일·인프라가 모두 나옴
       {
         const road = second.getByTestId("orch-row-road");

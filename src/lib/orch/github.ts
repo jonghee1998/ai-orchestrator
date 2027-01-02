@@ -1,7 +1,7 @@
 // GitHub REST I/O for the orchestrator dashboard. Server-only.
 //   reads : 카드(열린 Issue와 최근에 끝난 orch:done)와 그 상태 댓글, repository variables (ORCH_*),
 //           recent '[idea]' Issues,
-//           docs/roadmap.json · docs/patchnotes.json · docs/figure.json, the hub's engine/figure.json on engine-live (contents API) and first-parent commits since tag prod-deployed (compare API; Contents: Read)
+//           docs/roadmap.json · docs/patchnotes.json · docs/figure.json, the hub's engine/figure.json on engine-live (contents API; Contents: Read)
 //   writes: one repository variable per switch change, then wakes the engine (orch.yml dispatch);
 //           'orch:go' label on card approval; one '[idea]' Issue per idea
 // Token: ORCH_GITHUB_TOKEN (fine-grained: Issues read and write, Variables read/write, Actions read/write).
@@ -10,7 +10,7 @@
 // Reads fall back to GITHUB_READ_TOKEN / GITHUB_TOKEN; writes never do.
 import type { PatchNote } from "@/lib/patchnotes";
 import { FigureFormatError, parseFigure, type Figure } from "./figure";
-import { FIGURE_MAX_BYTES, SELF_REPO, USAGE_RETRY_MS, appFromEnv, parseAppLink, type RoadmapApp, type DeployMode, deployEveryFromVars, isSelfRepo, parseRoadmap, parseUsage, sortRuns, switchesFromVars, usageStale, type Idea, type OrchRun, type RepoView, type Roadmap, type UsageRefresh, type UsageView, parsePatchNotes, parseAiJobs, type AiJob, type IssueLike } from "./model";
+import { FIGURE_MAX_BYTES, SELF_REPO, USAGE_RETRY_MS, appFromEnv, parseAppLink, type RoadmapApp, isSelfRepo, parseRoadmap, parseUsage, sortRuns, switchesFromVars, usageStale, type Idea, type OrchRun, type RepoView, type Roadmap, type UsageRefresh, type UsageView, parsePatchNotes, parseAiJobs, type AiJob, type IssueLike } from "./model";
 import { isCard, parseCardRun, type CardComment } from "./card";
 import { HUB_REPO, SANDBOX_REPO, WEEKLY_CAP_LABEL, WEEKLY_MEMO_LABEL, type WeekReading } from "./weeklyLock";
 import { memo, read } from "./week";
@@ -95,7 +95,7 @@ async function readVars(f: Fetch, token: string, repo: string) {
     }
     if (total === null && list.length < VARS_PER_PAGE) break;
   }
-  return { switches: switchesFromVars(vars), deployEvery: deployEveryFromVars(vars) };
+  return switchesFromVars(vars);
 }
 
 export class RoadmapFormatError extends Error {}
@@ -158,72 +158,6 @@ export async function readFigure(env: Env, f: Fetch = fetch): Promise<Figure> {
 
 /** 프로젝트의 그림: 그 저장소 main의 docs/figure.json. 없으면 null. */
 export const readProjectFigure = (repo: string, env: Env, f: Fetch = fetch): Promise<Figure | null> => figureAt(`/repos/${repo}/contents/docs/figure.json`, env, f);
-
-type CompareCommit = { sha?: unknown; parents?: unknown } | null | undefined;
-
-/** Unpaged compare returns at most this many commits. */
-const COMPARE_MAX_COMMITS = 250;
-
-/**
- * First-parent commits between tag prod-deployed and main → { mode: 'batch', count } — the same count as deploy.yml
- * (`git rev-list --count --first-parent prod-deployed..HEAD`): each squash merge, direct commit and merge commit on main
- * counts once; commits inside merged branches (including their root commits) do not.
- * The walk starts at the only commit no other commit in the set names as a parent and follows parents[0] while it stays
- * in the set; an empty parents array is a root commit and ends the walk.
- * mode 'unknown' when the list may be incomplete or malformed: total_commits not a non-negative integer or different from
- * commits.length (cut at 250, or total_commits > 0 with an empty list), 250 commits without total_commits, no single head,
- * an element that is not an object, a missing/empty sha, a duplicate sha, parents missing or not an array, a parent
- * without a sha, or a cycle.
- * 404 는 태그 prod-deployed 가 없다는 뜻으로 보고 mode 'direct' 로 돌려준다(카드에는 deployLabel 이 '배포 완료'로 표시).
- * 첫 배포 전인 배치 저장소, 기본 브랜치가 main 이 아니거나 토큰이 접근 못 하는 저장소도 404 라 같게 보인다
- * (구별하려고 API 를 더 부르지 않는다).
- * Any other failure or a response without a commits array → mode 'unknown'. count is null unless mode is 'batch'.
- */
-async function readDeployPending(f: Fetch, token: string, repo: string): Promise<{ mode: DeployMode; count: number | null; complete: boolean }> {
-  // complete=false only when the request itself failed (not 404): a malformed answer is still a complete read.
-  const unknown = { mode: "unknown" as const, count: null, complete: true };
-  try {
-    const j = (await call(f, token, "GET", `/repos/${repo}/compare/prod-deployed...main`)) as
-      | { commits?: CompareCommit[]; total_commits?: unknown }
-      | null;
-    if (!Array.isArray(j?.commits)) return unknown;
-    const commits = j.commits;
-    const total = j.total_commits;
-    if (total !== undefined) {
-      if (typeof total !== "number" || !Number.isInteger(total) || total < 0 || total !== commits.length) return unknown;
-    } else if (commits.length >= COMPARE_MAX_COMMITS) {
-      return unknown;
-    }
-    if (commits.length === 0) return { mode: "batch", count: 0, complete: true };
-    const isSha = (v: unknown): v is string => typeof v === "string" && v !== "";
-    const bySha = new Map<string, string[]>();
-    for (const c of commits) {
-      if (typeof c !== "object" || c === null || !isSha(c.sha) || bySha.has(c.sha) || !Array.isArray(c.parents)) return unknown;
-      const parents: string[] = [];
-      for (const p of c.parents as unknown[]) {
-        if (typeof p !== "object" || p === null || !isSha((p as { sha?: unknown }).sha)) return unknown;
-        parents.push((p as { sha: string }).sha);
-      }
-      bySha.set(c.sha, parents);
-    }
-    const named = new Set<string>();
-    for (const parents of bySha.values()) for (const p of parents) named.add(p);
-    const heads = [...bySha.keys()].filter((s) => !named.has(s));
-    if (heads.length !== 1) return unknown;
-    const seen = new Set<string>();
-    let cur: string | undefined = heads[0];
-    while (cur !== undefined && bySha.has(cur)) {
-      if (seen.has(cur) || seen.size >= commits.length) return unknown;
-      seen.add(cur);
-      const parents: string[] = bySha.get(cur)!;
-      cur = parents.length === 0 ? undefined : parents[0];
-    }
-    return { mode: "batch", count: seen.size, complete: true };
-  } catch (e) {
-    const missing = e instanceof GitHubError && e.status === 404;
-    return { mode: missing ? "direct" : "unknown", count: null, complete: missing };
-  }
-}
 
 /** 사용량·회고 기록이 있는데 읽을 수 없는 형식일 때(RoadmapFormatError와 같은 방식: 메시지를 그대로 화면 오류로 씀). */
 export class RecordFormatError extends Error {}
@@ -409,7 +343,7 @@ export async function readRepo(repo: string, env: Env, f: Fetch = fetch): Promis
 
 /**
  * readRepo plus complete: true only when every read succeeded (failures the view hides as errors or fallbacks make it
- * false). Normal 'missing' answers — patchnotes/roadmap 404, compare 404 ('direct') and the reads skipped for this
+ * false). Normal 'missing' answers — patchnotes/roadmap 404 and the reads skipped for this
  * repo kind — still count as complete. The 60-second cache (repoCache.ts) stores complete results only.
  * limitedUntil: 조회 하나라도 GitHub 몫이 차서 실패했으면 풀리는 시각(ms, 여럿이면 가장 늦은 것), 아니면 null.
  */
@@ -428,9 +362,9 @@ export async function readRepoDetailed(repo: string, env: Env, rawFetch: Fetch =
   // 열린 목록은 한 번만 읽어 카드와 아이디어가 같이 쓴다. 둘 다 await하지만, 먼저 catch를 달아 두어 처리 안 된 거절 경고가 나지 않게 한다.
   const openIssues = readOpenIssues(f, token, repo);
   openIssues.catch(() => undefined);
-  const [runs, sw, usage, ideas, roadmap, pending, notes, jobs, homepage] = await Promise.allSettled([
+  const [runs, sw, usage, ideas, roadmap, notes, jobs, homepage] = await Promise.allSettled([
     readRuns(f, token, repo, limit, openIssues), readVars(f, token, repo), readUsageIssue(f, token, repo), readIdeas(f, token, repo, openIssues),
-    readRoadmap(f, token, repo), readDeployPending(f, token, repo), readPatchNotes(f, token, repo), readAiJobs(f, token, repo),
+    readRoadmap(f, token, repo), readPatchNotes(f, token, repo), readAiJobs(f, token, repo),
     self ? Promise.resolve(null) : readHomepage(f, token, repo),
   ]);
   const notesMissing = notes.status === "rejected" && notes.reason instanceof GitHubError && notes.reason.status === 404;
@@ -438,10 +372,9 @@ export async function readRepoDetailed(repo: string, env: Env, rawFetch: Fetch =
   const roadmapMissing = roadmap.status === "rejected" && roadmap.reason instanceof GitHubError && roadmap.reason.status === 404;
   const isSelf = isSelfRepo(repo, env);
   const complete =
-    [runs, sw, usage, ideas, pending, jobs, homepage].every((r) => r.status === "fulfilled")
+    [runs, sw, usage, ideas, jobs, homepage].every((r) => r.status === "fulfilled")
     && (roadmap.status === "fulfilled" || roadmapMissing)
     && (notes.status === "fulfilled" || notesMissing)
-    && (pending.status === "fulfilled" && pending.value.complete)
     && (jobs.status === "fulfilled" && jobs.value.complete);
   const view: RepoView = {
     repo,
@@ -451,19 +384,16 @@ export async function readRepoDetailed(repo: string, env: Env, rawFetch: Fetch =
     usageError: usage.status === "fulfilled" ? null : errorText(usage.reason),
     runs: runs.status === "fulfilled" ? runs.value : [],
     runsError: runs.status === "rejected" ? describe(runs.reason) : null,
-    switches: sw.status === "fulfilled" ? sw.value.switches : null,
+    switches: sw.status === "fulfilled" ? sw.value : null,
     switchesError: sw.status === "rejected" ? describe(sw.reason) : null,
     ideas: ideas.status === "fulfilled" ? ideas.value : [],
     ideasError: ideas.status === "rejected" ? describe(ideas.reason) : null,
     roadmap: roadmap.status === "fulfilled" ? roadmap.value : null,
     roadmapError: roadmap.status === "fulfilled" || roadmapMissing ? null
       : roadmap.reason instanceof RoadmapFormatError ? roadmap.reason.message : describe(roadmap.reason),
-    deployPending: pending.status === "fulfilled" ? pending.value.count : null,
-    deployMode: pending.status === "fulfilled" ? pending.value.mode : "unknown",
     // App link: ORCH_APP_URLS > roadmap.json app; never on this dashboard's own card.
     // '대시보드 열기': ORCH_APP_URLS → roadmap.json app → 저장소 Website(homepage) 순서. Website는 운영 배포 뒤 PM이 넣는다(NEW_PROJECT 1장 11번).
     app: isSelf ? null : appFromEnv(repo, env) ?? (roadmap.status === "fulfilled" ? roadmap.value.app : null) ?? (homepage.status === "fulfilled" ? homepage.value : null),
-    deployEvery: sw.status === "fulfilled" ? sw.value.deployEvery : 10,
     patchNotes: notes.status === "fulfilled" ? notes.value : null,
     patchNotesError: notes.status === "fulfilled" || notesMissing ? null
       : notes.reason instanceof PatchNotesFormatError ? notes.reason.message : describe(notes.reason),

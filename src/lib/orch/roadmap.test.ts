@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
 import path from "node:path";
-import { ROADMAP_APP_LABEL_MAX, appFromEnv, ROADMAP_NOTE_MAX, ROADMAP_TITLE_MAX, SELF_REPO, phaseStatus, deployEveryFromVars, isSelfRepo, parseRoadmap, roadmapCount, roadmapLine, type OrchRun, type OrchStatus, type RoadmapItem } from "./model";
+import { ROADMAP_APP_LABEL_MAX, appFromEnv, ROADMAP_NOTE_MAX, ROADMAP_TITLE_MAX, SELF_REPO, phaseStatus, isSelfRepo, parseRoadmap, roadmapCount, roadmapLine, type OrchRun, type OrchStatus, type RoadmapItem } from "./model";
 import { readRepo } from "./github";
 
 const REPO = "o/r";
@@ -125,17 +125,9 @@ test("docs/roadmap.json: passes parseRoadmap unchanged, setup 20 + expansion 5",
   assert.ok(r.expansion.every((i) => i.note?.startsWith("나중에(사용자 요청 시) · ")));
 });
 
-test("deployEveryFromVars: positive integer, else 10", () => {
-  const v = (value: string) => [{ name: "ORCH_DEPLOY_EVERY", value }];
-  assert.equal(deployEveryFromVars([]), 10);
-  assert.equal(deployEveryFromVars(v("5")), 5);
-  assert.equal(deployEveryFromVars(v(" 20 ")), 20);
-  for (const bad of ["", "0", "-3", "2.5", "abc", "1e3"]) assert.equal(deployEveryFromVars(v(bad)), 10, bad);
-});
+// ---------------------------------------------------------------- readRepo: roadmap
 
-// ---------------------------------------------------------------- readRepo: roadmap + deploy pending
-
-type Opts = { roadmap?: { status: number; body?: unknown }; compare?: { status: number; body?: unknown }; vars?: { name: string; value: string }[] | null };
+type Opts = { roadmap?: { status: number; body?: unknown }; vars?: { name: string; value: string }[] | null };
 const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64").replace(/(.{60})/g, "$1\n"); // GitHub wraps base64 lines
 const ROADMAP = JSON.stringify({ version: 1, setup: [{ id: "0.1", title: "목적", status: "done" }], expansion: [] });
 
@@ -150,7 +142,6 @@ function fake(o: Opts) {
       const r = o.roadmap ?? { status: 200, body: { encoding: "base64", content: b64(ROADMAP) } };
       return json(r.status, r.body);
     }
-    if (u.pathname === `/repos/${REPO}/compare/prod-deployed...main`) { const c = o.compare ?? { status: 404 }; return json(c.status, c.body); }
     if (u.pathname.endsWith("/actions/variables")) return o.vars === null ? json(403, {}) : json(200, { variables: o.vars ?? [] });
     if (u.pathname.endsWith("/issues")) return json(200, []);
     return json(404, {});
@@ -158,33 +149,20 @@ function fake(o: Opts) {
   return { f, calls };
 }
 
-test("readRepo: roadmap read from contents API (base64), deployPending counts first-parent commits", async () => {
-  // 가짜 sha: A(부모 집합 밖) → B(머지, 두 번째 부모 F) → C(squash). first-parent 3개, F 는 세지 않음.
-  const h = (n: number) => n.toString(16).padStart(40, "0");
-  const commits = [
-    { sha: h(1), parents: [{ sha: h(0xff) }] },
-    { sha: h(6), parents: [{ sha: h(0xff) }] },
-    { sha: h(2), parents: [{ sha: h(1) }, { sha: h(6) }] },
-    { sha: h(3), parents: [{ sha: h(2) }] },
-  ];
-  const g = fake({ compare: { status: 200, body: { commits } }, vars: [{ name: "ORCH_DEPLOY_EVERY", value: "7" }, { name: "ORCH_PAUSED", value: "on" }] });
+test("readRepo: roadmap read from contents API (base64)", async () => {
+  const g = fake({ vars: [{ name: "ORCH_PAUSED", value: "on" }] });
   const v = await readRepo(REPO, ENV, g.f);
   assert.deepEqual(v.roadmap, { version: 1, setup: [{ id: "0.1", title: "목적", status: "done", note: null, ref: null, tasks: [] }], expansion: [], phases: [], app: null });
   assert.equal(v.roadmapError, null);
-  assert.equal(v.deployPending, 3);
-  assert.equal(v.deployEvery, 7);
   assert.equal(v.switches!.paused, true);
   assert.ok(g.calls.includes(`GET /repos/${REPO}/contents/docs/roadmap.json`));
-  assert.ok(g.calls.includes(`GET /repos/${REPO}/compare/prod-deployed...main`));
   assert.ok(g.calls.every((c) => c.startsWith("GET ")), "reads only");
 });
 
-test("readRepo: roadmap 404 → null without error; no tag → deployPending null; default deployEvery 10", async () => {
+test("readRepo: roadmap 404 → null without error", async () => {
   const v = await readRepo(REPO, ENV, fake({ roadmap: { status: 404 } }).f);
   assert.equal(v.roadmap, null);
   assert.equal(v.roadmapError, null);
-  assert.equal(v.deployPending, null);
-  assert.equal(v.deployEvery, 10);
   assert.deepEqual([v.runsError, v.switchesError, v.ideasError], [null, null, null]);
 });
 
@@ -196,11 +174,10 @@ test("readRepo: roadmap 403/500/broken file → roadmapError, everything else in
     [{ status: 200, body: [] }, /내용 없음/],
   ];
   for (const [roadmap, re] of cases) {
-    const v = await readRepo(REPO, ENV, fake({ roadmap, compare: { status: 200, body: { commits: [{ sha: "a".repeat(40), parents: [{ sha: "b".repeat(40) }, { sha: "c".repeat(40) }] }] } }, vars: [] }).f);
+    const v = await readRepo(REPO, ENV, fake({ roadmap, vars: [] }).f);
     assert.equal(v.roadmap, null);
     assert.match(v.roadmapError ?? "", re, JSON.stringify(roadmap));
     assert.ok(v.switches);
-    assert.equal(v.deployPending, 1);
     assert.deepEqual([v.runsError, v.switchesError, v.ideasError], [null, null, null]);
   }
 });
@@ -226,11 +203,9 @@ test("readRepo: roadmap app passed through (https only)", async () => {
   assert.equal((await readRepo(REPO, ENV, withApp({ url: "http://example.com/" }))).roadmap!.app, null);
 });
 
-test("readRepo: variables unreadable → deployEvery 10; compare error → deployPending null", async () => {
-  const v = await readRepo(REPO, ENV, fake({ vars: null, compare: { status: 500 } }).f);
+test("readRepo: variables unreadable → switches null, roadmap intact", async () => {
+  const v = await readRepo(REPO, ENV, fake({ vars: null }).f);
   assert.equal(v.switches, null);
-  assert.equal(v.deployEvery, 10);
-  assert.equal(v.deployPending, null);
   assert.ok(v.roadmap);
 });
 

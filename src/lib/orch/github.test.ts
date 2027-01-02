@@ -779,80 +779,6 @@ test("readRepo: switches read across variable pages; a failing page → switches
   assert.equal(mergedSwitches([bad, { ...ok, repo: "o/other", isSelf: false }]).value, null);
 });
 
-// ---------------------------------------------------------------- changes not deployed yet
-
-test("readRepo: deployPending = first-parent commits since prod-deployed (deploy.yml 기준); no tag / error → null; no pendingPrs field", async () => {
-  // 가짜 40자리 sha. OUT* 은 compare 집합 밖(이미 배포된 쪽) 커밋.
-  const h = (n: number) => n.toString(16).padStart(40, "0");
-  const OUT = h(0xfff0), OUT2 = h(0xfff1);
-  const c = (n: number, ...parents: string[]) => ({ sha: h(n), parents: parents.map((s) => ({ sha: s })) });
-  // 직접 커밋 D → squash 커밋 S → 머지 커밋 M(두 번째 부모 B2, 그 안쪽 B1 도 함께 들어 있음)
-  const commits = [
-    { ...c(1, OUT), commit: { message: "직접 커밋" } },
-    { ...c(11, OUT), commit: { message: "브랜치 커밋 1" } },
-    { ...c(12, h(11)), commit: { message: "브랜치 커밋 2" } },
-    { ...c(2, h(1)), commit: { message: "[run #10] Step 1: 무언가 (#11)" } },
-    { ...c(3, h(2), h(12)), commit: { message: "Merge pull request #12 from o/orch/run-10" } },
-  ];
-  const fakeRepo = (compare: { status: number; body?: unknown }) => (async (url: string, init?: RequestInit) => {
-    const u = new URL(url);
-    const json = (s: number, b: unknown) => new Response(JSON.stringify(b ?? {}), { status: s });
-    if ((init?.method ?? "GET") !== "GET") return json(500, {});
-    if (u.pathname === `/repos/${REPO}/compare/prod-deployed...main`) return json(compare.status, compare.body);
-    if (u.pathname.endsWith("/actions/variables")) return json(200, { variables: [] });
-    if (u.pathname.endsWith("/issues")) return json(200, []);
-    return json(404, {});
-  }) as typeof fetch;
-  const read = (body: unknown) => readRepo(REPO, ENV, fakeRepo({ status: 200, body }));
-  const ok = await read({ commits });
-  assert.equal(ok.deployPending, 3);
-  assert.equal(ok.deployMode, "batch");
-  assert.ok(!("pendingPrs" in ok));
-  const none = await read({ commits: [] });
-  assert.equal(none.deployPending, 0);
-  assert.equal(none.deployMode, "batch");
-  const noTag = await readRepo(REPO, ENV, fakeRepo({ status: 404, body: { message: "Not Found" } }));
-  assert.equal(noTag.deployPending, null);
-  assert.equal(noTag.deployMode, "direct");
-  const err = await readRepo(REPO, ENV, fakeRepo({ status: 500 }));
-  assert.equal(err.deployPending, null);
-  assert.equal(err.deployMode, "unknown");
-  const noList = await read({ status: "identical" });
-  assert.equal(noList.deployPending, null);
-  assert.equal(noList.deployMode, "unknown");
-
-  // 250개가 한 줄로 이어진 체인(맨 끝 커밋의 부모는 집합 밖)
-  const chain = Array.from({ length: 250 }, (_, i) => c(i + 1, i === 0 ? OUT : h(i)));
-  const unknown: [string, unknown][] = [
-    ["total_commits > commits.length", { total_commits: 6, commits }],
-    ["total_commits 1, empty commits", { total_commits: 1, commits: [] }],
-    ["250 without total_commits", { commits: chain }],
-    ["element without sha", { commits: [...commits, { parents: [{ sha: h(3) }] }] }],
-    ["null element", { commits: [...commits, null] }],
-    ["head parents missing", { commits: [...commits.slice(0, 4), { sha: h(3) }] }],
-    ["parent without sha", { commits: [{ sha: h(1), parents: [{}] }] }],
-    ["duplicate sha", { commits: [...commits, c(3, h(2), h(12))] }],
-    ["two heads", { commits: [c(1, OUT), c(2, OUT2)] }],
-  ];
-  for (const [name, body] of unknown) {
-    const v = await read(body);
-    assert.equal(v.deployPending, null, name);
-    assert.equal(v.deployMode, "unknown", name);
-  }
-
-  const full = await read({ total_commits: 250, commits: chain });
-  assert.equal(full.deployPending, 250);
-  assert.equal(full.deployMode, "batch");
-  // 별도 루트 이력 병합: M(parents [X, B2]), X(부모는 집합 밖), B2(parents [B1]), B1(parents [] 루트)
-  const rootMerge = await read({ commits: [c(0xa, h(0xc), h(0xb2)), c(0xc, OUT), c(0xb2, h(0xb1)), c(0xb1)] });
-  assert.equal(rootMerge.deployPending, 2);
-  assert.equal(rootMerge.deployMode, "batch");
-  // main 쪽 경로가 루트에서 끝남: Y(parents [R]), R(parents [])
-  const rootEnd = await read({ commits: [c(0xe, h(0xf)), c(0xf)] });
-  assert.equal(rootEnd.deployPending, 2);
-  assert.equal(rootEnd.deployMode, "batch");
-});
-
 test("readRepo app: ORCH_APP_URLS beats roadmap.json app; missing there → roadmap app; own repo (isSelf) → null", async () => {
   const roadmapApp = { label: "로드맵앱", url: "https://roadmap.example.invalid/" };
   const fakeRepo = (async (url: string, init?: RequestInit) => {
@@ -1325,7 +1251,7 @@ test("createLimiter: runs at most max at once, starts the rest in order", async 
 
 // ---------------------------------------------------------------- readRepoDetailed: complete (캐시 저장 여부)
 
-type LiveState = { commentsStatus: number; compareStatus: number; queuedStatus: number; usageStale: boolean; codexAuth: string | null };
+type LiveState = { commentsStatus: number; queuedStatus: number; usageStale: boolean; codexAuth: string | null };
 /** Every readRepo request answered normally (unless state says otherwise); records every request. */
 function liveGitHub(st: LiveState) {
   const calls: Call[] = [];
@@ -1363,7 +1289,6 @@ function liveGitHub(st: LiveState) {
     if (rest === "/issues/7") return json(200, issue());
     if (rest === "/issues/7/comments") return json(st.commentsStatus, st.commentsStatus === 200 ? [] : { message: "x" });
     if (rest === "/actions/variables") return json(200, { total_count: 0, variables: [] });
-    if (rest.startsWith("/compare/")) return json(st.compareStatus, { message: "x" });
     if (rest === "/actions/runs") return json(u.searchParams.get("status") === "queued" ? st.queuedStatus : 200, { total_count: 0, workflow_runs: [] });
     if (rest === "/actions/workflows/usage.yml/runs") return json(200, { total_count: 0, workflow_runs: [] });
     return json(404, { message: "Not Found" }); // docs/*.json: no file
@@ -1371,29 +1296,27 @@ function liveGitHub(st: LiveState) {
   return { f, calls };
 }
 const STALE_USAGE = "<!-- orch-usage:v1 " + JSON.stringify({ v: 1, updatedAt: "2020-01-01T00:00:00Z" }) + " -->";
-const healthy = (over: Partial<LiveState> = {}): LiveState => ({ commentsStatus: 200, compareStatus: 404, queuedStatus: 200, usageStale: false, codexAuth: null, ...over });
+const healthy = (over: Partial<LiveState> = {}): LiveState => ({ commentsStatus: 200, queuedStatus: 200, usageStale: false, codexAuth: null, ...over });
 /** Requests readRepo makes (not usage.yml runs/dispatch, the Codex variable or OpenAI). */
 const repoReads = (calls: Call[]) => calls.filter((c) => c.path.startsWith("api.github.com/repos/") && !c.path.includes("/usage.yml/") && !c.path.includes("CODEX_LIVE_AUTH") && c.method === "GET");
 
-test("readRepoDetailed: notes/roadmap 404 and compare 404 only → complete true; deployMode direct", async () => {
+test("readRepoDetailed: notes/roadmap 404 only → complete true", async () => {
   const g = liveGitHub(healthy());
   const r = await readRepoDetailed(REPO, ENV, g.f);
   assert.equal(r.complete, true);
-  assert.equal(r.view.deployMode, "direct");
   assert.equal(r.view.runs.length, 1);
   assert.ok(g.calls.some((c) => c.path.endsWith("/contents/docs/roadmap.json")) && g.calls.some((c) => c.path.endsWith("/contents/docs/patchnotes.json")));
   assert.deepEqual(r.view, await readRepo(REPO, ENV, g.f));
 });
 
-test("readRepoDetailed: card comments 500, compare 500 or only queued runs 500 → complete false, same RepoView as readRepo", async () => {
-  const cases: [string, Partial<LiveState>][] = [["comments", { commentsStatus: 500 }], ["compare", { compareStatus: 500 }], ["queued", { queuedStatus: 500 }]];
+test("readRepoDetailed: card comments 500 or only queued runs 500 → complete false, same RepoView as readRepo", async () => {
+  const cases: [string, Partial<LiveState>][] = [["comments", { commentsStatus: 500 }], ["queued", { queuedStatus: 500 }]];
   for (const [name, over] of cases) {
     const g = liveGitHub(healthy(over));
     const r = await readRepoDetailed(REPO, ENV, g.f);
     assert.equal(r.complete, false, name);
     assert.deepEqual(r.view, await readRepo(REPO, ENV, g.f), name);
     if (name === "comments") assert.ok(r.view.runsError);
-    if (name === "compare") assert.equal(r.view.deployMode, "unknown");
     if (name === "queued") assert.deepEqual(r.view.aiJobs, [], "in_progress result kept (empty)");
   }
 });
@@ -1499,16 +1422,14 @@ test("route GET: card comments 500 → runsError not cached; next GET recovers w
   });
 });
 
-test("route GET: compare 500 or only queued runs 500 → next GET requests it again", async () => {
-  const cases: [Partial<LiveState>, string][] = [[{ compareStatus: 500 }, "/compare/"], [{ queuedStatus: 500 }, "/actions/runs?status=queued"]];
-  for (const [over, match] of cases) {
-    await withLive(LIVE, healthy(over), async ({ get, calls }) => {
-      await get();
-      assert.equal(calls.filter((c) => c.path.includes(match)).length, 1, match);
-      await get();
-      assert.equal(calls.filter((c) => c.path.includes(match)).length, 2, match);
-    });
-  }
+test("route GET: only queued runs 500 → next GET requests it again", async () => {
+  const match = "/actions/runs?status=queued";
+  await withLive(LIVE, healthy({ queuedStatus: 500 }), async ({ get, calls }) => {
+    await get();
+    assert.equal(calls.filter((c) => c.path.includes(match)).length, 1);
+    await get();
+    assert.equal(calls.filter((c) => c.path.includes(match)).length, 2);
+  });
 });
 
 test("route GET: stale usage snapshot → usage.yml runs requested again on a cached GET (no readRepo request)", async () => {

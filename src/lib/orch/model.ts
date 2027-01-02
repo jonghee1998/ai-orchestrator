@@ -364,16 +364,6 @@ export interface Idea {
   closed: boolean;
 }
 
-export type DeployMode = "batch" | "direct" | "unknown";
-
-/** Card header deploy text: everything merged is deployed ('direct', or 'batch' with 0 pending) → '배포 완료'; pending → '배포 대기 N'; unknown/unreadable → '배포 대기 ?'. */
-export function deployLabel(mode: DeployMode, pending: number | null): string {
-  if (mode === "direct") return "배포 완료";
-  if (mode === "batch" && pending === 0) return "배포 완료";
-  if (mode === "batch" && typeof pending === "number" && pending > 0) return `배포 대기 ${pending}`;
-  return "배포 대기 ?";
-}
-
 /** 오케스트레이터 계획 밖에서 AI가 도는 GitHub Actions 작업(실험실 설계·판정, AI 브리프). */
 export interface AiJob { workflow: string; title: string; url: string; agent: "fable" | "opus" | "sonnet" | "codex"; activity: string; startedAt: string; /** planner 실행(엔진 AI 작업)에만 붙음 */ engine?: true }
 
@@ -413,14 +403,8 @@ export interface RepoView {
   /** docs/roadmap.json; null = no file in this repo (404) or it could not be read (then roadmapError is set). */
   roadmap: Roadmap | null;
   roadmapError: string | null;
-  /** First-parent commits on main since tag prod-deployed (same count as deploy.yml); null = no tag or read failed. */
-  deployPending: number | null;
-  /** compare prod-deployed...main: ok → 'batch', 404 (no tag) → 'direct' (deployed on every merge), other failure → 'unknown'. */
-  deployMode: DeployMode;
   /** Card app link: ORCH_APP_URLS entry, else roadmap.json app; always null for this dashboard's own repo (isSelf). */
   app: RoadmapApp | null;
-  /** ORCH_DEPLOY_EVERY (default 10). */
-  deployEvery: number;
   /** docs/patchnotes.json (other projects' patch notes); null = no file (404) or unreadable (then patchNotesError). */
   patchNotes?: PatchNote[] | null;
   patchNotesError?: string | null;
@@ -643,12 +627,6 @@ export function roadmapLine(rm: Pick<Roadmap, "setup" | "expansion" | "phases">,
 
 /** 그림 자료 파일(figure.json)의 크기 상한 (UTF-8 바이트). */
 export const FIGURE_MAX_BYTES = 65_536;
-
-/** ORCH_DEPLOY_EVERY as a positive integer (deploy.yml default 10); missing or odd values → 10. */
-export function deployEveryFromVars(vars: { name: string; value: string }[]): number {
-  const v = (vars.find((x) => x.name === "ORCH_DEPLOY_EVERY")?.value ?? "").trim();
-  return /^\d+$/.test(v) && Number(v) > 0 ? Number(v) : 10;
-}
 
 /** 작업 줄의 스텝 글. */
 export function runStepText(r: Pick<OrchRun, "status" | "nowSteps" | "total" | "passed">): string {

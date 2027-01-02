@@ -21,42 +21,6 @@ function section(text: string, start: string, endPrefix: string): string | null 
   return ls.slice(i, j).join("\n");
 }
 
-test("docs G: ORCH_MANUAL 운영 배포 절은 first-parent 기준·단계별 확인 안내", () => {
-  const sec = section(read("docs/ORCH_MANUAL.md"), "## 운영 배포", "## ");
-  assert.ok(sec, "'## 운영 배포' 절을 찾지 못함");
-  assert.ok(sec.includes("--first-parent"));
-  for (const bad of ["머지된 수입니다", "머지 대기", "업데이트(머지)", "마지막으로 배포한 커밋"]) {
-    assert.ok(!sec.includes(bad), `운영 배포 절에 '${bad}' 가 남아 있음`);
-  }
-  const one = (prefix: string): string => {
-    const hit = lines(sec).filter((l) => l.startsWith(prefix));
-    assert.equal(hit.length, 1, `'${prefix}' 로 시작하는 줄이 정확히 1개가 아님`);
-    return hit[0];
-  };
-  const base = one("- 기준점:");
-  for (const k of ["prod-deployed", "--first-parent"]) assert.ok(base.includes(k), `기준점 줄에 ${k} 없음`);
-  const card = one("- 프로젝트 카드 머리의 배포 문구");
-  for (const k of [
-    "404", "대기가 0", "배포 완료", "배포 대기 ?",
-    "`prod-deployed...main`", "404 또는 기준점 뒤 대기가 0이면 '배포 완료'", "404 이외", "기본 브랜치", "main 브랜치가 없",
-    "404로 답할 때", "`total_commits`", "250개 이상", "배포 대기 250", "Deployments", "Actions",
-  ]) assert.ok(card.includes(k), `카드 문구 줄에 ${k} 없음`);
-  for (const phrase of [
-    "404 이외의 오류(403·500 등)나 읽기 실패는 '배포 대기 ?'",
-    "`total_commits`가 받은 커밋 수와 다르면(250개에서 잘린 경우 포함) '배포 대기 ?'",
-    "`total_commits` 없이 커밋이 250개 이상 오면 '배포 대기 ?'",
-    "한 줄로 이어진(단일 체인) 커밋 250개가 `total_commits` 250과 함께 모두 오면 '배포 대기 250'",
-  ]) assert.ok(card.includes(phrase), `카드 문구 줄에 '${phrase}' 없음`);
-  assert.ok(!card.includes("250개 초과"), "카드 문구 줄에 옛 문구 '250개 초과' 가 남아 있음");
-  const req = one("- 배포 요청 확인:");
-  for (const k of ["Actions", "`deploy`", "Trigger Vercel deploy hook"]) assert.ok(req.includes(k), `배포 요청 확인 줄에 ${k} 없음`);
-  assert.ok(!req.includes("prod-deployed"), "배포 요청 확인 줄에 태그 이야기가 있음");
-  const tag = one("- 기준 갱신 확인:");
-  for (const k of ["Remember deployed commit", "prod-deployed"]) assert.ok(tag.includes(k), `기준 갱신 확인 줄에 ${k} 없음`);
-  const build = one("- 빌드 확인:");
-  for (const k of ["Vercel", "Deployments"]) assert.ok(build.includes(k), `빌드 확인 줄에 ${k} 없음`);
-});
-
 test("docs H [2.196.0]: 엔진 버전·최근 반영 내용은 공용 문서에 적지 않고 docs/changes를 가리킴(동시 PR이 같은 줄에서 부딪힘)", () => {
   const sec = section(read("docs/PM_HANDOFF.md"), "## 현재 상태", "## ");
   assert.ok(sec, "'## 현재 상태' 절을 찾지 못함");
@@ -72,10 +36,10 @@ test("docs I: ORCH_MANUAL 10장 프로젝트 행은 지금 카드 화면 기준"
   assert.equal(rows.length, 1, "'| 프로젝트 |' 줄이 정확히 1개가 아님");
   const row = rows[0];
   for (const k of [
-    "완료 기록", "패치노트", "배포 완료", "배포 대기", "앱 열기", "답 필요 · 병합 승인", "/api/engine-figure", "직접 할 일", "로드맵", "인프라 a/b · 확장 c/d", "아이디어",
+    "완료 기록", "패치노트", "앱 열기", "답 필요 · 병합 승인", "/api/engine-figure", "직접 할 일", "로드맵", "인프라 a/b · 확장 c/d", "아이디어",
     "작업 불러오기 실패", "단계 읽기 실패", "확인 불가", "읽기 실패", "진행 중인 작업 없음", "완료 기록(패치노트) 탭에만",
   ]) assert.ok(row.includes(k), `프로젝트 행에 ${k} 없음`);
-  for (const k of ["5 완료", "다음 배포까지", "0 인프라", "6 확장", "1 검토·2 계획", "대시보드 열기", "추가 검토", "남은 할 일 N과정"]) {
+  for (const k of ["배포 완료", "배포 대기", "5 완료", "다음 배포까지", "0 인프라", "6 확장", "1 검토·2 계획", "대시보드 열기", "추가 검토", "남은 할 일 N과정"]) {
     assert.ok(!row.includes(k), `프로젝트 행에 옛 문구 ${k} 가 남음`);
   }
   const ph = lines(sec).filter((l) => l.startsWith("  - `phases`가 있으면 프로젝트 카드의"));

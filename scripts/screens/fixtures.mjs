@@ -88,15 +88,6 @@ export function githubFixtures(now) {
     app: { label: "자기화면", url: "https://example.com/self" },
   };
   const roadmapContent = { type: "file", encoding: "base64", content: Buffer.from(JSON.stringify(roadmap, null, 2)).toString("base64") };
-  // compare prod-deployed...main: first-parent 커밋 4개(일반 1 + 머지 3) → 카드 머리 배포 대기 4 (deploy.yml 기준)
-  const sha = (n) => `${n}`.padStart(40, "0");
-  const compare = { status: "ahead", commits: [
-    { sha: sha(1), parents: [{ sha: sha(90) }], commit: { message: "docs: 메모 정리" } },
-    { sha: sha(2), parents: [{ sha: sha(1) }, { sha: sha(91) }], commit: { message: "Merge pull request #98 from example/orch/run-10\n\n끝난 시험 작업" } },
-    { sha: sha(3), parents: [{ sha: sha(2) }, { sha: sha(92) }], commit: { message: "Merge pull request #95 from example/topic-a" } },
-    { sha: sha(4), parents: [{ sha: sha(3) }, { sha: sha(93) }], commit: { message: "Merge pull request #96 from example/topic-b" } },
-  ] };
-
   const second = secondRepoFixtures(iso, now, usage);
   const archOnly = archOnlyFixtures(iso, now);
   /** @returns {{status:number, body:unknown} | null} */
@@ -120,7 +111,6 @@ export function githubFixtures(now) {
     if (cm && p.startsWith(`/repos/${REPO}/`)) return { status: 200, body: comments[cm[1]] ?? [] };
     if (p === `/repos/${REPO}/actions/variables`) return { status: 200, body: { total_count: variables.length, variables } };
     if (p === `/repos/${REPO}/contents/docs/roadmap.json`) return { status: 200, body: roadmapContent };
-    if (p === `/repos/${REPO}/compare/prod-deployed...main`) return { status: 200, body: compare };
     if (p === `/repos/${REPO}/actions/workflows/usage.yml/runs`) return { status: 200, body: { workflow_runs: [{ created_at: iso(5) }] } };
     if (p === `/repos/${REPO}/actions/runs` && q.has("status")) return NO_RUNS;
     return null;
@@ -167,7 +157,6 @@ function secondRepoFixtures(iso, now, usage) {
     if (cm) return { status: 200, body: comments[cm[1]] ?? [] };
     if (p === `/repos/${REPO2}/actions/variables`) return { status: 200, body: { total_count: variables.length, variables } };
     if (p === `/repos/${REPO2}/contents/docs/roadmap.json`) return { status: 200, body: roadmapContent };
-    if (p === `/repos/${REPO2}/compare/prod-deployed...main`) return { status: 200, body: { status: "identical", commits: [] } };
     if (p === `/repos/${REPO2}/actions/workflows/usage.yml/runs`) return { status: 200, body: { workflow_runs: [{ created_at: iso(5) }] } };
     if (p === `/repos/${REPO2}/actions/runs` && q.has("status")) return NO_RUNS;
     if (p === `/repos/${REPO2}`) return NO_HOMEPAGE;
@@ -176,7 +165,7 @@ function secondRepoFixtures(iso, now, usage) {
 }
 
 // 구조 탭 전용 가짜 저장소 둘(example/orch-third · example/orch-fourth): 작업은 third 의 새 엔진 카드 하나뿐이고 나머지 목록은 빈 응답이다.
-// docs/figure.json 만 다르다: third 는 404(파일 없음), fourth 는 500(조회 오류). third 는 compare 도 404(배포 완료).
+// docs/figure.json 만 다르다: third 는 404(파일 없음), fourth 는 500(조회 오류).
 function archOnlyFixtures(iso, now) {
   const { issues: [CARD], comments } = cardsOf(REPO3, now, [[41, "셋째저장소 카드 작업", "검수 중"]]);
   // 다른 탭의 기존 검사에 영향이 없도록 스위치 값은 기준 저장소(orch-screens)와 같게(Codex off), 로드맵은 빈 항목으로 둔다.
@@ -195,8 +184,6 @@ function archOnlyFixtures(iso, now) {
     if (/^\/repos\/[^/]+\/[^/]+\/issues\/\d+\/comments$/.test(p)) return { status: 200, body: [] };
     if (p === `/repos/${repo}/actions/variables`) return { status: 200, body: { total_count: variables.length, variables } };
     if (p === `/repos/${repo}/contents/docs/roadmap.json`) return { status: 200, body: roadmapContent };
-    // third 는 태그 prod-deployed 없음(compare 404) → 프로젝트 카드 '배포 완료', fourth 는 200(대기 0 → '배포 완료')
-    if (p === `/repos/${repo}/compare/prod-deployed...main`) return repo === REPO3 ? { status: 404, body: { message: "Not Found" } } : { status: 200, body: { status: "identical", commits: [] } };
     if (p === `/repos/${repo}/actions/workflows/usage.yml/runs`) return { status: 200, body: { workflow_runs: [{ created_at: iso(5) }] } };
     if (p === `/repos/${repo}/actions/runs` && url.searchParams.has("status")) return NO_RUNS;
     return null;
