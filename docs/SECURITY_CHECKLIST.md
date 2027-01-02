@@ -14,7 +14,7 @@
 | 관리자 비밀번호 해시 scrypt(고정 비용·솔트), 평문·형식 오류·약한 설정 거부 | 코드·CI | 테스트: `src/lib/session/password.test.ts` › "password hash is fixed-cost salted scrypt; plaintext/malformed/weak costs fail closed" | 자동 검사 |
 | 워크플로 run 셸 안에 입력·출력·이벤트 값을 바로 쓰지 않음(env로 넘김). 프로젝트는 매일 건강검진이 알림 | 코드·CI | 테스트: `scripts/repo-files.test.mjs` › "허브 자신의 워크플로에는 명령에 바로 쓴 값이 없음" / 코드: `scripts/lib/workflow.mjs`(runInterpolations), `scripts/repo-files.mjs` | 자동 검사 |
 | 모든 화면·API 응답에 기본 보안 헤더 네 가지(파일 형식 속이기 막기·주소 흘림 줄이기·남의 사이트 틀(iframe) 막기·카메라·마이크·위치 끔). 프로젝트는 매일 건강검진이 알림. 콘텐츠 보안 정책(CSP)은 사람이 정함 | 코드·CI | 테스트: `scripts/repo-files.test.mjs` › "고칠 것이 없으면 빈 목록, 있으면 고칠 것마다 한 줄" / 코드: `next.config.mjs`(securityHeaders) | 자동 검사 |
-| main 브랜치 보호 (필수 검사 포함) | 운영 설정 | GitHub 저장소 Settings → Branches(또는 Rules) | 사람 확인 |
+| main 브랜치 보호 (필수 검사 포함) | 운영 설정 | GitHub 저장소 Settings → Rules | 사람 확인 |
 | BOT_PAT 권한 범위 | 운영 설정 | [매뉴얼 5장](ORCH_MANUAL.md#5-처음-한-번-설정-저장소마다) 표 · 저장소 Settings → Secrets and variables → Actions · [권한표·교체 순서](BOT_PAT.md) | 사람 확인 |
 | ORCH_GITHUB_TOKEN 권한 범위 | 운영 설정 | [매뉴얼 10장](ORCH_MANUAL.md#10-모바일-상황판-ai-orchestrator-앱) 토큰 권한 표 · Vercel 프로젝트 Settings → Environment Variables | 사람 확인 |
 | Vercel 환경변수 (관리자 비밀값) | 운영 설정 | Vercel 프로젝트 Settings → Environment Variables · [관리자 로그인](ADMIN_LOGIN.md) | 사람 확인 |
