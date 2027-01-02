@@ -31,7 +31,7 @@ export function match(what, engine, told) {
 const QUIET = {
   "단계 설명에 말로 적음": ["SHEET", "ACTS", "LOOK", "OUTSIDE", "TEST_FILE", "MEMO_FILE", "PYTHON_FILE", "SCREEN_FILE", "LOOK_FILE", "CODE_FILE", "RUN_FILE", "STORE_FILE", "FIGURE_FILE", "COMMAND_MS", "RUN", "SWITCH", "SHUT", "SAID", "ENDS", "KEY", "BEYOND", "GO"],
   "보안: 무엇을 어떤 모양으로 거르는지 알리면 피해 가기 쉬움": ["PROTECTED", "SKIP", "HASH", "ADDED", "PASS", "READ", "AUTH"],
-  "프로그램끼리 쓰는 이름과 모양이라 볼 것이 없음": ["LABEL", "PHASES", "TURN", "MARK", "RE", "WORKFLOW", "BRANCH", "HUB", "API", "OUT", "HOME", "LOCKED", "BIN", "STARTED", "OK", "ENGINE_FILE", "TESTS", "KINDS", "ONE_THREAD", "PNG_MAGIC", "CHANNELS", "SOURCE", "MADE", "NUMBER", "NAMED", "UNNAMED"],
+  "프로그램끼리 쓰는 이름과 모양이라 볼 것이 없음": ["LABEL", "PHASES", "TURN", "BOT", "MARK", "RE", "WORKFLOW", "BRANCH", "HUB", "API", "OUT", "HOME", "LOCKED", "BIN", "STARTED", "OK", "ENGINE_FILE", "TESTS", "KINDS", "ONE_THREAD", "PNG_MAGIC", "CHANNELS", "SOURCE", "MADE", "NUMBER", "NAMED", "UNNAMED"],
   "잘못 읽은 값을 거르는 상한이라 평소에는 닿지 않음": ["WEEK", "AHEAD", "MAX", "MAX_PIXELS", "UNSEEN", "ROOM", "LAST"],
   "SEATS와 usable()로 이미 나옴": ["MODELS", "NEXT"],
 };
@@ -138,7 +138,7 @@ function steps() {
       rules: ["PR을 main에 병합", "병합 직전에 일시정지와 취소를 한 번 더 확인", "검사한 코드와 같은 코드만 병합", "GitHub가 병합을 거절하면 한 번 더 시도. 또 거절되면 main이 바뀐 것은 최신 main에 맞춰 CI 재실행, 브랜치가 바뀐 것은 구현으로, 그대로면 멈추고 질문"],
       stuck: "충돌하면 구현 AI가 정리하고 다시 검사" },
     ship: { who: "app", name: "배포 · 완료 보고", sub: "시간 · 비용 기록", by: APP,
-      rules: ["병합한 코드의 배포가 끝나고 모두 성공한 것을 확인한 뒤에만 완료로 기록", "배포 성공은 그 저장소의 배포가 스스로 하는 확인까지 통과했다는 뜻. 화면 내용이 맞는지까지는 아님", "배포 시점은 저장소 설정에 따름. 배포할 것이 없는 변경이면 바로 완료", "더 새 배포에 밀려 취소되면 그 새 배포를 확인", "ai-orchestrator는 화면 변경이면 바로, 나머지는 10건마다", "작업 기록에 시간, 비용, 변경 줄 수 기록", "반려 횟수, 검수 참고 사항, 명세에 없던 파일도 기록", "답과 한도를 기다린 시간은 작업 시간에서 제외. 배포를 기다린 시간은 포함하고 따로도 적음", `비용은 사용한 토큰에 모델 단가를 곱해 계산. 도중에 끊긴 실행도 포함`, `100만 토큰 단가: ${costs()}`, "Codex는 정액제라 비용에 넣지 않음"],
+      rules: ["병합한 코드의 배포가 끝나고 모두 성공한 것을 확인한 뒤에만 완료로 기록", "배포 성공은 그 저장소의 배포가 스스로 하는 확인까지 통과했다는 뜻. 화면 내용이 맞는지까지는 아님", "배포 시점은 저장소 설정에 따름. 배포할 것이 없는 변경이면 바로 완료", "더 새 배포에 밀려 취소되면 그 새 배포를 확인", "작업 기록에 시간, 비용, 변경 줄 수 기록", "반려 횟수, 검수 참고 사항, 명세에 없던 파일도 기록", "답과 한도를 기다린 시간은 작업 시간에서 제외. 배포를 기다린 시간은 포함하고 따로도 적음", `비용은 사용한 토큰에 모델 단가를 곱해 계산. 도중에 끊긴 실행도 포함`, `100만 토큰 단가: ${costs()}`, "Codex는 정액제라 비용에 넣지 않음"],
       stuck: [`배포가 실패하거나, 있어야 할 배포가 ${time(SHIP_LOST)} 넘게 안 보이면 완료로 적지 않고 질문`, "답에 따라 실패한 배포를 다시 돌리거나, 새로 고쳐서 다시 병합"] },
   };
 }

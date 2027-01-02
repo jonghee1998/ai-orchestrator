@@ -10,7 +10,7 @@ import { remember } from "./switches.mjs";
 import { compare, publish as publishPhotos } from "./photos.mjs";
 import { wake } from "./desk.mjs";
 import { LABEL, ask, branchOf, did, finalText, mark, min, note, saveState, spent, unmake } from "./state.mjs";
-import { n, load, answersOf, toReview, remake, begun, whole } from "./seat.mjs";
+import { n, load, about, answersOf, toReview, remake, begun, whole } from "./seat.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -23,10 +23,10 @@ function sendBack(gh, s, { review = [], ci = [], photo = [], tests = [] }, to) {
 export async function settle() {
   const gh = github(), end = Date.now() + CI_WAIT * 60_000, first = await load(gh, "settle"), s = first.state, card = first.card;
   if (first.stopped || !s?.sha) return;
-  const a = answersOf(card, s), r = route(a), need = toReview(card, s);
+  const r = route(answersOf(card, s)), need = toReview(card, s);
   await remember(gh, pay(s));
   if (s.merged) return ship(gh, s, end);
-  const sent = need && readJson(path.join(OUT, "result.json")), got = sent?.verdict && sent.verdict.code !== s.code ? null : sent;   // 다른 코드의 판정은 못 받은 것과 같다
+  const sent = need && readJson(path.join(OUT, "result.json")), got = sent?.verdict && !about(s, sent.verdict) ? null : sent;   // 다른 코드의 판정은 못 받은 것과 같다
   if (got?.verdict) s.verdict = got.verdict;
   const verdict = need ? begun(s) : { findings: [], notes: [], unseen: [] };
   if (!whole(verdict)) return take(gh, n, s, got && { ...got, left: verdict?.unseen }, { phase: "check", name: "검수" });
@@ -49,15 +49,15 @@ export async function settle() {
     return sendBack(gh, s, { review: findings, ...(failed && { ci: ci.names, tests: ci.failed }) }, { where: "fix", why: `${s.round + 1}번째로 고치러 감` });
   }
   passed(s, "check", "ci", "lost");
-  const shot = !did(s, "final") && await compare(gh, ci.run, s.base, a.see ? s.done.places : [], end);
+  const shot = !did(s, "final") && await compare(gh, ci.run, s.base, r.photo ? s.done.places : [], end);
   const last = await load(gh, "settle");   // 여쭙거나 합치기 바로 앞에서 한 번 더
   if (last.stopped) return;
   if (await remake(gh, last, s)) return;
   if (shot) {   // 합치기 전 물음은 한 번에: 달라진 사진과 되돌리기 어려운 일
-    const photo = shot.changed.length && (shot.base || a.see);
+    const photo = shot.changed.length && (shot.base || r.photo);
     if (shot.unseen.length) return sendBack(gh, s, { photo: shot.unseen }, { where: "photo", why: "바뀐 화면이 사진에 안 찍혀 찍는 장면을 더하러 감" });   // 사진에 없으면 여쭐 수 없다
     if (photo || r.askMerge) return ask(gh, n, s, "final", finalText({
-      photo: photo && `${a.see ? "바뀐 화면을 봐 주세요." : "화면이 그대로일 줄 알았는데 달라졌어요. 봐 주세요."}\n\n${await publishPhotos(gh, n, s.sha, shot)}\n\n${changedWords(s)}`,
+      photo: photo && `${r.photo ? "바뀐 화면을 봐 주세요." : "화면이 그대로일 줄 알았는데 달라졌어요. 봐 주세요."}\n\n${await publishPhotos(gh, n, s.sha, shot)}\n\n${changedWords(s)}`,
       risk: r.askMerge && `되돌리기 어려운 일이라 합치기 전에 여쭤요.\n- ${s.done.summary}\n- 바뀐 것: https://github.com/${gh.repo}/pull/${s.pr}/files`,
     }), photo ? LABEL.photo : LABEL.human, { then: "settle" });
     note(s, shot.found ? "화면 사진이 전과 같음" : "화면 사진 없음");

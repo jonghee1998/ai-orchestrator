@@ -72,9 +72,9 @@ export async function goOn(gh, n, s, { phase, where = phase, why, left = null, s
   const rest = left?.length ? `\n\n남은 것:\n${few(left, 20).map((x) => `- ${String(x).split("\n")[0]}`).join("\n")}` : "";
   const old = past(s).map((x) => `- ${x.split("\n")[0].slice(0, 200)}`);
   if (stuck(s.track[where])) return ask(gh, n, s, "stuck", `이어서 해도 나아지지 않아 멈췄어요. ${why}.${rest}${old.length ? `\n\n앞서 돌아왔던 것(최근 것부터). 같은 곳에서 이어졌으면 방법을 바꾸는 답이 빨라요:\n${old.join("\n")}` : ""}`, LABEL.human, { then: phase });
-  const minutes = spent(s, now), times = (s.big ?? 0) + 1;
-  if (minutes >= BIG.minutes * times || s.cost >= BIG.dollars * times) {
-    s.big = Math.floor(Math.max(minutes / BIG.minutes, s.cost / BIG.dollars));   // 다음 물음은 지금 쓴 것 위의 첫 눈금
+  const minutes = spent(s, now), used = Math.floor(Math.max(minutes / BIG.minutes, s.cost / BIG.dollars));   // 눈금을 몇 개 지났나
+  if (used > (s.big ?? 0)) {
+    s.big = used;   // 다음 물음은 지금 쓴 것 위의 첫 눈금
     return ask(gh, n, s, "big", `지금까지 가장 컸던 일만큼 썼어요(${Math.round(minutes)}분, $${s.cost.toFixed(2)}). 나아지고는 있어요. 더 할까요?${rest}`, LABEL.human, { then: phase });
   }
   return wake(gh, n, s, phase, now, run);

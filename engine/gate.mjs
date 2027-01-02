@@ -5,13 +5,15 @@ import path from "node:path";
 import { inCard } from "./card.mjs";
 import { MADE, refresh } from "./explain.mjs";
 import { notOnlyLook } from "./look.mjs";
-import { BEYOND, ENGINE_FILE, EXAMPLES, FIGURE_FILE, MEMO_FILE, PROTECTED, QUESTIONS, STORE_FILE, TEST_FILE, needed, route } from "./scope.mjs";
+import { BEYOND, ENGINE_FILE, EXAMPLES, FIGURE_FILE, MEMO_FILE, PROTECTED, QUESTIONS, STORE_FILE, TEST_FILE, asks, needed, route } from "./scope.mjs";
 import { linked, runTests } from "./tests.mjs";
 
 export const git = (args, { cwd, input, ok = false } = {}) => {
   try { return execFileSync("git", args, { cwd, input, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["pipe", "pipe", "pipe"] }); }
   catch (e) { if (ok) return null; throw new Error(`git ${args[0]}: ${String(e.stderr || e.message).slice(0, 400)}`); }
 };
+/** 커밋을 만드는 이름. */
+export const BOT = ["-c", "user.name=orch-bot", "-c", "user.email=orch-bot@users.noreply.github.com"];
 const show = (ref, f, cwd) => git(["show", `${ref}:${f}`], { cwd, ok: true });
 export const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
 
@@ -43,7 +45,7 @@ function formProblems(card, answers, done) {
   const want = card.examples.length;   // 수만 본다. 카드에는 그냥 적힌 예도 '문제 0개 → 그대로 0개'나 '값이 없으면'의 일이면 만드는 AI는 그렇게 이름 붙인다(돌려보낸 18번 가운데 9번이 그것이었다: 퀀트 #861, 867, 868, 888)
   if (full.length < want) out.push(`카드의 예 ${want}개를 모두 돌려 적어 주세요. 지금 ${full.length}개예요`);
   for (const k of needed(answers)) if (!full.some((e) => e.kind === k)) out.push(`'${k}' 예(${EXAMPLES[k].what})를 하나 돌려 적어 주세요`);
-  if (answers.see && !(Array.isArray(done.places) && done.places.length && done.places.every((p) => p?.screen && p.shot))) out.push("places에 바뀌어 보이는 화면마다 screen과, 자동 검사가 그 화면을 찍는 사진 파일 이름 shot을 적어 주세요. 찍는 장면이 없으면 더해 주세요");
+  if (route(answers).photo && !(Array.isArray(done.places) && done.places.length && done.places.every((p) => p?.screen && p.shot))) out.push("places에 바뀌어 보이는 화면마다 screen과, 자동 검사가 그 화면을 찍는 사진 파일 이름 shot을 적어 주세요. 찍는 장면이 없으면 더해 주세요");
   return out;
 }
 
@@ -65,9 +67,9 @@ export function gate({ card, answers: before, agreed = before, done, base, cwd =
   if (!inside.length) add("적은 것", "바뀐 파일이 없어요");
   if (first.outs.length) add(OUTSIDE, `${first.outs.slice(0, 10).join(", ")}를 바꿨어요. 원래대로 되돌린다. ${BEYOND}`);
   if (!answers.store && inside.some((f) => STORE_FILE.test(f) && !TEST_FILE.test(f))) answers.store = true;
-  const newer = risen(agreed, answers).filter((k) => ["store", "risk"].includes(k));
-  if (newer.length) out.stop = `만들어 보니 ${newer.map((k) => (k === "store" ? "저장된 것의 모양" : "되돌리기 어려운 것")).join("과 ")}도 바뀌어요. 이대로 이어 갈까요?`;
-  if (tests && !answers.do && !answers.store && !answers.risk) {
+  const newer = risen(agreed, answers).filter((k) => asks(route({ [k]: true })));
+  if (newer.length) out.stop = `만들어 보니 ${newer.map((k) => QUESTIONS.find((q) => q.key === k).change).join("과 ")}도 바뀌어요. 이대로 이어 갈까요?`;
+  if (tests && !route(answers).review) {
     out.look = notOnlyLook(inside.map((file) => ({ file, before: show(base, file, cwd), after: show(":0", file, cwd) })), cwd);
     if (out.look) answers = { ...answers, do: true };
   }
@@ -80,7 +82,7 @@ export function gate({ card, answers: before, agreed = before, done, base, cwd =
 /** 만든 것(갈래의 끝)을 지금 자리 위에 얹는다. 갈래에 누가 커밋을 더했거나 main을 합쳐 두었어도, main에서 갈라진 뒤의 것을 모두 하나로 본다. 구조 그림은 합친 글과 코드에서 늘 다시 만든다. → 겹친 파일(충돌 표시가 남아 있다) */
 export function lay(commit, cwd) {
   const list = (args) => (git(args, { cwd, ok: true }) ?? "").split("\0").filter(Boolean);
-  const one = git(["-c", "user.name=orch-bot", "-c", "user.email=orch-bot@users.noreply.github.com", "commit-tree", `${commit}^{tree}`, "-p", git(["merge-base", "HEAD", commit], { cwd }).trim(), "-m", "만든 것"], { cwd }).trim();
+  const one = git([...BOT, "commit-tree", `${commit}^{tree}`, "-p", git(["merge-base", "HEAD", commit], { cwd }).trim(), "-m", "만든 것"], { cwd }).trim();
   const clean = git(["cherry-pick", "-n", one], { cwd, ok: true }) !== null, both = list(["diff", "--name-only", "--diff-filter=U", "-z"]);
   if (!clean && !both.length) throw new Error("만든 것을 지금 main에 얹지 못함");
   const remade = !refresh(cwd).length;

@@ -46,8 +46,10 @@ export async function remake(gh, at, s) {
 
 /** 지금 낸 코드를 검수해야 하나. 정하는 곳은 여기뿐이고, 부를 때마다 상태에서 다시 셈한다. */
 export const toReview = (card, s) => route(answersOf(card, s)).review && !did(s, "review");
-/** 이 코드를 보다 만 판정. 다른 코드의 것은 없는 것이다. */
-export const begun = (s) => (s.verdict?.code === s.code ? s.verdict : undefined);
+/** 지금 코드를 본 판정인가. 다른 코드의 것은 없는 것이다. */
+export const about = (s, v) => v?.code === s.code;
+/** 이 코드를 보다 만 판정. */
+export const begun = (s) => (about(s, s.verdict) ? s.verdict : undefined);
 /** 만들기 전에 다른 AI가 카드를 보나. 한 번 봤으면 다시 보지 않는다. */
 export const checksCard = (a, s) => route(a).cardCheck && !s?.more;
 export const whole = (v) => v?.unseen.length === 0;   // 끝까지 본 판정

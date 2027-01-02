@@ -31,24 +31,27 @@ ${Object.entries(CHECKS).map(([k, c]) => `   ${mark(k)} ${c.name}: ${c.how}`).jo
 
 /** 네 질문. */
 export const QUESTIONS = [
-  { key: "see", name: "보이는 것", ask: "글·색·배치·화면에 나오는 숫자가 바뀌나" },
-  { key: "do", name: "하는 일", ask: "계산·규칙·버튼·설정값이나, 레슨·설명처럼 사실을 말하는 글이 바뀌나" },
-  { key: "store", name: "저장된 것", ask: "저장된 것의 모양이 바뀌나" },
-  { key: "risk", name: "되돌리기 어려운 것", ask: "틀리면 되돌리기 어렵거나 틀려도 눈에 안 보이나(돈·주문, 지우기, 로그인, 비밀값, 배포, 투자 판단용 계산)" },
+  { key: "see", name: "보이는 것", ask: "글·색·배치·화면에 나오는 숫자가 바뀌나", change: "보이는 것" },
+  { key: "do", name: "하는 일", ask: "계산·규칙·버튼·설정값이나, 레슨·설명처럼 사실을 말하는 글이 바뀌나", change: "하는 일" },
+  { key: "store", name: "저장된 것", ask: "저장된 것의 모양이 바뀌나", change: "저장된 것의 모양" },
+  { key: "risk", name: "되돌리기 어려운 것", ask: "틀리면 되돌리기 어렵거나 틀려도 눈에 안 보이나(돈·주문, 지우기, 로그인, 비밀값, 배포, 투자 판단용 계산)", change: "되돌리기 어려운 것" },
 ];
 
-/** 네 답 → 거치는 것. '예'가 여럿이면 더한다. */
+/** 네 답 → 거치는 것. '예'가 여럿이면 더한다. 답이 무엇을 뜻하는지는 여기서만 정하고, 쓰는 곳은 이 칸을 본다. */
 export function route(a) {
   const judged = !!(a.do || a.store || a.risk);
   return {
     maxTests: (a.risk ? 10 : a.do ? 6 : 0) + (a.store ? 1 : 0),
     review: judged,             // 다른 AI 하나가 코드를 검수
-    photo: !!a.see,
+    photo: !!a.see,            // 바뀐 화면을 자동 검사가 찍고, 그 사진으로 여쭙기
     askBefore: !!a.store,       // 만들기 전에 되돌리는 법을 확인받기
     cardCheck: !!a.risk,        // 만들기 전에 다른 AI가 카드에 빠진 예가 있나 봄
     askMerge: !!a.risk,         // 합치기 전에 여쭙기
   };
 }
+
+/** 사용자께 여쭙고 가는 일인가. */
+export const asks = (r) => r.askBefore || r.askMerge;
 
 /** 카드에 적는 예의 상한과, 카드 점검이 더할 수 있는 예. */
 export const MOST = { examples: 4, more: 3 };

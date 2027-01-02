@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { github } from "./gh.mjs";
-import { PYTHON_FILE, isFolder, needsNpm } from "./scope.mjs";
+import { PYTHON_FILE, isFolder, needsNpm, route } from "./scope.mjs";
 import { startClock } from "./claude.mjs";
 import { spentOf } from "./meter.mjs";
 import { linked } from "./tests.mjs";
@@ -35,12 +35,12 @@ const steps = {
   /** 만들 자리를 준비할지, 무엇을 깔지. */
   async prep() {
     const { card, state, stopped } = await load(github(), env.GITHUB_JOB === "review" ? "review" : "make");
-    const a = answersOf(card, state), python = (p) => isFolder(p) || PYTHON_FILE.test(p);
+    const a = answersOf(card, state), { photo } = route(a), python = (p) => isFolder(p) || PYTHON_FILE.test(p);
     startClock();
     out({
-      go: !stopped && !!state, browser: !!a.see, precheck: checksCard(a, state),
+      go: !stopped && !!state, browser: photo, precheck: checksCard(a, state),
       python: [...card.paths, ...linked(card.paths, ".")].some(python),   // 바꿀 곳이나 거기 이어진 시험에 파이썬이 있나
-      npm: a.see || card.paths.some(needsNpm),   // 파이썬과 글만 바꾸는 일은 안 깐다. 그래도 돌릴 시험이 있으면 tests.mjs가 그때 깐다
+      npm: photo || card.paths.some(needsNpm),   // 파이썬과 글만 바꾸는 일은 안 깐다. 그래도 돌릴 시험이 있으면 tests.mjs가 그때 깐다
     });
   },
 

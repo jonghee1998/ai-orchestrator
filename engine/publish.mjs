@@ -4,7 +4,7 @@ import path from "node:path";
 import { github } from "./gh.mjs";
 import { OUT, pay } from "./meter.mjs";
 import { few, goOn, passed, say, take } from "./next.mjs";
-import { gate, git, lay, raise, readJson, restore } from "./gate.mjs";
+import { BOT, gate, git, lay, raise, readJson, restore } from "./gate.mjs";
 import { remember } from "./switches.mjs";
 import { ADDED, scan } from "./secrets.mjs";
 import { LABEL, ask, branchOf, did, mark, note, saveState, unmake } from "./state.mjs";
@@ -20,7 +20,7 @@ export async function publish() {
   if (r?.more) s.more = r.more;
   if (r?.spec) s.spec = r.spec;   // 도중에 끊겨도: 더한 예가 남는다
   const done = readJson(path.join(OUT, "done.json")) ?? {}, patch = path.join(OUT, "work.patch"), before = answersOf(card, s);
-  const base = git(["rev-parse", "HEAD"]).trim(), commit = () => git(["-c", "user.name=orch-bot", "-c", "user.email=orch-bot@users.noreply.github.com", "commit", "-q", "-m", `${card.title} (#${n})`]);
+  const base = git(["rev-parse", "HEAD"]).trim(), commit = () => git([...BOT, "commit", "-q", "-m", `${card.title} (#${n})`]);
   let both = [];
   if (fs.existsSync(patch) && fs.statSync(patch).size) {   // 만든 자리에서 커밋 하나로 묶어, 언제나 지금 main 위에 올린다
     git(["checkout", "-q", "--detach", r.base]); git(["apply", "--index", "--binary", patch]); commit();

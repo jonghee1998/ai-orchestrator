@@ -405,6 +405,8 @@ test("도중에 고치신 명세도 처음 것과 똑같이 본다: 모양이 �
     x = cut().built(); edit(x); x.settle(); assert.equal(x.asked(), kind, "검수 뒤"); assert.ok(!x.merged());
     x = cut(); x.make([GOODS + LIMIT]); edit(x); x.w.turn({ until: 1 }); x.desk(); assert.equal(x.asked(), kind, "한도를 기다리는 사이");
   }
+  const y = cut({ comments: [] }); store(y); y.desk(["orch:go"]); assert.equal(y.asked(), "before"); assert.equal(y.desk(["orch:go"]), "make");   // 승낙은 보신 되돌리는 법의 것이다
+  y.make(make(GOODS), () => y.edit("진하게", "다른 색으로")); assert.equal(y.asked(), "make", "다른 것만 고치면 다시 안 여쭌다"); y.make(make(GOODS), () => y.edit("칸을 지움", "표를 지움")); assert.equal(y.asked(), "before");
   const x = cut().built(); x.edit("진하게", "다른 색으로"); x.w.set({ cut: true }); assert.equal(x.settle(), "make"); assert.ok(!x.w.hub.log.some((l) => l.includes("rerun")), "다시 만들 것이면 자동 검사를 기다리지 않는다");
 });
 test("PR을 손으로 닫으시면 새 PR을 몰래 내지 않고 여쭌다. 이어 가라고 하시면 새로 낸다", () => {

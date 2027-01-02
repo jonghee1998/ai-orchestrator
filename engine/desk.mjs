@@ -4,7 +4,7 @@ import { WORKFLOW } from "./gh.mjs";
 import { goOn } from "./next.mjs";
 import { route } from "./scope.mjs";
 import { closed, paused } from "./switches.mjs";
-import { LABEL, ask, branchOf, ended, hear, newState, note, mark, pause, readState, resume, saveState, since, tell } from "./state.mjs";
+import { LABEL, ask, branchOf, ended, hear, name, newState, note, mark, pause, readState, resume, saveState, since, tell } from "./state.mjs";
 
 const runName = /^card #(\d+) /;
 export const LOST_MS = 4 * 60_000;   // 깨운 실행이 목록에 보이기까지 기다려 주는 시간
@@ -40,7 +40,7 @@ export async function wake(gh, n, s, phase, now = Date.now(), run = null) {
 async function fit(gh, n, s, issue) {
   const { card, problems } = parseCard(issue.title, issue.body);
   if (problems.length) await ask(gh, n, s, "card", `카드에 고칠 곳이 있어 ${s.sent ? "멈췄어요" : "시작하지 않았어요"}.\n${problems.map((p) => `- ${p}`).join("\n")}`);
-  else if (route(card.answers).askBefore && !s.ok.before) await ask(gh, n, s, "before", `저장된 것의 모양이 바뀌는 일이라 만들기 전에 여쭤요.\n- 되돌리는 법: ${card.why.store}`);
+  else if (route(card.answers).askBefore && s.ok.before !== name(card.why.store)) await ask(gh, n, s, "before", `저장된 것의 모양이 바뀌는 일이라 만들기 전에 여쭤요.\n- 되돌리는 법: ${card.why.store}`);
   else return true;
   return false;
 }
@@ -82,17 +82,17 @@ export const ACTS = {
     await wake(gh, c.n, s, s.phase, now);   // 직접 멈추셨던 일은 멈춘 그 자리부터: 합친 뒤였으면 다시 만들지 않고 배포부터 본다
   },
   async answer(gh, c, { owner, now }) {
-    const s = c.state, { kind, what, then } = s.ask, heard = hear(s, { card: parseCard(c.issue.title, c.issue.body).card, comments: await gh.all(`/issues/${c.n}/comments`) }, owner), said = heard || what;   // 라벨을 본 뒤에 다시 읽는다: 라벨보다 먼저 적으신 말씀을 놓치지 않게. AI가 물은 것에 이어 가라고만 하셔도 답이다
+    const s = c.state, { kind, what, then } = s.ask, { card } = parseCard(c.issue.title, c.issue.body), heard = hear(s, { card, comments: await gh.all(`/issues/${c.n}/comments`) }, owner), said = heard || what;   // 라벨을 본 뒤에 다시 읽는다: 라벨보다 먼저 적으신 말씀을 놓치지 않게. AI가 물은 것에 이어 가라고만 하셔도 답이다
     resume(s, now);
     if (said && !heard && since(s) !== "card") tell(s, `${what}\n→ 이대로 이어 간다`);   // 물은 AI가 읽은 명세를 그 뒤에 고치셨으면 그것이 답이다
     if (said) { s.findings = []; for (const k of ["merged", "again"]) delete s[k]; }   // 합친 뒤의 답이면 새 main에서 새로 만든다. 앞서 만든 것이 이 답으로 만든 것이 아님은 다음 자리가 안다(seat.mjs의 renew)
-    if (kind === "before") s.ok.before = true;   // 코드가 아니라 카드에 대한 답
+    if (kind === "before") s.ok.before = name(card.why.store);   // 보신 되돌리는 법까지만. 그것을 고치시면 다시 여쭙는다
     if (kind === "rise") s.ok.rise = s.answers;   // 여쭌 그 답까지만. 뒤에 또 바뀌면 다시 여쭙는다
     if (kind === "final" && !said) mark(s, "final");   // 보신 그 코드에만
     s.track = {};
     note(s, said ? "답을 받아 고침" : "이어서 하라는 답을 받음");
     if (kind === "card") {   // 카드를 고쳤을 수 있으니 처음부터 다시 읽는다
-      s.phase = "make"; delete s.ok.before;
+      s.phase = "make";
       await gh.label(c.n, [], [LABEL.human]);
       return ACTS.start(gh, c, { now });
     }

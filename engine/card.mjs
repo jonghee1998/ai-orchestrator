@@ -1,5 +1,5 @@
 // 할 일 카드(다섯 칸) 읽기. 글이 곧 카드이고, 빠진 칸이 있으면 시작하지 않고 무엇이 빠졌는지 알린다.
-import { EXAMPLES, MOST, QUESTIONS, isFolder } from "./scope.mjs";
+import { EXAMPLES, MOST, QUESTIONS, isFolder, route } from "./scope.mjs";
 
 export const HEADS = ["무엇을", "지금 → 바뀐 뒤", "네 답", "바꿀 곳", "그대로 둘 것"];
 const norm = (s) => s.replace(/\s|→|->/g, "");
@@ -41,7 +41,7 @@ export function parseCard(title, body) {
   const paths = [...new Set(spots.filter((l) => !/^보일 곳/.test(l)).flatMap((l) => [...l.matchAll(/`([^`]+)`/g)].map((m) => m[1].replace(/^\.\//, ""))))];
   if (s["바꿀 곳"] && !paths.length) problems.push("'바꿀 곳'에 파일이나 폴더를 `이렇게` 적어 주세요");
   if (paths.some((p) => /^[/~]|\.\.|[*?]/.test(p) || isFolder(p) && /^[\w-]+\/?$/.test(p))) problems.push("'바꿀 곳'은 저장소 안의 파일이나 두 칸 아래 폴더로 좁혀 주세요");
-  if (answers.store && !/되돌/.test(why.store)) problems.push("저장된 것이 바뀌면 되돌리는 법을 '네 답'의 까닭에 적어 주세요");
+  if (route(answers).askBefore && !/되돌/.test(why.store)) problems.push("저장된 것이 바뀌면 되돌리는 법을 '네 답'의 까닭에 적어 주세요");
   return { card: { title: String(title ?? "").replace(/^\[[^\]]*\]\s*/, ""), what: (s["무엇을"] ?? []).join("\n").trim(), examples, answers, why, paths, places, keep: items(s["그대로 둘 것"]), text: HEADS.map((h) => `### ${h}\n${(s[h] ?? []).join("\n").trim()}`).join("\n") }, problems };
 }
 
