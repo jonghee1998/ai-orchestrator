@@ -35,14 +35,14 @@ test("사진은 사파리 390·360과 크롬 390이 모두 있어야 한다", ()
 });
 
 /** 가짜 npx·sudo·pgrep로 browser.sh를 돌린다. plan: 시도마다 ok·fail·hang, busy: 남은 설치가 몇 번 보이나(999는 강제로 끌 때까지). */
-function browser(plan, busy = 0, mirrors = "") {
+function browser(plan, busy = 0, mirrors = "", kept = false) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "browser-")), f = (n) => path.join(dir, n);
   const bin = (name, body) => fs.writeFileSync(f(name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
-  fs.writeFileSync(f("plan"), plan.join("\n") + "\n"); fs.writeFileSync(f("busy"), String(busy)); fs.writeFileSync(f("mirrors"), mirrors); fs.writeFileSync(f("log"), "");
+  fs.writeFileSync(f("plan"), plan.join("\n") + "\n"); fs.writeFileSync(f("busy"), String(busy)); fs.writeFileSync(f("mirrors"), mirrors); fs.writeFileSync(f("log"), ""); if (kept) { fs.mkdirSync(f("keep")); fs.writeFileSync(f("keep/a.deb"), ""); }
   bin("npx", `echo "npx $*" >> ${f("log")}; p=$(head -1 ${f("plan")}); sed -i 1d ${f("plan")}; [ "$p" = hang ] && exec /bin/sleep 20; [ "$p" = ok ]`);
   bin("sudo", `echo "sudo $*" >> ${f("log")}; case "$1 $2" in "pkill -KILL") echo 0 > ${f("busy")};; tee*) cat > "$2";; cp*) "$@";; esac; exit 0`);
   bin("pgrep", `n=$(cat ${f("busy")}); [ "$n" -gt 0 ] || exit 1; echo $((n - 1)) > ${f("busy")}`);
-  const x = spawnSync("bash", [fileURLToPath(new URL("../browser.sh", import.meta.url)), "chromium", "webkit"], { encoding: "utf8", timeout: 30000, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, TRY_SEC: "1", TICK_SEC: "0", APT_MIRRORS: f("mirrors"), PW_APT_CACHE: "" } });
+  const x = spawnSync("bash", [fileURLToPath(new URL("../browser.sh", import.meta.url)), "chromium", "webkit"], { encoding: "utf8", timeout: 30000, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, TRY_SEC: "1", TICK_SEC: "0", APT_MIRRORS: f("mirrors"), PW_APT_CACHE: kept ? f("keep") : "" } });
   return { code: x.status, log: fs.readFileSync(f("log"), "utf8").trim().split("\n"), mirrors: fs.readFileSync(f("mirrors"), "utf8") };
 }
 const NPX = "npx playwright install --with-deps chromium webkit";
@@ -52,6 +52,11 @@ test("브라우저 깔기: 되면 한 번에 끝나고, 멈추면 남은 설치�
   const stuck = browser(["fail", "ok"], 999).log;
   assert.deepEqual(stuck.map((l) => l.split(" ").slice(0, 3).join(" ")), ["npx playwright install", "sudo pkill -TERM", "sudo pkill -KILL", "sudo dpkg --configure", "npx playwright install"]);
   assert.equal(browser(["fail", "fail"]).code, 1);
+});
+test("보관한 시스템 패키지로 다 되면 우분투 서버에 묻지 않고, 더 필요하면 보통 설치로 간다", () => {
+  const asks = (plan) => browser(plan, 0, "", true).log.filter((l) => l.startsWith("npx"));
+  assert.deepEqual(asks(["ok", "ok"]), ["npx playwright install-deps --dry-run chromium webkit", "npx playwright install chromium webkit"]);
+  assert.deepEqual(asks(["fail", "ok"]), ["npx playwright install-deps --dry-run chromium webkit", NPX]);
 });
 test("두 번째는 느린 서버를 맨 뒤로 보낸다", () =>
   assert.equal(browser(["fail", "ok"], 0, "http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\nhttp://archive.ubuntu.com/ubuntu/\tpriority:2\n").mirrors, "http://archive.ubuntu.com/ubuntu/\tpriority:1\nhttp://azure.archive.ubuntu.com/ubuntu/\tpriority:2\n"));

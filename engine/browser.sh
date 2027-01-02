@@ -5,8 +5,9 @@ set -u
 [ "$#" -gt 0 ] || { echo "쓰는 법: browser.sh chromium [webkit]" >&2; exit 2; }
 debs=${APT_DEBS:-/var/cache/apt/archives} mirrors=${APT_MIRRORS:-/etc/apt/apt-mirrors.txt} keep=${PW_APT_CACHE:-}
 keep=${keep/#\~/$HOME}   # 받은 시스템 패키지를 두는 폴더(actions/cache). 없어도 된다
+limit() { timeout --kill-after=10 "${TRY_SEC:-360}" "$@"; }
 install() {
-  timeout --kill-after=10 "${TRY_SEC:-360}" npx playwright install --with-deps "$@" || return 1
+  limit npx playwright install --with-deps "$@" || return 1
   [ -z "$keep" ] || cp -n "$debs"/*.deb "$keep"/ 2>/dev/null || true
 }
 busy() { pgrep -x 'apt-get|apt|dpkg' >/dev/null; }
@@ -14,6 +15,9 @@ quiet() { for _ in $(seq "$1"); do busy || return 0; sleep "${TICK_SEC:-1}"; don
 if [ -n "$keep" ] && mkdir -p "$keep"; then
   echo 'Binary::apt-get::APT::Keep-Downloaded-Packages "true";' | sudo tee /etc/apt/apt.conf.d/99orch-keep-debs >/dev/null || true
   sudo cp -n "$keep"/*.deb "$debs"/ 2>/dev/null || true
+  # 보관한 것으로 다 깔리면 우분투 서버에 묻지 않는다: 받을 것이 없어도 목록 7MB를 새로 받다가 1분 넘게 걸리곤 했다(티칭 2027-01-02, 화면 작업 20개 중 2개).
+  # 더 필요한 것이 있으면 dry-run이 실패해 아래의 보통 설치로 간다.
+  limit sudo apt-get install -y --no-install-recommends "$keep"/*.deb >/dev/null 2>&1 && npx playwright install-deps --dry-run "$@" >/dev/null 2>&1 && limit npx playwright install "$@" && exit 0
 fi
 install "$@" && exit 0
 echo "::warning::브라우저 깔기가 멈추거나 실패함. 남은 설치를 치우고 한 번 더 해요"
