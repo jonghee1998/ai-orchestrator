@@ -1,7 +1,7 @@
 // Claude Code를 명령줄로 부른다. AI에게는 로그인 열쇠만 주고 GitHub 토큰은 주지 않는다.
 import fs from "node:fs";
 import path from "node:path";
-import { SHUT, start } from "./ai.mjs";
+import { SHUT, soonest, start } from "./ai.mjs";
 import { keep, meter } from "./meter.mjs";
 import { stuck, track } from "./next.mjs";
 import { codex, logout } from "./codex.mjs";
@@ -77,18 +77,19 @@ const RUN = { Claude: claude, Codex: codex };
 /**
  * 자리의 일을 맡긴다. 앞 모델의 회사가 막히면(한도, 로그인, 켜지지 않음) 다음 회사의 모델이 처음부터 맡는다.
  * prompt는 글이거나, 맡는 모델에 따라 달라지면 모델 → 글.
- * → { end: 어떻게 끝났나(next.mjs의 ENDS 가운데 done·more·none·limit·login), why, ok: 마지막 실행이 탈 없이 끝났나, until, session, by: 일한 모델, passed: 넘긴 까닭 }
+ * → { end: 어떻게 끝났나(next.mjs의 ENDS 가운데 done·more·none·limit·login), why, ok: 마지막 실행이 탈 없이 끝났나, until: 한도에 닿은 회사 가운데 먼저 풀리는 때, session, by: 일한 모델, passed: 넘긴 까닭 }
  */
 export async function talk(mode, prompt, file, { resume, minutes, wrap, look, run, who = models(mode) } = {}) {
-  const end = Date.now() + minutes * 60_000; let passed = "";
+  const end = Date.now() + minutes * 60_000; let passed = "", until = null;
   for (let id = who[0]; ;) {
     if (isClaude(id)) logout();
     const r = await stay(mode, typeof prompt === "function" ? prompt(id) : prompt, file, { model: id, resume, minutes: (end - Date.now()) / 60_000, wrap, look, run: run ?? RUN[company(id)] });
+    until = soonest(until, r.until);
     const wrote = fs.existsSync(file), next = r.shut && !wrote && who.slice(who.indexOf(id) + 1).find((x) => company(x) !== company(id));
     if (!next) {
       const end = ["limit", "login"].includes(r.shut) ? r.shut : wrote ? "done" : r.shut ?? (r.quit ? "none" : "more");
       const why = r.shut ? `${company(id)} ${SHUT[r.shut]}` : r.quit ? `AI가 낼 것을 안 쓰고 끝냄: ${r.text ?? ""}`.slice(0, 200) : "시간이 다 됨";
-      return { end, why, ok: !!r.ok, until: r.until, session: r.session, by: id, passed };
+      return { end, why, ok: !!r.ok, until, session: r.session, by: id, passed };
     }
     passed = `${company(id)} ${SHUT[r.shut]}`; console.log(`[검수] ${passed}: ${nameOf(next)}가 이어받음`);
     id = next;

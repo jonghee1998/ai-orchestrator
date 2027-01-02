@@ -6,6 +6,8 @@ const LAST = 5000;   // 끄라고 한 뒤, 또는 끝난 뒤 남은 출력을 �
 
 /** AI가 일을 못 하게 막힌 것 모두(실행 결과의 shut). 어느 회사든 이 가운데 하나로 답한다. */
 export const SHUT = { limit: "사용량 한도", login: "로그인 안 됨", none: "실행 실패" };
+/** 한도가 찬 곳이 여럿이면 먼저 풀리는 때: 그때부터 그 회사가 이어서 할 수 있다. */
+export const soonest = (...times) => { const l = times.filter(Boolean); return l.length ? Math.min(...l) : null; };
 
 /** JSON을 한 줄에 하나씩 내는 명령의 출력을 읽는다. JSON이 아닌 줄은 넘긴다. */
 export function readLines(stream, each) {

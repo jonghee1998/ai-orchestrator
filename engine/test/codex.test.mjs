@@ -33,14 +33,14 @@ const look = async (answers, who = [astra, opus, sonnet]) => {
   const { by, passed, until, end } = await talk("review", "검수해", file, { minutes: 30, run, who }); return { by, passed, until, end, asked };
 };
 test("검수: Codex가 보고, 막히면 같은 일을 Claude가 처음부터 이어받고, 누가 봤는지 남는다", async () => {
-  assert.deepEqual(await look({ [astra]: "씀" }), { by: astra, passed: "", until: undefined, end: "done", asked: [[astra, "검수해", undefined]] });
+  assert.deepEqual(await look({ [astra]: "씀" }), { by: astra, passed: "", until: null, end: "done", asked: [[astra, "검수해", undefined]] });
   for (const [stop, why] of [[{ session: "c", shut: "limit", until: at(2) * 1000 }, "Codex 사용량 한도"], [{ session: null, shut: "login" }, "Codex 로그인 안 됨"]])
-    assert.deepEqual(await look({ [astra]: stop, [opus]: "씀" }), { by: opus, passed: why, until: undefined, end: "done", asked: [[astra, "검수해", undefined], [opus, "검수해", undefined]] });
+    assert.deepEqual(await look({ [astra]: stop, [opus]: "씀" }), { by: opus, passed: why, until: stop.until ?? null, end: "done", asked: [[astra, "검수해", undefined], [opus, "검수해", undefined]] });
 });
-test("검수: 둘 다 막히면 Claude가 풀리는 때를 기다리고, Claude를 껐으면 Codex가 풀리는 때를 기다린다", async () => {
+test("검수: 둘 다 한도면 먼저 풀리는 때까지만 기다린다", async () => {
   const codex = { session: "c", shut: "limit", until: 1 }, claude = { session: "d", shut: "limit", until: 2 };
-  const both = await look({ [astra]: codex, [opus]: claude }); assert.deepEqual([both.end, both.until], ["limit", 2]); assert.equal(both.asked.length, 2);   // Opus의 한도는 Sonnet의 한도이기도 하다
-  assert.equal((await look({ [astra]: codex }, [astra])).until, 1);
+  const both = await look({ [astra]: codex, [opus]: claude }); assert.deepEqual([both.end, both.until], ["limit", 1]); assert.equal(both.asked.length, 2);   // Opus의 한도는 Sonnet의 한도이기도 하다
+  assert.equal((await look({ [astra]: { ...codex, until: 3 }, [opus]: claude })).until, 2); assert.equal((await look({ [astra]: codex }, [astra])).until, 1);
 });
 
 test("로그인 값은 어느 토막이든 자리 밖으로 나가지 않는다", async () => {
