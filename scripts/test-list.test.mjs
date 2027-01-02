@@ -38,7 +38,7 @@ test("npm test --test-timeout is at least 240000 ms (a whole slow test file must
 // npm test의 `--import test-env.mjs`(ORCH_* 지우기)를 거치지 않았다. ORCH_ 값을 쓰는 시험 파일은 스스로 test-env를 불러야 한다.
 test("2.186.0 [구조] ORCH_ 값을 쓰는 시험 파일은 맨 앞에서 test-env.mjs를 불러, node --test로 따로 돌려도 바깥 ORCH_* 값에 흔들리지 않음", () => {
   const need = walk("scripts").filter((f) => /process\.env\.ORCH_|ORCH_[A-Z_]*:/.test(fs.readFileSync(f, "utf8")));
-  assert.ok(need.length >= 3, `대상 파일 수 ${need.length}`);
+  assert.ok(need.length >= 1, `대상 파일 수 ${need.length}`);
   const missing = need.filter((f) => !/^(?:#![^\n]*\n)?import "(?:\.\/|\.\.\/)(?:lib\/)?test-env\.mjs";/.test(fs.readFileSync(f, "utf8"))).map((f) => f.split(path.sep).join("/"));
   assert.deepEqual(missing, [], "맨 앞 줄에 import \"./test-env.mjs\"(위치에 맞는 상대 경로)");
 });

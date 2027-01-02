@@ -8,7 +8,7 @@ import { ChevronIcon } from "@/components/icons";
 import { BottomSheet, SHEET_GAP, SheetHead } from "@/components/workspace/BottomSheet";
 import { useEngineFigure } from "@/components/workspace/EngineFigure";
 import { barOf, cellOf, lit, nowText, stepName, typeName, usageText, type BarCell, type Figure } from "@/lib/orch/figure";
-import { deployLabel, phaseStatus, roadmapLine, type OrchRun, type RepoView, type RoadmapItem } from "@/lib/orch/model";
+import { phaseStatus, roadmapLine, type OrchRun, type RepoView, type RoadmapItem } from "@/lib/orch/model";
 
 const short = (repo: string) => repo.split("/")[1] ?? repo;
 
@@ -140,11 +140,8 @@ function ProjectCard({ v, f, open, sheetId, onOpen }: { v: RepoView; f: Figure |
   return (
     <Card className="!px-3 !pb-1 !pt-3.5">
       <section aria-label={`${short(v.repo)} 작업`} data-testid={`orch-project-${short(v.repo)}`}>
-        <header className="flex items-start justify-between gap-2 px-1 pb-2">
-          <div className="min-w-0">
-            <h2 className="break-words text-[17px] font-[750] leading-6 tracking-[-0.02em]">{short(v.repo)}</h2>
-            <p className="text-[12px] text-text-muted" data-testid="orch-deploy-pending">{deployLabel(v.deployMode, v.deployPending)}</p>
-          </div>
+        <header className="flex items-center justify-between gap-2 px-1 pb-2">
+          <h2 className="min-w-0 break-words text-[17px] font-[750] leading-6 tracking-[-0.02em]">{short(v.repo)}</h2>
           <span className="flex shrink-0 gap-3.5 text-[12px] font-semibold text-accent">
             {app && <a href={app.url} target="_blank" rel="noreferrer" data-testid="orch-app-link" className="flex min-h-11 items-center">앱 열기</a>}
             <Link href="/patch-notes" className="flex min-h-11 items-center">완료 기록</Link>

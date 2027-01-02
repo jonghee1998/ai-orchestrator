@@ -77,8 +77,6 @@ export function apiKind(method, url) {
   return `${/^[A-Z]{3,7}$/.test(method) ? method : "?"} /${segs.join("/")}`;
 }
 const COUNTER = apiCounter();
-/** client를 거치지 않고 GitHub API를 직접 부르는 곳도 쓴 토큰과 받은 응답을 여기 넘겨 같이 센다. 응답을 그대로 돌려준다. */
-export const countApi = (token, res, counter = COUNTER) => { counter.add(res?.headers, undefined, null, tokenWho(token)); return res; };
 // 시험 실행에서는 조용히(가짜 응답이라 뜻이 없음)
 if (!process.env.NODE_TEST_CONTEXT) process.once("exit", () => { const l = COUNTER.line(); if (l) console.error(l); });
 
