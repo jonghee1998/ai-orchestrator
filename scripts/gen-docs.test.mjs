@@ -21,11 +21,11 @@ test("① projects 값, 엔진 버전은 문서에 적지 않음(2.196.0)", () =
 
 test("② connection 세 경우", () => {
   const f = computeValues({ registry: reg(P("o/a", "r", "c"), { repo: "o/b" }) }).connection;
-  assert.equal(f, "연결 판정(check-projects C1): 실행 기록 1/2곳, 제어 기록 1/2곳, 제어 미확인 1곳, C1 ❌");
+  assert.equal(f, "연결 판정: 실행 기록 1/2곳, 제어 기록 1/2곳, 제어 미확인 1곳, ❌");
   const w = computeValues({ registry: reg(P("o/a", "r", "c"), P("o/b", "r", null)) }).connection;
-  assert.equal(w, "연결 판정(check-projects C1): 실행 기록 2/2곳, 제어 기록 1/2곳, 제어 미확인 1곳, C1 ⚠️");
+  assert.equal(w, "연결 판정: 실행 기록 2/2곳, 제어 기록 1/2곳, 제어 미확인 1곳, ⚠️");
   const o = computeValues({ registry: reg(P("o/a", "r", "c"), P("o/b", "r", "c")) }).connection;
-  assert.equal(o, "연결 판정(check-projects C1): 실행 기록 2/2곳, 제어 기록 2/2곳, 제어 미확인 0곳, C1 ✅");
+  assert.equal(o, "연결 판정: 실행 기록 2/2곳, 제어 기록 2/2곳, 제어 미확인 0곳, ✅");
 });
 
 test("③ applyGen 갱신·멱등·한 줄 두 구간", () => {
@@ -138,7 +138,7 @@ test("⑧ CLI: 표식 오류면 아무것도 쓰지 않음, 고치면 갱신·�
     assert.match(c.stderr, /node scripts\/gen-docs\.mjs 를 실행하세요/);
     const g = run(root);
     assert.equal(g.status, 0, g.stderr);
-    assert.equal(fs.readFileSync(path.join(root, "docs/PM_HANDOFF.md"), "utf8"), "<!-- gen:connection -->연결 판정(check-projects C1): 실행 기록 2/2곳, 제어 기록 1/2곳, 제어 미확인 1곳, C1 ⚠️<!-- /gen:connection -->\n");
+    assert.equal(fs.readFileSync(path.join(root, "docs/PM_HANDOFF.md"), "utf8"), "<!-- gen:connection -->연결 판정: 실행 기록 2/2곳, 제어 기록 1/2곳, 제어 미확인 1곳, ⚠️<!-- /gen:connection -->\n");
     assert.equal(fs.readFileSync(path.join(root, "docs/NEW_PROJECT.md"), "utf8"), "<!-- gen:projects -->`o/a`, `o/b`<!-- /gen:projects -->\n");
     assert.equal(run(root, "--check").status, 0);
     assert.equal(run(root).status, 0);

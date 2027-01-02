@@ -1,13 +1,14 @@
 # AI Orchestrator
 
-계획 Issue를 스텝으로 나눠 AI가 구현·검수하는 GitHub 기반 오케스트레이터와, 그 진행 상황을 보는 모바일 상황판입니다.
-PM은 Claude, 구현은 Claude Sonnet/Opus, 독립 검수는 Codex(안 되면 Claude Opus), 시작 승인과 위험한 변경의 머지는 사용자가 합니다.
+작업 명세(Issue) 한 장을 AI가 만들고 검수해 합치는 GitHub 기반 오케스트레이터와, 그 진행 상황을 보는 모바일 상황판입니다.
+만들기는 Claude Sonnet, 독립 검수는 Codex(안 되면 Claude Opus)가 합니다. 무엇을 할지, 화면이 바뀐 일과 되돌리기 어려운 일을 합칠지는 사용자가 정합니다.
 
 ## 구조 한눈에
 
 | 위치 | 내용 |
 |---|---|
-| `scripts/orch/` + `.github/workflows/` | 오케스트레이터 엔진 (계획 → 스텝 구현 → PR → 검수·CI → 머지) |
+| 갈래 `engine-next`·`engine-live`의 `engine/` | 오케스트레이터 엔진 (만들기 → PR → 검수·CI → 합치기). `next`는 시험장, `live`는 프로젝트가 씀 |
+| `.github/workflows/`, `scripts/` | 허브가 하는 일: 20분마다 깨우기, 매일 건강검진, 사용량, 속도 기록, 배포 확인 |
 | `src/app/` | 상황판 하단 5탭: 프로젝트·AI 팀·PM 브리핑·패치노트·구조, `/api/orch`, `/api/session` |
 | `src/lib/orch/`, `src/components/orch/` | 상황판 데이터(GitHub 읽기)와 화면 |
 | `src/lib/session/` | 관리자 1명 로그인 (비밀번호 해시, 세션·CSRF) |

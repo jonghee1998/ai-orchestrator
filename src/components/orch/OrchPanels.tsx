@@ -488,7 +488,7 @@ export function OrchUsagePanel() {
           </TitleWithBadge>
           {u.codex.fiveHour || u.codex.weekly ? <><Bar label="5시간" w={u.codex.fiveHour} /><Bar label="주간" w={u.codex.weekly} /></> : <p className="text-sm text-text-muted">사용률 확인 불가</p>}
           {canCodexLogin && codexNeedsLiveLogin && <CodexLiveLogin onDone={() => reload({ fresh: true })} />}
-          {u.codex.needsLogin && <p className="flex items-start gap-2 rounded-xl bg-warn/10 px-3.5 py-2.5 text-[13px] text-warn"><KeyIcon className="mt-0.5 h-4 w-4" /><span className="min-w-0">폰 로그인 필요 — GitHub Actions → codex-login → Run workflow 후 표시되는 코드로 승인</span></p>}
+          {u.codex.needsLogin && <p className="flex items-start gap-2 rounded-xl bg-warn/10 px-3.5 py-2.5 text-[13px] text-warn"><KeyIcon className="mt-0.5 h-4 w-4" /><span className="min-w-0">폰 로그인 필요 — GitHub Actions → orch → Run workflow에서 phase에 login을 적고 표시되는 코드로 승인</span></p>}
           <p className="border-t border-border pt-2.5 text-[11px] tabular-nums text-text-muted" data-testid="usage-codex-checked">확인 {formatKst(u.codex.checkedAt, "없음")}{isCodexLive ? " · 실시간" : ""}{u.codex.error && !u.codex.needsLogin ? ` · 이번 조회: ${u.codex.error}` : ""}{codexLiveView && !codexLiveView.ok && !codexLiveView.needsLogin ? ` · 실시간: ${codexLiveView.error}` : ""}</p>
         </Card>
       </>}

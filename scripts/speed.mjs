@@ -209,7 +209,7 @@ export async function publishDaily(gh, hubRepo, body, log = console.log, nowMs =
 async function main() {
   const env = process.env, hubRepo = env.GITHUB_REPOSITORY, gh = client(env.GITHUB_TOKEN, hubRepo), E = await engineState();
   const reg = JSON.parse(fs.readFileSync("docs/projects.json", "utf8"));
-  const repos = [...new Set([hubRepo, ...(reg.projects ?? []).map((p) => p.repo)])].filter((r) => r && r !== reg.engine?.canaryRepo);   // 시험장은 뺀다
+  const repos = [...new Set([hubRepo, ...(reg.projects ?? []).map((p) => p.repo)])].filter(Boolean);
   const now = Date.now();
   // 직접 볼 때(SPEED_DRY=1 또는 SPEED_HOURS)는 지금까지의 N시간, 매일 기록은 고정된 하루들. 쓸 날이 없으면 아무것도 읽지 않는다.
   const manual = env.SPEED_DRY === "1" || env.SPEED_HOURS;

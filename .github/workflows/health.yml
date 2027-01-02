@@ -35,12 +35,12 @@ jobs:
         with:
           run: tools
       - name: Fetch registered repos (shallow, public, no token)
-        # 안 쓰는 환경변수 판정(check-projects S2와 같은 함수)은 저장소 파일을 읽어야 해서 얕게 받아 둔다. 받기 실패면 그 저장소만 건너뜀.
+        # 파일 점검(scripts/repo-files.mjs)은 저장소 파일을 읽어야 해서 얕게 받아 둔다. 받기 실패면 그 저장소만 건너뜀.
         run: |
           clones=""
-          for r in $(node -e 'const g=require("./docs/projects.json"); for (const p of g.projects ?? []) if (p.repo && p.repo !== g.engine?.canaryRepo) console.log(p.repo)'); do
+          for r in $(node -e 'const g=require("./docs/projects.json"); for (const p of g.projects ?? []) if (p.repo) console.log(p.repo)'); do
             d="$RUNNER_TEMP/projects/${r#*/}"
-            if git clone -q --depth 1 "https://github.com/$r" "$d"; then clones="$clones $r=$d"; else echo "::warning::$r 받기 실패 — 안 쓰는 환경변수는 이번에 건너뜀"; fi
+            if git clone -q --depth 1 "https://github.com/$r" "$d"; then clones="$clones $r=$d"; else echo "::warning::$r 받기 실패 — 파일 점검은 이번에 건너뜀"; fi
           done
           echo "HEALTH_CLONES=$clones" >> "$GITHUB_ENV"
       - name: Health check

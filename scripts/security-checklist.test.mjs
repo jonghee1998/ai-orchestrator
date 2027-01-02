@@ -1,7 +1,7 @@
 // docs/SECURITY_CHECKLIST.md (0.18 정식 보안 점검표)가 실제 코드·테스트와 맞는지 검사합니다.
 // - 표는 정확히 4열 '항목 | 구분 | 근거 | 상태', 구분은 '코드·CI' 또는 '운영 설정'.
 // - 근거의 `경로` › "테스트 이름" 쌍은 그 파일에 test("이름" 으로 글자 그대로 있어야 합니다.
-// - 필수 10쌍(REQUIRED_PAIRS)과 운영 설정 6개(REQUIRED_OPS)가 빠지면 실패합니다.
+// - 필수 8쌍(REQUIRED_PAIRS)과 운영 설정 6개(REQUIRED_OPS)가 빠지면 실패합니다.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -33,15 +33,12 @@ export const REQUIRED_PAIRS = [
   ['src/lib/session/session.test.ts', 'guard: session reads allowed; read-role cannot do admin; unsigned cookie rejected'],
   ['src/lib/orch/github.test.ts', 'route POST scope all: read session, missing/wrong CSRF, no auth, bad input, no write token → zero GitHub calls'],
   ['src/lib/session/password.test.ts', 'password hash is fixed-cost salted scrypt; plaintext/malformed/weak costs fail closed'],
-  ['scripts/orch/core.test.mjs', 'PR marker and protected paths'],
-  ['scripts/orch/pm-unblock.test.mjs', '2.30.0 isTrustedAuthor/trustedOnly: 소유자·Actions 봇·Codex 봇만'],
   ['scripts/repo-files.test.mjs', '허브 자신의 워크플로에는 명령에 바로 쓴 값이 없음'],
 ];
 
-export const REQUIRED_OPS = ['main 브랜치 보호', 'BOT_PAT', 'ORCH_GITHUB_TOKEN', 'Vercel 환경변수', 'CODEX_AUTH_KEY', 'engine-stable'];
+export const REQUIRED_OPS = ['main 브랜치 보호', 'BOT_PAT', 'ORCH_GITHUB_TOKEN', 'Vercel 환경변수', 'CODEX_AUTH_KEY', 'engine-live'];
 
 const FORWARDED_PAIR = REQUIRED_PAIRS[1];
-const PROTECTED_PAIR = REQUIRED_PAIRS[7];
 const SECRET_PATTERNS = ['ghp_', 'github_pat_', 'sk-', 'BEGIN PRIVATE KEY'];
 const PAIR_RE = /`([^`]+)`\s*›\s*"([^"]+)"/g;
 const PATH_RE = /`((?:src|scripts|docs)\/[^`]*)`/g;
@@ -97,9 +94,6 @@ export function checkChecklist(md, readFile) {
     if (!opsRows.some((r) => r.item.includes(kw))) errors.push(`운영 설정 행 항목에 '${kw}'가 없음`);
   }
 
-  const protectedRow = codeRows.find((r) => hasPair(r.pairs, PROTECTED_PAIR));
-  if (protectedRow && !protectedRow.evidence.includes('`scripts/orch/main.mjs`')) errors.push('보호 경로 행 근거에 `scripts/orch/main.mjs`가 없음');
-
   const forwardedRow = codeRows.find((r) => hasPair(r.pairs, FORWARDED_PAIR));
   if (forwardedRow) {
     if (!forwardedRow.line.includes('`src/lib/session/rate-limit.ts`')) errors.push('전달 헤더 행에 `src/lib/session/rate-limit.ts`가 없음');
@@ -129,7 +123,7 @@ test('security checklist: real document has zero errors', () => {
 });
 
 test('security checklist: required pairs/ops constants are complete', () => {
-  assert.equal(REQUIRED_PAIRS.length, 10);
+  assert.equal(REQUIRED_PAIRS.length, 8);
   assert.equal(REQUIRED_OPS.length, 6);
   const md = doc();
   const opsRows = md.split('\n').filter((l) => l.includes('| 운영 설정 |'));
@@ -150,7 +144,7 @@ test('security checklist: mutated copies fail (document file is not changed)', (
   assert.ok(failsWith(del('CODEX_AUTH_KEY')).some((e) => e.includes('CODEX_AUTH_KEY')));
 
   // 테스트 이름 한 글자 변경
-  assert.ok(failsWith(md.replace('PR marker and protected paths"', 'PR marker and protected pathz"')).some((e) => e.includes('테스트 이름')));
+  assert.ok(failsWith(md.replace('password hash is fixed-cost', 'password hash is fixed-cosz')).some((e) => e.includes('테스트 이름')));
 
   // 없는 경로로 변경
   assert.ok(failsWith(md.replace('`src/lib/session/password.test.ts`', '`src/lib/session/nope.test.ts`')).some((e) => e.includes('없는 파일 경로')));
@@ -176,10 +170,8 @@ test('security checklist: mutated copies fail (document file is not changed)', (
   assert.equal(readRepoFile(DOC), md);
 });
 
-test('security checklist: protected-path and forwarded-header rows keep their code evidence', () => {
+test('security checklist: forwarded-header row keeps its code evidence', () => {
   const md = doc();
-  const prot = lineWith(md, 'PR marker and protected paths');
-  assert.ok(failsWith(md.replace(prot, prot.replace('`scripts/orch/main.mjs`', 'main.mjs'))).some((e) => e.includes('main.mjs')));
   const fwd = lineWith(md, 'forwarded headers are not trusted');
   assert.ok(failsWith(md.replace(fwd, fwd.replace('`src/lib/session/rate-limit.ts`', 'rate-limit'))).some((e) => e.includes('rate-limit.ts')));
   assert.ok(failsWith(md.replace(fwd, fwd.replaceAll('x-vercel-forwarded-for', 'vercel header'))).some((e) => e.includes('x-vercel-forwarded-for')));

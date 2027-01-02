@@ -1,7 +1,7 @@
 # 보안 점검표 (0.18 보안 검증)
 
 코드·CI 항목은 근거 칸의 `경로` › "테스트 이름"이 실제 테스트와 글자 그대로 일치해야 하며, `scripts/security-checklist.test.mjs`가 `npm test`에서 이를 검사합니다.
-운영 설정 항목은 코드로 확인할 수 없어 사람이 확인 위치에서 직접 봅니다. 이 문서에는 토큰·비밀번호·주소 같은 값을 적지 않습니다.
+운영 설정 항목은 코드로 확인할 수 없어 사람이 확인 위치에서 직접 봅니다. 엔진이 지키는 것(명령 막기, 올리기 전 비밀값·개인정보 보기, 소유자의 일만 받기)은 갈래 `engine-next`의 `engine/test`가 검사합니다. 이 문서에는 토큰·비밀번호·주소 같은 값을 적지 않습니다.
 
 | 항목 | 구분 | 근거 | 상태 |
 | --- | --- | --- | --- |
@@ -12,13 +12,11 @@
 | read 역할은 admin 작업 불가, 서명 없는 쿠키 거부 | 코드·CI | 테스트: `src/lib/session/session.test.ts` › "guard: session reads allowed; read-role cannot do admin; unsigned cookie rejected" / 코드: `src/lib/session/guard.ts`(authorize) | 자동 검사 |
 | 스위치 라우트: 권한·CSRF·입력·쓰기 토큰이 없으면 GitHub 호출 0회 | 코드·CI | 테스트: `src/lib/orch/github.test.ts` › "route POST scope all: read session, missing/wrong CSRF, no auth, bad input, no write token → zero GitHub calls" | 자동 검사 |
 | 관리자 비밀번호 해시 scrypt(고정 비용·솔트), 평문·형식 오류·약한 설정 거부 | 코드·CI | 테스트: `src/lib/session/password.test.ts` › "password hash is fixed-cost salted scrypt; plaintext/malformed/weak costs fail closed" | 자동 검사 |
-| 보호 경로(.github/·scripts/orch/) 수정 시 푸시 중단 | 코드·CI | 판별 테스트(경로 판별 C.touchesProtected): `scripts/orch/core.test.mjs` › "PR marker and protected paths" / 푸시 중단 코드: `scripts/orch/main.mjs`(commitAndPush가 touchesProtected 결과가 있으면 '보호 경로를 수정해 푸시하지 않았습니다'로 멈춤) | 자동 검사 |
-| 공개 저장소의 남이 단 댓글은 자동 판단(PM 진단·계획 수정)에 쓰지 않음 — 소유자·Actions 봇·Codex 봇만 | 코드·CI | 테스트: `scripts/orch/pm-unblock.test.mjs` › "2.30.0 isTrustedAuthor/trustedOnly: 소유자·Actions 봇·Codex 봇만" / 코드: `scripts/orch/core.mjs`(trustedOnly), `scripts/orch/pm-unblock.mjs`, `scripts/orch/plan-revise.mjs` | 자동 검사 |
 | 워크플로 run 셸 안에 입력·출력·이벤트 값을 바로 쓰지 않음(env로 넘김). 프로젝트는 매일 건강검진이 알림 | 코드·CI | 테스트: `scripts/repo-files.test.mjs` › "허브 자신의 워크플로에는 명령에 바로 쓴 값이 없음" / 코드: `scripts/lib/workflow.mjs`(runInterpolations), `scripts/repo-files.mjs` | 자동 검사 |
 | 모든 화면·API 응답에 기본 보안 헤더 네 가지(파일 형식 속이기 막기·주소 흘림 줄이기·남의 사이트 틀(iframe) 막기·카메라·마이크·위치 끔). 프로젝트는 매일 건강검진이 알림. 콘텐츠 보안 정책(CSP)은 사람이 정함 | 코드·CI | 테스트: `scripts/repo-files.test.mjs` › "고칠 것이 없으면 빈 목록, 있으면 고칠 것마다 한 줄" / 코드: `next.config.mjs`(securityHeaders) | 자동 검사 |
 | main 브랜치 보호 (필수 검사 포함) | 운영 설정 | GitHub 저장소 Settings → Branches(또는 Rules) | 사람 확인 |
-| BOT_PAT 권한 범위 | 운영 설정 | [매뉴얼 8장](ORCH_MANUAL.md#8-처음-한-번-설정-저장소마다) 표 · 저장소 Settings → Secrets and variables → Actions · [권한표·교체 순서](BOT_PAT.md) | 사람 확인 |
+| BOT_PAT 권한 범위 | 운영 설정 | [매뉴얼 5장](ORCH_MANUAL.md#5-처음-한-번-설정-저장소마다) 표 · 저장소 Settings → Secrets and variables → Actions · [권한표·교체 순서](BOT_PAT.md) | 사람 확인 |
 | ORCH_GITHUB_TOKEN 권한 범위 | 운영 설정 | [매뉴얼 10장](ORCH_MANUAL.md#10-모바일-상황판-ai-orchestrator-앱) 토큰 권한 표 · Vercel 프로젝트 Settings → Environment Variables | 사람 확인 |
 | Vercel 환경변수 (관리자 비밀값) | 운영 설정 | Vercel 프로젝트 Settings → Environment Variables · [관리자 로그인](ADMIN_LOGIN.md) | 사람 확인 |
-| CODEX_AUTH_KEY | 운영 설정 | 저장소 Settings → Secrets and variables → Actions · 매뉴얼 10장 사용량 절 | 사람 확인 |
-| engine-stable·engine-canary 태그와 허브 main 보호(삭제·강제 push 막기) | 운영 설정 | 허브 저장소 Settings → Rules(태그·브랜치 규칙). 모든 프로젝트가 이 이름으로 엔진을 불러 쓰므로, 옮길 수 있으면 모든 프로젝트 코드가 바뀜 | 사람 확인 |
+| CODEX_AUTH_KEY | 운영 설정 | 저장소 Settings → Secrets and variables → Actions · 매뉴얼 5장 Codex 로그인 | 사람 확인 |
+| engine-live·engine-next 갈래와 허브 main 보호(남이 못 올리게) | 운영 설정 | 허브 저장소 Settings → Rules(브랜치 규칙). 모든 프로젝트가 `engine-live`를 불러 쓰므로, 이 갈래를 바꾸면 모든 프로젝트의 엔진이 바뀜. 내보내기는 앞 커밋 위에 덮어쓰므로 소유자의 강제 push는 막지 않음 | 사람 확인 |

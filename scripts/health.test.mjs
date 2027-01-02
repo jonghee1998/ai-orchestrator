@@ -43,16 +43,16 @@ test("judgeRepo: low patrol (not paused, not recovering), keeper off and plans w
 test("countRuns: patrol = orchestrator schedule + repository_dispatch in 24h; failures by workflow; duplicates and old runs dropped", () => {
   const t = new Date(NOW - 3600_000).toISOString();
   const runs = [
-    { id: 1, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "schedule", conclusion: "success", created_at: t },
-    { id: 2, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "repository_dispatch", conclusion: "success", created_at: t },
-    { id: 2, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "repository_dispatch", conclusion: "success", created_at: t },
-    { id: 3, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "issues", conclusion: "failure", created_at: t },
+    { id: 1, name: "orch", path: ".github/workflows/orch.yml", event: "schedule", conclusion: "success", created_at: t },
+    { id: 2, name: "orch", path: ".github/workflows/orch.yml", event: "repository_dispatch", conclusion: "success", created_at: t },
+    { id: 2, name: "orch", path: ".github/workflows/orch.yml", event: "repository_dispatch", conclusion: "success", created_at: t },
+    { id: 3, name: "orch", path: ".github/workflows/orch.yml", event: "issues", conclusion: "failure", created_at: t },
     { id: 4, name: "ci", path: ".github/workflows/ci.yml", event: "push", conclusion: "startup_failure", created_at: t },
     { id: 5, name: "ci", path: ".github/workflows/ci.yml", event: "push", conclusion: "timed_out", created_at: t },
     { id: 6, name: "ci", path: ".github/workflows/ci.yml", event: "push", conclusion: "failure", created_at: new Date(NOW - 2 * 86400_000).toISOString() },
   ];
-  assert.deepEqual(countRuns(runs, NOW - 86400_000), { patrol: 2, fixed: 0, fails: [{ name: "ci", count: 2 }, { name: "orchestrator", count: 1 }] });
-  assert.deepEqual(countRuns(runs, NOW - 86400_000, new Set([4, 5])), { patrol: 2, fixed: 2, fails: [{ name: "orchestrator", count: 1 }] }, "already-fixed failures are counted apart");
+  assert.deepEqual(countRuns(runs, NOW - 86400_000), { patrol: 2, fixed: 0, fails: [{ name: "ci", count: 2 }, { name: "orch", count: 1 }] });
+  assert.deepEqual(countRuns(runs, NOW - 86400_000, new Set([4, 5])), { patrol: 2, fixed: 2, fails: [{ name: "orch", count: 1 }] }, "already-fixed failures are counted apart");
 });
 
 test("decideNotify: new red → tell; still red → once per KST day after 08:00; back to green → recovered once; yellow never pings", () => {
@@ -106,8 +106,8 @@ test("checkRepo reads cards waiting for an answer, patrol and failures (24h), an
       { number: 364, title: "[카드] 사진", html_url: "p4", labels: [{ name: "orch:screen-review" }] },
       { number: 9, pull_request: {}, labels: [{ name: "orch:human" }] },
     ],
-    "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": [{ id: 1, path: ".github/workflows/orchestrator.yml", event: "schedule", created_at: fresh }],
-    "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=repository_dispatch": Object.assign(new Error("nf"), { status: 404 }),
+    "/repos/o/q/actions/workflows/orch.yml/runs?event=schedule": [{ id: 1, path: ".github/workflows/orch.yml", event: "schedule", created_at: fresh }],
+    "/repos/o/q/actions/workflows/orch.yml/runs?event=repository_dispatch": Object.assign(new Error("nf"), { status: 404 }),
   });
   const r = await checkRepo(gh, "o/q", NOW, { E });
   assert.equal(r.level, "red");
@@ -122,12 +122,12 @@ test("checkRepo reads cards waiting for an answer, patrol and failures (24h), an
   assert.ok(rp.items.some((i) => i.level === "yellow" && /일시정지 중이라 순찰이 적음/.test(i.text)), JSON.stringify(rp.items));
   // 최근 6시간 수는 24시간 목록에서 다시 셈(오래된 순찰은 빠짐)
   const mid = new Date(NOW - 10 * 3600_000).toISOString();
-  const recov = fakeGh({ "/repos/o/r/actions/workflows/orchestrator.yml/runs?event=schedule": [
-    ...Array.from({ length: 10 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: fresh })),
-    ...Array.from({ length: 5 }, (_, i) => ({ id: 100 + i, path: "orchestrator.yml", event: "schedule", created_at: mid })) ] });
+  const recov = fakeGh({ "/repos/o/r/actions/workflows/orch.yml/runs?event=schedule": [
+    ...Array.from({ length: 10 }, (_, i) => ({ id: i, path: "orch.yml", event: "schedule", created_at: fresh })),
+    ...Array.from({ length: 5 }, (_, i) => ({ id: 100 + i, path: "orch.yml", event: "schedule", created_at: mid })) ] });
   const rr = await checkRepo(recov, "o/r", NOW);
   assert.equal(rr.level, "yellow"); assert.match(rr.items[0].text, /15\/72회.*최근 6시간은 10\/18회/);
-  const hub = fakeGh({ "/repos/o/h/actions/workflows/orchestrator.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: fresh })) });
+  const hub = fakeGh({ "/repos/o/h/actions/workflows/orch.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orch.yml", event: "schedule", created_at: fresh })) });
   assert.equal((await checkRepo(hub, "o/h", NOW, { hub: true })).items[0].text.startsWith("순찰 지킴이"), true);
   // 2.95.1: 열린 Issue 조회가 실패해도 순찰은 따로 센다(여기선 순찰 기록이 없어 🔴, 읽기 실패 줄도 함께)
   const err = await checkRepo(fakeGh({ "/repos/o/x/issues": Object.assign(new Error("x"), { status: 500 }) }), "o/x", NOW);
@@ -198,8 +198,8 @@ test("one rejected status filter keeps the other failure counts", async () => {
 });
 
 // 2.94.3: 실행 실패 상태 조회 일부 실패 — 422만 조용히, 그 밖은 읽기 실패 🟡
-const PATROL_KEY = "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule";
-const patrol72 = (fresh) => Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: fresh }));
+const PATROL_KEY = "/repos/o/q/actions/workflows/orch.yml/runs?event=schedule";
+const patrol72 = (fresh) => Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orch.yml", event: "schedule", created_at: fresh }));
 const failRuns = (fresh) => [1001, 1002, 1003].map((id) => ({ id, name: "ci", path: "ci.yml", event: "push", conclusion: "failure", created_at: fresh }));
 
 test("partial status-filter failure (non-422) is a 🟡 read failure; all-ok is green; all-failed stays one line", async () => {
@@ -262,7 +262,7 @@ test("already-fixed failures (2.54.0): a later success of the same workflow (sta
   assert.equal((await fixedFailIds(boom, "o/q", groups)).size, 0, "a read error keeps them failed");
   // checkRepo 전체: 고쳐진 4건은 빠지고 남은 1건뿐이라 🟢, 고쳐지지 않았으면 🟡
   const db = { "/repos/o/q/actions/runs?status=failure": runs.filter((r) => r.conclusion === "failure"), "/repos/o/q/actions/runs?status=startup_failure": runs.filter((r) => r.conclusion === "startup_failure"), "/repos/o/q/actions/runs?status=timed_out": runs.filter((r) => r.conclusion === "timed_out"),
-    "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: 1000 + i, path: "orchestrator.yml", event: "schedule", created_at: at(1) })) };
+    "/repos/o/q/actions/workflows/orch.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: 1000 + i, path: "orch.yml", event: "schedule", created_at: at(1) })) };
   const ok = fakeGh({ ...db,
     [`/repos/o/q/actions/workflows/11/runs?status=success&created=${encodeURIComponent(`>=${at(20)}`)}&per_page=1`]: succ(40, 11, "main", 17),
     [`/repos/o/q/actions/workflows/12/runs?branch=pm%2Fc&status=success&created=${encodeURIComponent(`>=${at(10)}`)}&per_page=1`]: succ(1, 12, "pm/c", 8) });
@@ -289,7 +289,7 @@ test("branch-less ordinary failures (2.94.4): not grouped, never asked, stay fai
   assert.equal((await fixedFailIds(ga, "o/q", failGroups(a, since))).size, 0);
   assert.equal(ga.n, 0);
   const gc = counting({ "/repos/o/q/actions/runs?status=failure": a, [q(12, 3)]: succ(1), [q(12, 5)]: succ(1), [q(12, 4)]: succ(1),
-    "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: 1000 + i, path: "orchestrator.yml", event: "schedule", created_at: at(1) })) });
+    "/repos/o/q/actions/workflows/orch.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: 1000 + i, path: "orch.yml", event: "schedule", created_at: at(1) })) });
   const ra = await checkRepo(gc, "o/q", NOW);
   assert.equal(ra.level, "yellow", JSON.stringify(ra.items));
   assert.ok(ra.items.some((i) => /아직 다시 성공 못 한 3건/.test(i.text) && !/다시 성공\)/.test(i.text) && !/다른 \d+건/.test(i.text)), JSON.stringify(ra.items));
@@ -606,8 +606,8 @@ test("2.95.1 checkRepo: 열린 Issue 조회가 실패해도 순찰·지킴이는
   const fresh = new Date(NOW - 3600_000).toISOString();
   const gh = fakeGh({
     "/repos/o/h/issues": Object.assign(new Error("x"), { status: 502 }),
-    "/repos/o/h/actions/workflows/orchestrator.yml/runs?event=schedule": [{ id: 1, path: ".github/workflows/orchestrator.yml", event: "schedule", created_at: fresh }],
-    "/repos/o/h/actions/workflows/orchestrator.yml/runs?event=repository_dispatch": Object.assign(new Error("nf"), { status: 404 }),
+    "/repos/o/h/actions/workflows/orch.yml/runs?event=schedule": [{ id: 1, path: ".github/workflows/orch.yml", event: "schedule", created_at: fresh }],
+    "/repos/o/h/actions/workflows/orch.yml/runs?event=repository_dispatch": Object.assign(new Error("nf"), { status: 404 }),
   });
   const r = await checkRepo(gh, "o/h", NOW, { hub: true });
   const texts = r.items.map((i) => i.text);
@@ -616,7 +616,7 @@ test("2.95.1 checkRepo: 열린 Issue 조회가 실패해도 순찰·지킴이는
   assert.ok(texts.some((t) => /순찰 지킴이\(keeper\.yml\)가 꺼져 있음/.test(t)), "지킴이 점검도 돈다");
   assert.equal(r.level, "red");
   // 순찰 조회가 실패해도 0회로 보이지 않는다
-  const r2 = await checkRepo(fakeGh({ "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": Object.assign(new Error("x"), { status: 500 }) }), "o/q", NOW);
+  const r2 = await checkRepo(fakeGh({ "/repos/o/q/actions/workflows/orch.yml/runs?event=schedule": Object.assign(new Error("x"), { status: 500 }) }), "o/q", NOW);
   assert.ok(!r2.items.some((i) => /순찰 0\//.test(i.text)), "못 읽은 순찰을 0회로 보이지 않는다");
 });
 
@@ -693,7 +693,7 @@ test("2.144.3 fixedFailIds: 정상 묶음과 깨진 묶음은 순서와 상관�
 test("2.144.3 countRuns: 시각이 없거나 깨진 실패 실행은 실패로 한 번 센다(입력 순서 무관)", () => {
   const since = NOW - 86400_000, fresh = hAt(1);
   const f = (id, created_at) => ({ id, name: "ci", path: "ci.yml", event: "push", conclusion: "failure", created_at });
-  const p = (id, created_at) => ({ id, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "schedule", conclusion: "success", created_at });
+  const p = (id, created_at) => ({ id, name: "orch", path: ".github/workflows/orch.yml", event: "schedule", conclusion: "success", created_at });
   for (const broken of [undefined, "nope"]) {
     const runs = [f(1, broken), f(2, fresh)];
     assert.equal(hTotal(countRuns(runs, since)), 2, `created_at=${broken}`);
@@ -720,7 +720,7 @@ test("2.144.3 countRuns: 시각이 없거나 깨진 실패 실행은 실패로 �
 
 test("2.144.3 countRuns: 같은 id에 시각이 깨진 항목이 섞이면 순찰·실패는 입력 순서와 상관없이 센다", () => {
   const since = NOW - 86400_000, fresh = hAt(1), old = hAt(30);
-  const P = { id: 1, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "schedule", conclusion: "success", created_at: fresh };
+  const P = { id: 1, name: "orch", path: ".github/workflows/orch.yml", event: "schedule", conclusion: "success", created_at: fresh };
   const check = (entries, want, fixedIds = new Set()) => {
     for (const runs of perms(entries)) {
       const c = countRuns(runs, since, fixedIds);
@@ -752,7 +752,7 @@ test("2.144.3 countRuns: 같은 id에 시각이 깨진 항목이 섞이면 순�
 
 test("2.144.3 countRuns: 시각이 모두 유효한 같은 id는 처음 나온 기간 안 항목 하나로 센다(기존 동작)", () => {
   const since = NOW - 86400_000, fresh = hAt(1), old = hAt(30);
-  const P = { id: 1, name: "orchestrator", path: ".github/workflows/orchestrator.yml", event: "schedule", conclusion: "success", created_at: fresh };
+  const P = { id: 1, name: "orch", path: ".github/workflows/orch.yml", event: "schedule", conclusion: "success", created_at: fresh };
   const W = { ...P, path: "ci.yml", event: "push", name: "ci" };
   const got = (runs, fixedIds = new Set()) => { const c = countRuns(runs, since, fixedIds); return { patrol: c.patrol, fails: hTotal(c), fixed: c.fixed }; };
   const S = { ...W, conclusion: "success" }, F = { ...W, conclusion: "failure" };
@@ -816,7 +816,7 @@ test("2.144.3 경계: since와 딱 같은 시각·1ms 차이·표현 가능한 �
   const MAX = "+275760-09-13T00:00:00.000Z", OVER = "+275760-09-13T00:00:00.001Z", MIN = "-271821-04-20T00:00:00.000Z";
   assert.ok(Number.isFinite(Date.parse(MAX)) && Number.isFinite(Date.parse(MIN)) && Number.isNaN(Date.parse(OVER)));
   const f = (id, created_at) => ({ id, name: "ci", path: "ci.yml", event: "push", conclusion: "failure", created_at });
-  const p = (id, created_at) => ({ id, name: "orchestrator", path: "orchestrator.yml", event: "schedule", conclusion: "success", created_at });
+  const p = (id, created_at) => ({ id, name: "orch", path: "orch.yml", event: "schedule", conclusion: "success", created_at });
   // countRuns: 딱 since는 포함, 1ms 이르면(이미 지난 시각) 뺌
   assert.equal(hTotal(countRuns([f(1, iso(since))], since)), 1, "딱 그 시각");
   assert.equal(hTotal(countRuns([f(1, iso(since - 1))], since)), 0, "1ms 이미 지남");
@@ -901,7 +901,7 @@ test("2.144.6 countRuns 깨진 시각: 0·배열·없는 날짜 실패는 실패
   const since = NOW - 86400_000;
   const fresh = hAt(1);
   const f = (id, created_at) => ({ id, name: "ci", path: "ci.yml", event: "push", conclusion: "failure", created_at });
-  const p = (id, created_at) => ({ id, name: "orchestrator", path: "orchestrator.yml", event: "schedule", conclusion: "success", created_at });
+  const p = (id, created_at) => ({ id, name: "orch", path: "orch.yml", event: "schedule", conclusion: "success", created_at });
   for (const bad of [0, ["2026-12-20T00:00:00Z"], "2026-02-30T00:00:00Z"]) {
     assert.equal(hTotal(countRuns([f(1, bad)], since)), 1, JSON.stringify(bad));
     const c = countRuns([f(1, bad)], since, new Set([1]));
@@ -950,7 +950,7 @@ test("2.146.6 fixedFailIds: 실패마다 그 뒤 성공을 본다", async () => 
   assert.equal(ac.fixed, 1); assert.equal(hTotal(ac), 2);
   const aFails = a.filter((r) => r.conclusion === "failure");
   const aDb = { "/repos/o/q/actions/runs?status=failure": aFails,
-    "/repos/o/q/actions/workflows/orchestrator.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: 1000 + i, path: "orchestrator.yml", event: "schedule", created_at: hAt(1) })),
+    "/repos/o/q/actions/workflows/orch.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: 1000 + i, path: "orch.yml", event: "schedule", created_at: hAt(1) })),
     [hUrl(12, 4, "pm/c")]: res(okRun({ created_at: hAt(3) })) };
   const ar = await checkRepo(fakeGh(aDb), "o/q", NOW);
   assert.ok(!ar.items.some((i) => i.level === "yellow" && /아직 다시 성공 못 한/.test(i.text)), JSON.stringify(ar.items));
@@ -1060,7 +1060,7 @@ test("2.146.7 checkRepo 부분 실패: 순찰·실행 실패·지킴이·호출 
   const count = (r, re) => texts(r).filter((t) => re.test(t)).length;
   const show = (r) => JSON.stringify(r.items);
   const noPatrol = (r, label) => assert.ok(!texts(r).some((t) => /순찰/.test(t)), `${label}: ${show(r)}`);
-  const patrolN = (n, event, at = fresh) => Array.from({ length: n }, (_, i) => ({ id: 5000 + i, path: "orchestrator.yml", event, created_at: at }));
+  const patrolN = (n, event, at = fresh) => Array.from({ length: n }, (_, i) => ({ id: 5000 + i, path: "orch.yml", event, created_at: at }));
 
   // 1. 순찰 조회 502여도 실행 실패는 센다. 순찰 줄은 없음
   const r1 = await checkRepo(fakeGh({ [PATROL_KEY]: e502(), [ST("failure")]: failRuns(fresh) }), "o/q", NOW);
@@ -1108,7 +1108,7 @@ test("2.146.7 checkRepo 부분 실패: 순찰·실행 실패·지킴이·호출 
     assert.ok(rc.items.some((i) => i.level === "red" && /순찰 10\/72회/.test(i.text)), `${st}: ${show(rc)}`);
   }
   // 4c. 순찰 목록에 실패 3건이 있어도 실행 실패 조회를 전부 못 읽으면 실행 실패 줄을 만들지 않는다(일부만 본 수로 판정하지 않음)
-  const p4c = patrolN(40, "schedule").map((r, i) => (i < 3 ? { ...r, name: "orchestrator", conclusion: "failure" } : r));
+  const p4c = patrolN(40, "schedule").map((r, i) => (i < 3 ? { ...r, name: "orch", conclusion: "failure" } : r));
   const r4c = await checkRepo(fakeGh({ [PATROL_KEY]: p4c, [ST("")]: e502() }), "o/q", NOW);
   assert.ok(!texts(r4c).some((t) => /다시 성공 못 한/.test(t)), show(r4c));
   assert.equal(r4c.items.length, 1, show(r4c));
@@ -1332,7 +1332,7 @@ test("2.204.0 [실패·경계·없음] main 자동 검사가 실패한 채면 3�
   assert.equal(mainCiFailure([run(1, "2026-12-23T03:00:00Z", "failure")], now).hours, 3, "성공 기록이 없어도 셈");
   for (const v of [null, undefined, [], [null], [run(1, "깨짐", "failure")], [run(1, null, "failure")]]) assert.equal(mainCiFailure(v, now), null);
   const path = "/repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=100", okPath = "/repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1";
-  const ok72 = { "/repos/o/r/actions/workflows/orchestrator.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orchestrator.yml", event: "schedule", created_at: new Date(NOW - 3600_000).toISOString() })) };
+  const ok72 = { "/repos/o/r/actions/workflows/orch.yml/runs?event=schedule": Array.from({ length: 72 }, (_, i) => ({ id: i, path: "orch.yml", event: "schedule", created_at: new Date(NOW - 3600_000).toISOString() })) };
   assert.equal((await checkRepo(fakeGh(ok72), "o/r", NOW)).level, "green", "ci.yml 없음(404 → null)");
   const bad = await checkRepo(fakeGh({ ...ok72, [path]: { workflow_runs: [run(7, new Date(NOW - 5 * 3600_000).toISOString(), "failure")] } }), "o/r", NOW);
   assert.equal(bad.level, "red"); assert.match(bad.items[0].text, /실패한 채\]\(u7\) 5시간/);
@@ -1361,7 +1361,7 @@ test("2.219.0 [경로·없음·되풀이] Codex 로그인이 풀리면 허브 �
   const now = Date.parse("2026-12-23T03:00:00Z"), res = () => [judgeRepo({ repo: "o/h", patrol: 72, patrolRecent: 18 }), judgeRepo({ repo: "o/a", patrol: 72, patrolRecent: 18 })];
   assert.deepEqual(addCodexLogin(res(), false, "o/h"), res());
   assert.deepEqual(addCodexLogin([res()[1]], true, "o/h"), [res()[1]], "허브 줄이 없으면 그대로");
-  const hub = addCodexLogin(res(), true, "o/h")[0]; assert.equal(hub.level, "red"); assert.match(hub.items.at(-1).text, /actions\/workflows\/codex-login\.yml/);
+  const hub = addCodexLogin(res(), true, "o/h")[0]; assert.equal(hub.level, "red"); assert.match(hub.items.at(-1).text, /actions\/workflows\/orch\.yml.*login/);
   const src = fs.readFileSync(new URL("../.github/workflows/health.yml", import.meta.url), "utf8"); assert.match(src, /ORCH_CODEX: \$\{\{ vars\.ORCH_CODEX \}\}\n\s+run: node scripts\/health\.mjs/, "끈 스위치를 건강검진이 앎");
   let issue = null; const told = [];
   const w = { all: async () => (issue ? [issue] : []), post: async (p, b) => { if (/comments$/.test(p)) told.push(b.body); if (/issues$/.test(p)) return (issue = { number: 1, state: "open", ...b }); return {}; }, patch: async (p, b) => Object.assign(issue, b) };
@@ -1493,17 +1493,3 @@ test("끝난 갈래 실행 실패를 못 읽으면 /pulls를 묻지 않음", asy
   assert.equal(g.calls.filter(isPulls).length, 0);
 });
 
-test("새 엔진(orch.yml) 순찰: 옛 파일과 함께 센다", async () => {
-  assert.equal(isPatrol({ path: ".github/workflows/orch.yml", event: "repository_dispatch" }), true);
-  assert.equal(isPatrol({ path: ".github/workflows/orch.yml", event: "issues" }), false);
-  const at = new Date(NOW - 3600_000).toISOString();
-  const runs = (file, from, n) => Array.from({ length: n }, (_, i) => ({ id: from + i, path: file, event: "repository_dispatch", created_at: at }));
-  const db = {
-    "/repos/o/n/actions/workflows/orch.yml/runs?event=repository_dispatch": runs("orch.yml", 1, 35),
-    "/repos/o/n/actions/workflows/orchestrator.yml/runs?event=repository_dispatch": runs("orchestrator.yml", 100, 35),
-  };
-  const r = await checkRepo(fakeGh(db), "o/n", NOW);   // 옮긴 날: 35 + 35. 한쪽만 세면 기준(36)에 못 미친다
-  assert.deepEqual(r.items, []);
-  const after = { "/repos/o/n/actions/workflows/orch.yml/runs?event=repository_dispatch": runs("orch.yml", 1, 72), "/repos/o/n/actions/workflows/orchestrator.yml": Object.assign(new Error("nf"), { status: 404 }) };
-  assert.deepEqual((await checkRepo(fakeGh(after), "o/n", NOW)).items, [], "옮긴 뒤: 옛 파일은 404");
-});

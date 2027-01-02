@@ -22,12 +22,9 @@ export const RUN_FOR_MIN = 340;      // 잡 시간 한도(6시간) 안에서 다
 export const CHECK_EVERY = 9;        // 9번째 깨우기마다(3시간) 건강검진과 사용량
 export const PATROL_EVENT = "orch-patrol";
 
-/** 등록부 → 순찰을 깨울 저장소 목록(시험장 제외, 중복 제거). */
+/** 등록부 → 순찰을 깨울 저장소 목록(중복 제거). */
 export function patrolRepos(registry) {
-  const canary = registry?.engine?.canaryRepo;
-  const out = [];
-  for (const p of registry?.projects ?? []) if (p?.repo && p.repo !== canary && !out.includes(p.repo)) out.push(p.repo);
-  return out;
+  return [...new Set((registry?.projects ?? []).map((p) => p?.repo).filter(Boolean))];
 }
 
 /** 깨우기 사이에 주간 잠금과 GitHub 몫을 읽는 간격(분), 풀리는 시각 뒤 여유(초). */

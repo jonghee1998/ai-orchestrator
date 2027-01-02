@@ -55,7 +55,7 @@ export function usageBody(u) {
     u.codex.quota ? ["| 구간 | 사용률 | 리셋 (한국시간) |", "| --- | --- | --- |", row("5시간", u.codex.quota.fiveHour), row("주간", u.codex.quota.weekly)].join("\n")
       : "사용률 확인 불가",
     `_확인: ${kst(u.codex.quotaCheckedAt)}${u.codex.quotaError ? ` · 이번 조회: ${u.codex.quotaError}` : ""}_`,
-    u.codex.needsLogin ? "- 🔑 **폰 로그인 필요** — Actions → `codex-login` → Run workflow 후 이 Issue에 올라오는 코드로 승인" : "",
+    u.codex.needsLogin ? "- 🔑 **폰 로그인 필요** — Actions → `orch` → Run workflow에서 phase에 `login`을 적어 돌리고, 실행 화면에 나오는 주소와 코드로 승인" : "",
     `- 상태: ${u.codex.limited ? `⚠️ 한도 소진${u.codex.limitedUntil ? ` (${kst(u.codex.limitedUntil)}에 풀림)` : ""}` : "정상"}`,
     "",
     writeMarker("usage", u),

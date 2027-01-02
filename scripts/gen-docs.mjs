@@ -1,6 +1,6 @@
 // 문서의 생성 구간(<!-- gen:이름 -->값<!-- /gen:이름 -->)을 계산해 써 넣는 허브 전용 스크립트 (IMPROVE_2026-12 PR5 10번).
 // 사용: node scripts/gen-docs.mjs [--check] [--root <폴더>]
-// 2.196.0: 엔진 버전은 문서에 적지 않는다(엔진 PR마다 같은 세 줄이 부딪힘) — `node scripts/orch/changes.mjs version`.
+// 버전은 문서에 적지 않는다. docs/changes/의 가장 큰 번호가 지금 버전이다.
 // 오류 메시지에는 파일 경로·필드 경로·줄 번호·고정 사유만 쓴다(입력 값·하위 예외 message·표식 이름은 쓰지 않는다).
 import fs from "node:fs";
 import path from "node:path";
@@ -39,7 +39,7 @@ export function computeValues({ registry }) {
   const m = { OK: "✅", WARN: "⚠️", FAIL: "❌" }[worst];
   return {
     projects: projects.map((p) => `\`${p.repo}\``).join(", "),
-    connection: `연결 판정(check-projects C1): 실행 기록 ${R}/${T}곳, 제어 기록 ${C}/${T}곳, 제어 미확인 ${T - C}곳, C1 ${m}`,
+    connection: `연결 판정: 실행 기록 ${R}/${T}곳, 제어 기록 ${C}/${T}곳, 제어 미확인 ${T - C}곳, ${m}`,
   };
 }
 
