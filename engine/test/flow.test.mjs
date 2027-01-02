@@ -31,11 +31,11 @@ test("화면 일인데 바뀐 화면이 사진에 없으면, 검수를 통과했
 });
 test("다시 고친 뒤에도 검수하고, 이미 끝난 검수는 다시 부르지 않는다", () => {
   const w = world({ ...START, state: at({ phase: "check", round: 2, code: "y", seen: { review: "x" }, sha: "y" }) });
-  assert.equal(w.step("publish", { env: { PHASE: "check" } }).out.who, "[1]");
+  assert.equal(w.step("publish", { env: { PHASE: "check" } }).out.review, "true");
   const half = world({ ...START, state: at({ phase: "check", sha: "x", code: "x", verdict: { ...FOUND, unseen: ["b"] } }) });
-  assert.equal(half.step("publish", { env: { PHASE: "check" } }).out.who, "[1]");
+  assert.equal(half.step("publish", { env: { PHASE: "check" } }).out.review, "true");
   const whole = world({ ...START, state: at({ phase: "check", sha: "x", code: "x", seen: { review: "x" } }) });
-  assert.equal(whole.step("publish", { env: { PHASE: "check" } }).out.who, "[]");
+  assert.equal(whole.step("publish", { env: { PHASE: "check" } }).out.review, "false");
 });
 test("만들다 되돌리기 어려운 일이 됐으면 남은 것부터 고치고 여쭤본다: 좋다고 하시면 만든 그대로 내므로", () => {
   const risky = (o) => write(".orch/done.json", JSON.stringify({ ...DONE, answers: { risk: true }, ...o })), w = world(START);
@@ -48,12 +48,12 @@ test("만들다 되돌리기 어려운 일이 됐으면 남은 것부터 고치�
 test("Codex가 막혀 Claude가 검수하면 둘이 나눠 보고, 하나만 끝나면 남은 것부터 잇는다", () => {
   const verdict = (o) => write(".orch/verdict.json", JSON.stringify({ findings: [], notes: [], ...o })), one = { reason: 2, where: "b:2", what: "망가짐" };
   const w = world({ ...START, state: at({ phase: "check", sha: "x", code: "x", done: DONE, answers: { see: false, do: true, store: false, risk: false } }) });
-  let r = w.step("review", { env: { WHO: "1" }, ai: [verdict({ notes: ["됨"] }), verdict({ findings: [one] })] });
+  let r = w.step("review", { ai: [verdict({ notes: ["됨"] }), verdict({ findings: [one] })] });
   assert.equal(r.calls, 2, r.text); assert.deepEqual([w.out("result.json").end, w.out("result.json").verdict], ["done", { code: "x", findings: [one], notes: ["됨"], unseen: [], by: "Opus 5.6 2개(Codex 로그인 안 됨)" }]);
-  r = w.step("review", { env: { WHO: "1" }, ai: [verdict({}), `console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${Math.round(Date.now() / 1000) + 3600} } })); process.exit(0);`] });
+  r = w.step("review", { ai: [verdict({}), `console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${Math.round(Date.now() / 1000) + 3600} } })); process.exit(0);`] });
   const { verdict: half, end, until } = w.out("result.json"); assert.deepEqual([half.unseen.length, end, !!until], [3, "limit", true], r.text); assert.match(half.unseen[0], /망가짐/);   // 둘째 검수가 맡았던 것 셋
   const x = world({ ...START, state: at({ phase: "check", sha: "x", code: "x", done: DONE, answers: { see: false, do: true, store: false, risk: false }, verdict: half }) });
-  r = x.step("review", { env: { WHO: "1" }, ai: [verdict({ findings: [one] })] });
+  r = x.step("review", { ai: [verdict({ findings: [one] })] });
   assert.equal(r.calls, 1, r.text); assert.deepEqual([x.out("result.json").end, x.out("result.json").verdict.findings], ["done", [one]]);
 });
 test("검수가 돌려보내면 자동 검사를 기다리지 않고 끄고 바로 고치러 간다. 통과했으면 끝까지 기다린다", () => {
@@ -138,7 +138,7 @@ test("만드는 동안 main의 워크플로 파일이 바뀌어도 지금 main �
   assert.ok(w.step("make", { ai: [write("src/add.mjs", GOOD) + done] }).ok);
   const main = w.commit({ ".github/workflows/ci.yml": "b\n" });
   const r = w.step("publish", { env: { PHASE: "make" } });
-  assert.ok(r.ok, r.text); assert.equal(r.out.who, "[1]"); assert.equal(w.file("orch/card-1", "src/add.mjs"), GOOD.trim()); assert.equal(w.state.base, main);
+  assert.ok(r.ok, r.text); assert.equal(r.out.review, "true"); assert.equal(w.file("orch/card-1", "src/add.mjs"), GOOD.trim()); assert.equal(w.state.base, main);
 });
 test("그사이 main과 겹치면 겹친 채로 남기고, 이어서 풀게 한다", () => {
   const w = world(START); w.strict();
@@ -149,11 +149,11 @@ test("그사이 main과 겹치면 겹친 채로 남기고, 이어서 풀게 한�
   assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches make"); assert.deepEqual(w.state.findings, []);
   w.clear();
   const next = w.step("make", { ai: [`if (!fs.readFileSync("src/add.mjs", "utf8").includes("<<<<<<<")) throw 1;` + write("src/add.mjs", GOOD) + done] });
-  assert.ok(next.ok, next.text); assert.equal(w.step("publish", { env: { PHASE: "make" } }).out.who, "[1]");
+  assert.ok(next.ok, next.text); assert.equal(w.step("publish", { env: { PHASE: "make" } }).out.review, "true");
 });
 test("AI가 돈 뒤에는 그때 본 이번 주 사용량을 적는다", () => {
   const w = world({ ...START, state: at({ phase: "settle", sha: "x", code: "x", pr: 5, done: DONE, lines: {} }) }), out = path.join(w.dir, "tmp", "out");
-  fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, "spent-1.json"), JSON.stringify({ cost: 1.5, tokens: 10, week: { pct: 54, resetsAt: Date.now() + 9e7 } }));
+  fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, "spent.json"), JSON.stringify({ cost: 1.5, tokens: 10, week: { pct: 54, resetsAt: Date.now() + 9e7 } }));
   assert.ok(w.step("settle", { env: { PHASE: "check" } }).ok);
   assert.ok(w.hub.log.includes("PATCH /labels/orch%3Aclaude-week")); assert.equal(w.state.cost, 1.5); assert.equal(w.state.week, undefined);
 });
@@ -162,14 +162,21 @@ test("바꿀 곳이 화면뿐이어도 이어진 시험이 파이썬이면 파�
   assert.deepEqual([python({}), python({ "tests/test_a.py": 'open("app/globals.css")\n' })], ["false", "true"]);
 });
 test("안 쓸 준비는 하지 않는다: 파이썬과 글만 바꾸는 일의 npm 부품, 만들기 전 점검이 없는 만드는 자리의 Codex 로그인", () => {
-  const prep = (spot, { risk = false, more, job = "make", see = false } = {}) => {
-    const body = WORK.replace("`src/add.mjs`", spot), w = world({ body, files, state: at({ answers: { risk, see }, more }) }), to = path.join(w.dir, "env");
-    assert.ok(w.step("prep", { env: { GITHUB_JOB: job, GITHUB_ENV: to } }).ok); return fs.readFileSync(to, "utf8").match(/(?<=NPM=|LOGIN=)\w+/g).join(" ");
+  const prep = (spot, { risk = false, more, see = false } = {}) => {
+    const body = WORK.replace("`src/add.mjs`", spot), w = world({ body, files, state: at({ answers: { risk, see }, more }) }), { npm, precheck } = w.step("prep").out;
+    return `${npm} ${precheck}`;
   };
   assert.equal(prep("`quant/a.py`, `docs/LAB.md`, `docs/figure-source.json`, `.github/`"), "false false");
   for (const spot of ["`quant/a.py`, `lib/a.ts`", "`quant/ingest/`", "`content/3.json`"]) assert.equal(prep(spot), "true false", spot);
   assert.equal(prep("`quant/a.py`", { see: true }), "true false");
-  assert.equal(prep("`quant/a.py`", { risk: true }), "false true"); assert.equal(prep("`quant/a.py`", { risk: true, more: [] }), "false false"); assert.equal(prep("`quant/a.py`", { job: "review" }), "false true");
+  assert.equal(prep("`quant/a.py`", { risk: true }), "false true"); assert.equal(prep("`quant/a.py`", { risk: true, more: [] }), "false false");
+});
+test("next.yml이 읽는 값은 모두 action.yml이 내보내고, 자리가 적는 이름과 같다", () => {
+  const read = (f) => fs.readFileSync(new URL(f, import.meta.url), "utf8"), yml = read("../../.github/workflows/next.yml"), action = read("../action.yml");
+  const used = new Set([...yml.matchAll(/steps\.\w+\.outputs\.(\w+)/g)].map((m) => m[1])), given = [...action.matchAll(/^ {2}(\w+): .*steps\.step\.outputs\.(\w+)/gm)];
+  for (const k of used) assert.ok(given.some(([, a, b]) => a === k && b === k), k);
+  const w = world({ body: CARD, files, state: at() }), out = { ...w.step("prep").out, ...world({ ...START, state: at({ phase: "check", sha: "x", code: "x", done: DONE }) }).step("publish", { env: { PHASE: "check" } }).out };
+  for (const k of used) assert.match(String(out[k]), /^(true|false)$/, k);
 });
 test("만들기, 명세 검토, 검수의 글에는 언제나 낼 파일이 적혀 있다", () => {
   const { card } = parseCard("카드", CARD);
@@ -212,7 +219,7 @@ function course() {
     w, must: (r) => { assert.ok(r.ok, r.text); return r; },
     /** 만들어 올린다. → AI를 몇 번 불렀나 */
     make(ai, before = () => {}) { w.clear(); const { calls } = x.must(w.step("make", { ai })); before(); x.out = x.must(w.step("publish", { env: { PHASE: "make" } })).out; return calls; },
-    review: () => x.must(w.step("review", { env: { WHO: "1" }, ref: "orch/card-1", ai: [PASS, PASS] })),
+    review: () => x.must(w.step("review", { ref: "orch/card-1", ai: [PASS, PASS] })),
     settle: () => (x.must(w.step("settle", { env: { PHASE: "make" } })), w.state.phase),
     moveMain: (text = "새 일") => w.set({ main: w.commit({ "app/globals.css": `/* ${text} */` }) }),
     async answer(said) {
@@ -230,32 +237,32 @@ const GOODS = put("1", "a + b"), LINES = (...l) => write("src/add.mjs", `${l.joi
 test("main만 바뀌었으면 AI도 검수도 물음도 없이 자동 검사만 다시 본다. 승낙도 그대로다", async () => {
   const x = await course().agreed(), { sha, code } = x.w.state;
   x.moveMain(); x.w.set({ refuse: "conflict", times: 1, pulls: [{ mergeable: false }] }); assert.equal(x.settle(), "make"); assert.ok(!x.merged());
-  assert.equal(x.make([]), 0); assert.equal(x.out.who, "[]"); assert.notEqual(x.w.state.sha, sha); assert.equal(x.w.state.code, code);
+  assert.equal(x.make([]), 0); assert.equal(x.out.review, "false"); assert.notEqual(x.w.state.sha, sha); assert.equal(x.w.state.code, code);
   assert.equal(x.settle(), "done"); assert.ok(x.merged());
 });
 test("승낙한 뒤 AI가 손대면 다시 검수하고 다시 묻는다: 한 글자든, 같은 줄의 자리만 옮겼든, main과 겹친 곳을 풀었든", async () => {
   const fail = { test: "2026-01-01T00:00:00Z FAILED tests/test_a.py::t - assert" };
   for (const text of [put("1", "a + b + 0"), LINES("export const add = (a, b) => a + b;", "// 1", "// 2", "// 3")]) {   // 둘째는 바뀐 줄의 글이 앞과 같다
     const x = await course().agreed(); x.w.set({ ci: fail }); assert.equal(x.settle(), "make"); x.w.set({ ci: undefined });
-    assert.equal(x.make(make(text)), 1); assert.equal(x.out.who, "[1]"); x.review(); assert.equal(x.settle(), "ask"); assert.ok(!x.merged());
+    assert.equal(x.make(make(text)), 1); assert.equal(x.out.review, "true"); x.review(); assert.equal(x.settle(), "ask"); assert.ok(!x.merged());
   }
   const x = await course().agreed(); x.w.set({ main: x.w.commit({ "src/add.mjs": ADD.replace("a - b", "a * b") }), refuse: "conflict", times: 1, pulls: [{ mergeable: false }] });
-  assert.equal(x.settle(), "make"); assert.equal(x.make(make(GOODS)), 1); assert.equal(x.out.who, "[1]"); x.review(); assert.equal(x.settle(), "ask"); assert.ok(!x.merged());
+  assert.equal(x.settle(), "make"); assert.equal(x.make(make(GOODS)), 1); assert.equal(x.out.review, "true"); x.review(); assert.equal(x.settle(), "ask"); assert.ok(!x.merged());
 });
 test("올린 뒤 적기 전에 끊기면, 적어 둔 것과 갈래가 달라 AI가 다시 보고 검수도 다시 한다", async () => {
   const x = await course().agreed(), main = { "src/add.mjs": ADD.replace("a - b", "a * b") };
   x.w.set({ main: x.w.commit(main), refuse: "conflict", times: 1, pulls: [{ mergeable: false }] }); assert.equal(x.settle(), "make");
   const before = x.w.hub.comments; x.make(make(GOODS)); x.w.set({ comments: before });   // 겹친 곳을 풀어 올렸는데 상태는 못 적음. 이제는 안 겹친다
-  assert.equal(x.make(make(GOODS)), 1); assert.equal(x.out.who, "[1]"); x.review(); assert.equal(x.settle(), "ask"); assert.ok(!x.merged());
+  assert.equal(x.make(make(GOODS)), 1); assert.equal(x.out.review, "true"); x.review(); assert.equal(x.settle(), "ask"); assert.ok(!x.merged());
 });
 test("댓글로 다르게 말하시면 같은 코드라도 AI가 다시 만들고, 검수하고, 묻는다", async () => {
   const x = course(); x.make(make(GOODS)); x.review(); x.settle(); assert.equal(await x.answer("이름을 바꿔 주세요"), "make");
-  assert.equal(x.make(make(GOODS)), 1); assert.equal(x.out.who, "[1]"); x.review(); assert.equal(x.settle(), "ask");
+  assert.equal(x.make(make(GOODS)), 1); assert.equal(x.out.review, "true"); x.review(); assert.equal(x.settle(), "ask");
 });
 test("만들다 네 답이 바뀌어 여쭌 것에 이어 가라고 하시면, AI는 안 부르지만 검수는 한다", async () => {
   const x = course(); x.w.set({ issue: { ...x.w.hub.issue, body: WORK } });
   x.make([GOODS + write(".orch/done.json", JSON.stringify({ ...DONE, answers: { risk: true } }))]); assert.equal(x.w.state.ask.kind, "rise"); assert.equal(await x.answer(), "make");
-  assert.equal(x.make([]), 0); assert.equal(x.out.who, "[1]"); x.review(); assert.equal(x.settle(), "ask"); assert.equal(x.w.state.ask.kind, "final");
+  assert.equal(x.make([]), 0); assert.equal(x.out.review, "true"); x.review(); assert.equal(x.settle(), "ask"); assert.equal(x.w.state.ask.kind, "final");
 });
 test("보다 만 판정은 그 코드에만 쓴다", () => {
   const go = (code) => { const w = world({ ...START, state: at({ phase: "settle", sha: "y", code: "y", pr: 5, done: DONE, lines: {} }) }); w.leave("result.json", { end: "done", verdict: { ...FOUND, code, findings: [] } }); assert.ok(w.step("settle", { env: { PHASE: "check" } }).ok); return w; };
@@ -265,7 +272,7 @@ test("여쭙고 기다리거나 끝난 작업은 옛 실행을 다시 돌려도 
   for (const phase of ["ask", "cancelled", "done"]) for (const name of ["make", "publish", "review", "settle"]) {
     const w = world({ ...START, state: at({ phase, ask: { kind: "final", then: "settle", at: 1 }, sha: "x", code: "x", pr: 5, done: DONE, lines: {}, seen: { review: "x", final: "x" } }) });
     w.leave("result.json", { end: "done", verdict: { ...FOUND, findings: [] } });
-    const r = w.step(name, { env: { PHASE: "settle", WHO: "1" }, ai: [GOODS, PASS] }); assert.ok(r.ok, r.text); assert.deepEqual([w.hub.log, w.state.phase, w.state.merged], [[], phase, undefined], `${phase} ${name}`);
+    const r = w.step(name, { env: { PHASE: "settle" }, ai: [GOODS, PASS] }); assert.ok(r.ok, r.text); assert.deepEqual([w.hub.log, w.state.phase, w.state.merged], [[], phase, undefined], `${phase} ${name}`);
     if (name === "review") assert.equal(r.calls, 0);
   }
   for (const more of [{ phase: "make" }, { phase: "settle", held: 1 }]) {   // 다시 만드는 중이거나, 멈췄다가 아직 시작하라고 안 하신 것
@@ -275,9 +282,9 @@ test("여쭙고 기다리거나 끝난 작업은 옛 실행을 다시 돌려도 
 });
 test("판정은 이 자리의 AI가 쓴 것만 받고, 모양을 달리 적어도 지적과 못 본 것이 사라지지 않는다", () => {
   const state = at({ phase: "check", sha: "x", code: "x", done: DONE, answers: { do: true } }), verdict = (o) => write(".orch/verdict.json", JSON.stringify({ findings: [], notes: [], ...o }));
-  const w = world({ ...START, files: { ...files, ".orch/verdict.json": JSON.stringify({ findings: [], notes: [], unseen: [] }) }, state }); w.step("review", { env: { WHO: "1" }, ai: Array(9).fill("1") });
+  const w = world({ ...START, files: { ...files, ".orch/verdict.json": JSON.stringify({ findings: [], notes: [], unseen: [] }) }, state }); w.step("review", { ai: Array(9).fill("1") });
   assert.notEqual(w.out("result.json").end, "done", "저장소에 있던 판정을 받음");
-  const u = world({ ...START, state }); u.step("review", { env: { WHO: "1" }, ai: [verdict({ unseen: "환불 쪽" }), verdict({})] });
+  const u = world({ ...START, state }); u.step("review", { ai: [verdict({ unseen: "환불 쪽" }), verdict({})] });
   assert.deepEqual([u.out("result.json").end, u.out("result.json").verdict.unseen], ["more", ["환불 쪽"]]);
   for (const f of [{ reason: "동작", where: "a:1", what: "안 됨" }, { where: "a:1", what: "안 됨" }, "a:1 안 됨"]) {
     const s = world({ ...START, state: at({ phase: "settle", sha: "x", code: "x", pr: 5, done: DONE, lines: {} }) }); s.leave("result.json", { end: "done", verdict: { ...FOUND, findings: [f] } });
@@ -286,15 +293,15 @@ test("판정은 이 자리의 AI가 쓴 것만 받고, 모양을 달리 적어�
 });
 test("판정을 적은 뒤라도 검수가 도중에 끊겼으면 끝까지 본 것이 아니다", () => {
   const w = world({ ...START, state: at({ phase: "check", sha: "x", code: "x", done: DONE, answers: { do: true } }) });
-  w.step("review", { env: { WHO: "1" }, ai: [PASS, `${PASS} console.log(JSON.stringify({ type: "result", is_error: true, session_id: "s" })); process.exit(1);`] });
+  w.step("review", { ai: [PASS, `${PASS} console.log(JSON.stringify({ type: "result", is_error: true, session_id: "s" })); process.exit(1);`] });
   assert.deepEqual([w.out("result.json").end, w.out("result.json").verdict.unseen.length], ["more", 3]);
   // 막힌 회사가 적어 둔 지적은 버리지 않고, 남은 것만 다시 맡긴다
   const c = world({ ...START, state: at({ phase: "check", sha: "x", code: "x", done: DONE, answers: { do: true } }) }), found = { findings: [{ reason: 1, where: "a:1", what: "안 됨" }], notes: [] };
   fs.mkdirSync(path.join(c.dir, ".codex")); fs.writeFileSync(path.join(c.dir, ".codex/auth.json"), "{}");
   fs.writeFileSync(path.join(c.dir, "bin", "codex"), `#!/bin/sh\necho '${JSON.stringify(found)}' > .orch/verdict.json\nexit 1\n`, { mode: 0o755 });
-  const r = c.step("review", { env: { WHO: "1" }, ai: [PASS, PASS] }), got = c.out("result.json"); assert.deepEqual([r.calls, got.end, got.verdict.findings, got.verdict.unseen.length], [0, "more", found.findings, 4], r.text);
+  const r = c.step("review", { ai: [PASS, PASS] }), got = c.out("result.json"); assert.deepEqual([r.calls, got.end, got.verdict.findings, got.verdict.unseen.length], [0, "more", found.findings, 4], r.text);
   const h = world({ ...START, state: at({ phase: "check", sha: "x", code: "x", done: DONE, answers: { do: true }, verdict: { ...FOUND, findings: [], unseen: ["환불"] } }) });
-  h.step("review", { env: { WHO: "1" }, ai: [`${PASS} console.log(JSON.stringify({ type: "result", is_error: true, session_id: "s" })); process.exit(1);`] }); assert.deepEqual(h.out("result.json").verdict.unseen, ["환불"]);
+  h.step("review", { ai: [`${PASS} console.log(JSON.stringify({ type: "result", is_error: true, session_id: "s" })); process.exit(1);`] }); assert.deepEqual(h.out("result.json").verdict.unseen, ["환불"]);
 });
 test("남은 것이 있어 다시 만들 때도, 예가 된 답은 남아 있다가 여쭙는다", () => {
   const x = course(); x.w.set({ issue: { ...x.w.hub.issue, body: WORK } });
@@ -365,7 +372,7 @@ test("처음부터 끝까지 한 바퀴: 틀린 코드 → 검수가 돌려보�
   const phase = (name, o = {}) => { const r = w.step(name, { env: { PHASE: "make" }, ...o }); assert.ok(r.ok, `${name}: ${r.text}`); all.push(`${name}${r.calls ? ` ${r.calls}` : ""}`); return r; };
   const lap = (code, findings) => {
     w.clear(); phase("prep"); phase("make", { ai: [write("src/add.mjs", code) + write("test/add.test.mjs", "") + done] });
-    assert.equal(phase("publish").out.who, "[1]"); phase("review", { env: { WHO: "1" }, ref: "orch/card-1", ai: [verdict(findings), verdict([])] }); phase("settle");
+    assert.equal(phase("publish").out.review, "true"); phase("review", { ref: "orch/card-1", ai: [verdict(findings), verdict([])] }); phase("settle");
   };
   w.set({ slow: true }); lap(ADD.replace("a - b", "a * b"), FOUND.findings);
   assert.ok(w.hub.log.includes("POST /actions/runs/9/cancel")); assert.equal(w.hub.log.at(-1), "POST /actions/workflows/orch.yml/dispatches make"); assert.ok(!w.hub.log.some((l) => l.includes("/merge")));

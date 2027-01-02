@@ -11,14 +11,11 @@ import { LABEL, ask, branchOf, did, mark, note, saveState, unmake } from "./stat
 import { n, owner, out, load, answersOf, toReview } from "./seat.mjs";
 
 const env = process.env;
-/** next.yml의 검수 자리 목록. */
-const seatsFor = (go) => (go ? "[1]" : "[]");
-
 /** 새 컴퓨터에서 다시 걸러 올린다. 만든 AI가 돌던 자리에는 GitHub 쓰기 토큰이 없다. */
 export async function publish() {
   const gh = github(), { card, state: s, stopped } = await load(gh, env.PHASE === "check" ? "recheck" : "publish");   // 내보내는 값(go) 없이 끝나면 뒤 자리는 돌지 않는다
   if (stopped || !s) return;
-  if (env.PHASE === "check") return out({ go: true, who: seatsFor(toReview(card, s)) });
+  if (env.PHASE === "check") return out({ go: true, review: toReview(card, s) });
   const r = readJson(path.join(OUT, "result.json")); await remember(gh, pay(s));
   if (r?.more) s.more = r.more;
   const done = readJson(path.join(OUT, "done.json")) ?? {}, patch = path.join(OUT, "work.patch"), before = answersOf(card, s);
@@ -59,7 +56,7 @@ export async function publish() {
   s.pr = pr ? (await gh.patch(`/pulls/${pr.number}`, { body }), pr.number) : (await gh.post("/pulls", { title: `${card.title} (#${n})`, head: branchOf(n), base: "main", body })).number;
   note(s, `${s.round}번째로 냄: 파일 ${files.length}개, +${s.lines.add} −${s.lines.del} (PR #${s.pr})`);
   await saveState(gh, n, s);
-  out({ go: true, who: seatsFor(look) });
+  out({ go: true, review: look });
 }
 
 const hitWords = (hits) => hits.slice(0, 10).map((h) => `${h.file} ${h.line}번째 줄 ${h.name}`).join(", ");

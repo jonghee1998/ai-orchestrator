@@ -10,7 +10,7 @@ need() {   # need <이름> <분> <번> <명령...> : 그만큼 해 보고, 그�
   printf '{"end":"none","why":"부품(%s)을 깔지 못함"}' "$what" > "$RUNNER_TEMP/out/result.json"
   exit 1
 }
-if [ -f package-lock.json ] && [ "${ORCH_NPM:-}" != false ]; then need npm 8 2 npm ci --no-audit --no-fund; fi
+if [ -f package-lock.json ] && [ "${NPM:-}" = true ]; then need npm 8 2 npm ci --no-audit --no-fund; fi
 if [ "${PYTHON:-}" = true ] && [ -f requirements.txt ]; then
   venv="$HOME/.orch-venv"
   if ! [ -f "$venv/ok" ]; then
