@@ -29,7 +29,7 @@ test("'바꿀 곳'의 설명에 적은 함수나 명령은 자리로 보지 않�
   assert.deepEqual([problems, card.paths], [[], ["app/globals.css", "lib/orch"]]);
 });
 test("'무엇을'이 너무 길면 나누라고 하고, 상한까지는 그대로 시작한다", () => {
-  const long = (n, mark = (i) => "-") => parseCard("t", CARD.replace("### 무엇을\n", `### 무엇을\n${Array.from({ length: n }, (_, i) => `${mark(i)} 사실 ${i}`).join("\n")}\n`)).problems;
+  const long = (n, mark = (i) => "-") => parseCard("t", CARD.replace("### 무엇을\n", `### 무엇을\n${Array.from({ length: n }, (_, i) => `${mark(i)} 사실 ${i}`).join("\n")}\n`)).big;
   assert.deepEqual(long(MOST.facts), []); assert.match(long(MOST.facts + 1).join(), /'무엇을'이 14항목/); assert.equal(long(MOST.facts + 1, (i) => `${i + 1}.`).length, 1);
 });
 test("명세 쓰는 법의 모양과 예가 지금 엔진이 읽는 것과 같다", () => {

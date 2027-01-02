@@ -409,6 +409,12 @@ test("도중에 고치신 명세도 처음 것과 똑같이 본다: 모양이 �
   y.make(make(GOODS), () => y.edit("진하게", "다른 색으로")); assert.equal(y.asked(), "make", "다른 것만 고치면 다시 안 여쭌다"); y.make(make(GOODS), () => y.edit("칸을 지움", "표를 지움")); assert.equal(y.asked(), "before");
   const x = cut().built(); x.edit("진하게", "다른 색으로"); x.w.set({ cut: true }); assert.equal(x.settle(), "make"); assert.ok(!x.w.hub.log.some((l) => l.includes("rerun")), "다시 만들 것이면 자동 검사를 기다리지 않는다");
 });
+test("큰 명세는 시작하지 않는다. 이미 낸 작업은 커져도 이어 가고, 멈췄다 다시 시작해도 그렇다", () => {
+  const big = (x) => x.edit("### 지금 → 바뀐 뒤", `${Array.from({ length: 14 }, (_, i) => `- 사실 ${i}`).join("\n")}\n### 지금 → 바뀐 뒤`);
+  let x = cut({ comments: [] }); big(x); for (let i = 0; i < 2; i++) { x.desk(["orch:go"]); assert.equal(x.asked(), "card", "안 줄이면 다시 불러도 시작하지 않는다"); }
+  x = cut().built(); big(x); assert.equal(x.settle(), "make");
+  x = cut().built(); big(x); x.w.turn({ phase: "make" }); x.desk(["orch:run", "orch:human"]); assert.equal(x.desk(["orch:go"]), "make"); assert.ok(!x.w.state.ask);
+});
 test("PR을 손으로 닫으시면 새 PR을 몰래 내지 않고 여쭌다. 이어 가라고 하시면 새로 낸다", () => {
   const posts = (x) => x.w.hub.log.filter((l) => l === "POST /pulls").length;
   for (const moved of [false, true]) {

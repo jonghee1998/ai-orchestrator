@@ -24,15 +24,15 @@ function example(text) {
   return { kind, now: now.trim(), after: after.join(" → ").trim(), text };
 }
 
-/** → { card, problems }. problems가 있으면 시작하지 않는다. */
+/** → { card, problems, big }. problems(틀린 곳)가 있으면 만들러 가지 않고, big(나눌 만큼 큼)이 있으면 처음 시작하지 않는다. */
 export function parseCard(title, body) {
-  const s = sections(body), problems = [];
+  const s = sections(body), problems = [], big = [];
   for (const h of HEADS) if (!s[h] || !s[h].join("").trim()) problems.push(`'${h}' 칸이 비어 있어요`);
   const facts = (s["무엇을"] ?? []).filter((l) => /^\s*([-*]|\d+[.)])\s+\S/.test(l)).length;
-  if (facts > MOST.facts) problems.push(`'무엇을'이 ${facts}항목이에요. ${MOST.facts}항목을 넘으면 바라는 조건은 '지금 → 바뀐 뒤'로 옮기고, 그래도 넘으면 일을 나눠 주세요`);
+  if (facts > MOST.facts) big.push(`'무엇을'이 ${facts}항목이에요. ${MOST.facts}항목을 넘으면 바라는 조건은 '지금 → 바뀐 뒤'로 옮기고, 그래도 넘으면 일을 나눠 주세요`);
   const examples = items(s["지금 → 바뀐 뒤"]).map(example);
   if (s["지금 → 바뀐 뒤"] && !examples.some((e) => e.kind === "바뀜" && e.now && e.after)) problems.push("'지금 → 바뀐 뒤'에 '- 지금 값 → 바뀐 뒤 값' 모양의 예가 한 줄은 있어야 해요");
-  if (examples.length > MOST.examples) problems.push(`예가 ${examples.length}줄이에요. ${MOST.examples}줄을 넘으면 일을 나눠 주세요`);
+  if (examples.length > MOST.examples) big.push(`예가 ${examples.length}줄이에요. ${MOST.examples}줄을 넘으면 일을 나눠 주세요`);
   const answers = {}, why = {};
   for (const q of QUESTIONS) {
     const line = items(s["네 답"]).find((l) => l.startsWith(q.name));
@@ -47,7 +47,7 @@ export function parseCard(title, body) {
   const wide = paths.filter((p) => /^[/~]|\.\.|[*?]|^[\w-]+\/$/.test(p));
   if (wide.length) problems.push(`'바꿀 곳'은 저장소 안의 파일이나 두 칸 아래 폴더로 좁혀 주세요: ${wide.join(", ")}`);
   if (route(answers).askBefore && !/되돌/.test(why.store)) problems.push("저장된 것이 바뀌면 되돌리는 법을 '네 답'의 까닭에 적어 주세요");
-  return { card: { title: String(title ?? "").replace(/^\[[^\]]*\]\s*/, ""), what: (s["무엇을"] ?? []).join("\n").trim(), examples, answers, why, paths, places, keep: items(s["그대로 둘 것"]), text: HEADS.map((h) => `### ${h}\n${(s[h] ?? []).join("\n").trim()}`).join("\n") }, problems };
+  return { card: { title: String(title ?? "").replace(/^\[[^\]]*\]\s*/, ""), what: (s["무엇을"] ?? []).join("\n").trim(), examples, answers, why, paths, places, keep: items(s["그대로 둘 것"]), text: HEADS.map((h) => `### ${h}\n${(s[h] ?? []).join("\n").trim()}`).join("\n") }, problems, big };
 }
 
 /** 카드가 허락한 파일인가. */
