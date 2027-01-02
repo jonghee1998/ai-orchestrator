@@ -53,8 +53,8 @@ export function route(a) {
 /** 사용자께 여쭙고 가는 일인가. */
 export const asks = (r) => r.askBefore || r.askMerge;
 
-/** 카드에 적는 예의 상한과, 카드 점검이 더할 수 있는 예. */
-export const MOST = { examples: 4, more: 3 };
+/** 카드에 적는 예와 '무엇을'의 항목의 상한(넘으면 나눈다. 13을 넘은 지난 카드 셋은 모두 돌아왔고, 한 번에 통과한 것은 13까지였다), 카드 점검이 더할 수 있는 예. */
+export const MOST = { examples: 4, facts: 13, more: 3 };
 
 /** 저장 모양을 바꾸는 파일(이름은 구조 그림에 그대로 나온다). */
 export const STORE = { migration: /(^|\/)migrations?\//, schema: /(^|\/)schema\.[a-z]+$/, ".sql": /\.sql$/, ".prisma": /\.prisma$/ };

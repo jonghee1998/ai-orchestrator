@@ -85,7 +85,7 @@ export const finalText = ({ photo, risk }) => [photo, risk].filter(Boolean).join
 /** 여쭙는 경우 모두와, 그때 이어 가라는 답의 뜻. 답하는 법은 모든 물음에 여기서 똑같이 붙인다. */
 const GO = { card: "카드를 고친 뒤 시작하려면", before: "이대로 좋으면", stop: "이대로 이어 가려면", rise: "이대로 이어 가려면", stuck: "이어서 하려면", big: "더 하려면", final: "좋으면" };
 export const ASKS = Object.keys(GO);
-const howTo = (go) => `${go} \`${LABEL.go}\`, 답이나 고칠 것이 있으면 댓글로 적고 \`${LABEL.go}\`, 그만두려면 \`${LABEL.cancel}\`. 라벨은 사용자의 답을 받은 Claude가 붙여요.`;
+const howTo = (kind, go) => `${go} \`${LABEL.go}\`, 답이나 고칠 것이 있으면 댓글로 적고 \`${LABEL.go}\`, 그만두려면 \`${LABEL.cancel}\`. 라벨은 ${kind === "card" ? "카드를 고친" : "사용자의 답을 받은"} Claude가 붙여요.`;
 
 /** 사용자에게 여쭙고 멈춘다. then: 말없이 이어 가라고 하시면 갈 단계(말씀이 있으면 언제나 만들기다). go: 이어 가라는 답의 뜻이 이 물음에서만 다를 때. what: AI가 물은 것(이어 가라고만 하셔도 다음 AI가 그 답을 안다). */
 export async function ask(gh, n, s, kind, text, label = LABEL.human, { then = "make", go = GO[kind], what } = {}) {
@@ -93,7 +93,7 @@ export async function ask(gh, n, s, kind, text, label = LABEL.human, { then = "m
   await gh.label(n, [], [LABEL.go, LABEL.photoOk]);   // 먼저 뗀다: 앞서 붙은 라벨이 이 물음의 답으로 읽히면 안 된다.
   s.phase = "ask"; s.ask = { kind, at: Date.now(), then, ...(what && { what }) };
   note(s, `여쭤봄: ${text.split("\n")[0]}`);
-  await gh.say(n, `${text}\n\n${howTo(go)}`);
+  await gh.say(n, `${text}\n\n${howTo(kind, go)}`);
   await saveState(gh, n, s);
   await gh.label(n, [label], [LABEL.run]);
 }

@@ -29,7 +29,7 @@ export function match(what, engine, told) {
 
 /** 그림에 값을 쓰지 않는 엔진 값과 그 까닭. 엔진에 대문자 이름의 값이 새로 생기면 위에서 가져다 설명하거나 여기에 까닭을 적어야 한다. */
 const QUIET = {
-  "단계 설명에 말로 적음": ["SHEET", "ACTS", "LOOK", "OUTSIDE", "TEST_FILE", "MEMO_FILE", "PYTHON_FILE", "SCREEN_FILE", "LOOK_FILE", "CODE_FILE", "RUN_FILE", "STORE_FILE", "FIGURE_FILE", "COMMAND_MS", "RUN", "SWITCH", "SHUT", "SAID", "ENDS", "KEY", "BEYOND", "GO"],
+  "단계 설명에 말로 적음": ["SHEET", "ACTS", "LOOK", "OUTSIDE", "TEST_FILE", "MEMO_FILE", "PYTHON_FILE", "SCREEN_FILE", "LOOK_FILE", "CODE_FILE", "RUN_FILE", "STORE_FILE", "FIGURE_FILE", "COMMAND_MS", "RUN", "SWITCH", "SHUT", "SAID", "ENDS", "KEY", "BEYOND", "GO", "GUIDE"],
   "보안: 무엇을 어떤 모양으로 거르는지 알리면 피해 가기 쉬움": ["PROTECTED", "SKIP", "HASH", "ADDED", "PASS", "READ", "AUTH"],
   "프로그램끼리 쓰는 이름과 모양이라 볼 것이 없음": ["LABEL", "PHASES", "TURN", "BOT", "MARK", "RE", "WORKFLOW", "BRANCH", "HUB", "API", "OUT", "HOME", "LOCKED", "BIN", "STARTED", "OK", "ENGINE_FILE", "TESTS", "KINDS", "ONE_THREAD", "PNG_MAGIC", "CHANNELS", "SOURCE", "MADE", "NUMBER", "NAMED", "UNNAMED"],
   "잘못 읽은 값을 거르는 상한이라 평소에는 닿지 않음": ["WEEK", "AHEAD", "MAX", "MAX_PIXELS", "UNSEEN", "ROOM", "LAST"],
@@ -105,11 +105,11 @@ function steps() {
     ask: { who: "user", name: "요청", sub: "채팅", by: "사용자",
       rules: ["채팅으로 요청", "GitHub 라벨은 Claude가 붙임", "저장소 주인이 올린 작업과 답만 처리. 다른 사람이 쓴 글은 무시"] },
     card: { who: "ai", name: "작업 명세 작성", sub: "변경 내용과 변경 유형", by: "Claude",
-      rules: [...HEADS.map((h) => FIELDS[h].join(": ")), "완료 조건은 '지금 값 → 바뀐 뒤 값'으로 1개 이상", "변경 범위는 파일이나 하위 폴더까지 좁혀서 적음", `${TYPES.store.name} 변경이면 되돌리는 방법도 적음`],
-      stuck: `완료 조건이 ${MOST.examples}개를 넘으면 작업을 나눔` },
+      rules: [...HEADS.map((h) => FIELDS[h].join(": ")), "완료 조건은 '지금 값 → 바뀐 뒤 값'으로 1개 이상", "변경 범위는 파일이나 하위 폴더까지 좁혀서 적음", `${TYPES.store.name} 변경이면 되돌리는 방법도 적음`, "쓰는 법은 엔진 저장소의 engine/card.md 하나. 어느 프로젝트에서 쓰든 이 글을 따름"],
+      stuck: `완료 조건이 ${MOST.examples}개, 배경 설명이 ${MOST.facts}항목을 넘으면 작업을 나눔` },
     check: { who: "app", name: "착수 조건 확인", sub: "명세 양식 · AI 스위치 · 주간 사용량 잠금", by: APP, asks: ["card"], jobs: ["desk"],
       rules: [`작업 명세에 ${HEADS.map((h) => FIELDS[h][0]).join(", ")}이 모두 적혀 있는지 확인`, "일시정지, AI 스위치, 주간 사용량 잠금 확인", `시작 신호가 오면 바로 확인. 놓친 작업은 ${patrol()}분마다 다시 확인`],
-      stuck: ["빠진 항목이 있으면 시작하지 않고 알림", "스위치나 잠금에 걸리면 대기하고, 풀리면 자동으로 시작"] },
+      stuck: ["빠진 항목이 있거나 너무 크면 시작하지 않고, 명세를 쓴 Claude가 고침", "스위치나 잠금에 걸리면 대기하고, 풀리면 자동으로 시작"] },
     before: { who: "user", name: "착수 승인", sub: "되돌리는 방법 확인", by: "사용자", asks: ["before"],
       rules: ["데이터 구조를 바꾸기 전에 되돌리는 방법을 확인하고 승인"],
       stuck: "승인할 때까지 구현하지 않고 대기" },

@@ -1,6 +1,8 @@
 // 할 일 카드(다섯 칸) 읽기. 글이 곧 카드이고, 빠진 칸이 있으면 시작하지 않고 무엇이 빠졌는지 알린다.
 import { EXAMPLES, MOST, QUESTIONS, isFolder, route } from "./scope.mjs";
 
+/** 명세 쓰는 법. 프로젝트가 쓰는 판의 글이다. */
+export const GUIDE = "https://github.com/jonghee1998/ai-orchestrator/blob/engine-live/engine/card.md";
 export const HEADS = ["무엇을", "지금 → 바뀐 뒤", "네 답", "바꿀 곳", "그대로 둘 것"];
 const norm = (s) => s.replace(/\s|→|->/g, "");
 
@@ -26,6 +28,8 @@ function example(text) {
 export function parseCard(title, body) {
   const s = sections(body), problems = [];
   for (const h of HEADS) if (!s[h] || !s[h].join("").trim()) problems.push(`'${h}' 칸이 비어 있어요`);
+  const facts = (s["무엇을"] ?? []).filter((l) => /^\s*([-*]|\d+[.)])\s+\S/.test(l)).length;
+  if (facts > MOST.facts) problems.push(`'무엇을'이 ${facts}항목이에요. ${MOST.facts}항목을 넘으면 바라는 조건은 '지금 → 바뀐 뒤'로 옮기고, 그래도 넘으면 일을 나눠 주세요`);
   const examples = items(s["지금 → 바뀐 뒤"]).map(example);
   if (s["지금 → 바뀐 뒤"] && !examples.some((e) => e.kind === "바뀜" && e.now && e.after)) problems.push("'지금 → 바뀐 뒤'에 '- 지금 값 → 바뀐 뒤 값' 모양의 예가 한 줄은 있어야 해요");
   if (examples.length > MOST.examples) problems.push(`예가 ${examples.length}줄이에요. ${MOST.examples}줄을 넘으면 일을 나눠 주세요`);

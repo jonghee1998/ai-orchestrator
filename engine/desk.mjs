@@ -1,5 +1,5 @@
 // 다음에 할 일을 정하는 단 한 곳. 무슨 일로 깨어나든 지금 모습을 처음부터 읽고 정한다.
-import { parseCard } from "./card.mjs";
+import { GUIDE, parseCard } from "./card.mjs";
 import { WORKFLOW } from "./gh.mjs";
 import { goOn } from "./next.mjs";
 import { route } from "./scope.mjs";
@@ -39,7 +39,7 @@ export async function wake(gh, n, s, phase, now = Date.now(), run = null) {
 /** 이 명세로 만들어도 되나: 고칠 곳이 있거나 먼저 여쭐 것이면 여쭙고 false. 만들러 갈 때마다(wake) 본다: 도중에 고치신 명세도 처음 것과 똑같이 본다. */
 async function fit(gh, n, s, issue) {
   const { card, problems } = parseCard(issue.title, issue.body);
-  if (problems.length) await ask(gh, n, s, "card", `카드에 고칠 곳이 있어 ${s.sent ? "멈췄어요" : "시작하지 않았어요"}.\n${problems.map((p) => `- ${p}`).join("\n")}`);
+  if (problems.length) await ask(gh, n, s, "card", `카드에 고칠 곳이 있어 ${s.sent ? "멈췄어요" : "시작하지 않았어요"}.\n${problems.map((p) => `- ${p}`).join("\n")}\n사용자께 여쭐 것은 없어요. 명세를 쓴 Claude가 고쳐요. 쓰는 법: ${GUIDE}`);
   else if (route(card.answers).askBefore && s.ok.before !== name(card.why.store)) await ask(gh, n, s, "before", `저장된 것의 모양이 바뀌는 일이라 만들기 전에 여쭤요.\n- 되돌리는 법: ${card.why.store}`);
   else return true;
   return false;
