@@ -30,23 +30,19 @@ function pixels(buf) {
     const bpp = ch, stride = width * bpp;
     const raw = zlib.inflateSync(Buffer.concat(idat), { maxOutputLength: (stride + 1) * height + 1 });   // 머리말이 말한 크기보다 크게 풀리면 던짐 → null
     if (raw.length !== (stride + 1) * height) return null;
-    const out = Buffer.alloc(stride * height);
-    let prev = Buffer.alloc(stride);
+    // 줄마다 거르는 법(f)이 하나다. 점마다 가르면 티칭 사진 한 벌(72MB)에 20초쯤 걸려, 줄마다 한 번만 가르고 한 배열에서 자리로 읽는다.
+    const out = new Uint8Array(stride * height), up = new Uint8Array(stride);   // up: 첫 줄 위는 0
     for (let y = 0; y < height; y++) {
-      const f = raw[y * (stride + 1)];
-      const line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
-      const cur = out.subarray(y * stride, (y + 1) * stride);
-      for (let x = 0; x < stride; x++) {
-        const a = x >= bpp ? cur[x - bpp] : 0, b = prev[x], c = x >= bpp ? prev[x - bpp] : 0;
-        let v = line[x];
-        if (f === 1) v += a;
-        else if (f === 2) v += b;
-        else if (f === 3) v += (a + b) >> 1;
-        else if (f === 4) { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
-        else if (f !== 0) return null;
-        cur[x] = v & 0xff;
+      const from = y * (stride + 1) + 1, f = raw[from - 1], at = y * stride, above = y ? out.subarray(at - stride, at) : up, cur = out.subarray(at, at + stride);
+      cur.set(raw.subarray(from, from + stride));
+      if (f === 1) for (let x = bpp; x < stride; x++) cur[x] += cur[x - bpp];
+      else if (f === 2) for (let x = 0; x < stride; x++) cur[x] += above[x];
+      else if (f === 3) for (let x = 0; x < stride; x++) cur[x] += ((x >= bpp ? cur[x - bpp] : 0) + above[x]) >> 1;
+      else if (f === 4) for (let x = 0; x < stride; x++) {
+        const l = x >= bpp ? cur[x - bpp] : 0, b = above[x], c = x >= bpp ? above[x - bpp] : 0, p = l + b - c, pa = Math.abs(p - l), pb = Math.abs(p - b), pc = Math.abs(p - c);
+        cur[x] += pa <= pb && pa <= pc ? l : pb <= pc ? b : c;
       }
-      prev = cur;
+      else if (f !== 0) return null;
     }
     let flat = true;
     for (let i = bpp; flat && i < out.length; i++) if (out[i] !== out[i - bpp]) flat = false;
