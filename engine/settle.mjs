@@ -35,6 +35,7 @@ export async function settle() {
   s.notes = [...(s.notes ?? []), ...(verdict.notes ?? [])].filter(Boolean).map((x) => String(x).slice(0, 300)).slice(-12);
   if (need && !findings.length) mark(s, "review");
   if (need) note(s, findings.length ? `검수에서 ${findings.length}개로 돌아옴: ${[...new Set(findings.map((f) => f.kind))].join(", ")} · ${verdict.by}` : `검수 통과 · ${verdict.by}`);
+  if (!findings.length && await remake(gh, card, s)) return;   // 다시 만들 것이면 자동 검사를 기다리지 않는다
   const ci = await waitCi(gh, s, findings.length ? 0 : end), failed = ci.ok === false;   // 돌려보낼 것이 있으면 자동 검사를 기다리지 않는다
   if (findings.length && ci.open && ci.run) await gh.stop(ci.run).catch(() => null);
   if (!findings.length && ci.moved) return moved(gh, s);
@@ -88,5 +89,5 @@ async function ship(gh, s, end) {
   await gh.dispatch({});
 }
 
-const moved = (gh, s) => { note(s, "그사이 main이 바뀌어 맞춰서 다시 냄"); return wake(gh, n, s, "make"); };
+const moved = (gh, s) => { note(s, "그사이 main이나 PR이 바뀌어 맞춰서 다시 냄"); return wake(gh, n, s, "make"); };
 const changedWords = (s) => s.done.examples.filter((e) => e.kind === "바뀜").slice(0, 4).map((e) => `- ${e.example}`).join("\n");

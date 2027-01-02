@@ -77,10 +77,11 @@ export function gate({ card, answers: before, agreed = before, done, base, cwd =
   return { ...out, answers, problems, outside: outs };
 }
 
-/** 만든 것(커밋 하나)을 지금 자리 위에 얹는다. 구조 그림은 합친 글과 코드에서 늘 다시 만든다. → 겹친 파일(충돌 표시가 남아 있다) */
+/** 만든 것(갈래의 끝)을 지금 자리 위에 얹는다. 갈래에 누가 커밋을 더했거나 main을 합쳐 두었어도, main에서 갈라진 뒤의 것을 모두 하나로 본다. 구조 그림은 합친 글과 코드에서 늘 다시 만든다. → 겹친 파일(충돌 표시가 남아 있다) */
 export function lay(commit, cwd) {
   const list = (args) => (git(args, { cwd, ok: true }) ?? "").split("\0").filter(Boolean);
-  const clean = git(["cherry-pick", "-n", commit], { cwd, ok: true }) !== null, both = list(["diff", "--name-only", "--diff-filter=U", "-z"]);
+  const one = git(["-c", "user.name=orch-bot", "-c", "user.email=orch-bot@users.noreply.github.com", "commit-tree", `${commit}^{tree}`, "-p", git(["merge-base", "HEAD", commit], { cwd }).trim(), "-m", "만든 것"], { cwd }).trim();
+  const clean = git(["cherry-pick", "-n", one], { cwd, ok: true }) !== null, both = list(["diff", "--name-only", "--diff-filter=U", "-z"]);
   if (!clean && !both.length) throw new Error("만든 것을 지금 main에 얹지 못함");
   const remade = !refresh(cwd).length;
   git(["add", "-A"], { cwd });

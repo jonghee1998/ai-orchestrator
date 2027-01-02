@@ -40,7 +40,7 @@ export async function waitCi(gh, { sha, pr }, end) {
   return { ok: false, run: run.id, names: bad.map((j) => j.name), failed: [...new Set(logs.flatMap(failures))].map(hide), log: bad.slice(0, 3).map((j, i) => `[${j.name}]\n${tail(hide(logs[i]), 2000)}\n`).join("") };   // 자르기 전에 가린다: 잘린 뒤에는 앞부분만 남은 값을 못 알아본다
 }
 
-/** PR을 합친다. 지금 낸 커밋(sha)과 같을 때만. → { merged: 커밋 } 또는 main이 바뀌어 다시 얹어야 하면 { moved }, main은 그대로인데 거절하면 { refused: 까닭 } */
+/** PR을 합친다. 지금 낸 커밋(sha)과 같을 때만. → { merged: 커밋 } 또는 main이나 PR이 바뀌어 다시 내야 하면 { moved }, 다 그대로인데 거절하면 { refused: 까닭 } */
 export async function merge(gh, { pr, sha, base }, { title, message }) {
   for (let again = false; ; again = true) {
     try { return { merged: (await gh.put(`/pulls/${pr}/merge`, { merge_method: "squash", sha, commit_title: title, commit_message: message })).sha }; }
@@ -49,6 +49,7 @@ export async function merge(gh, { pr, sha, base }, { title, message }) {
       let now, i = 0;   // main이 막 바뀌면 GitHub가 합칠 수 있는지 다시 셈하는 동안에도 거절한다(mergeable이 null). 다 셀 때까지 기다려 한 번 더 해 본다
       do { await sleep(3000); now = await gh.get(`/pulls/${pr}`); } while (!now.merged && now.mergeable === null && ++i < 10);
       if (now.merged) return { merged: now.merge_commit_sha };   // 합쳐졌는데 답만 못 받았다
+      if (now.state === "closed" || now.head.sha !== sha) return { moved: true };   // 손으로 닫거나 갈래에 더한 것: 다시 낼 때 본다
       if (again || now.mergeable === false) return (await gh.get("/git/ref/heads/main")).object.sha !== base ? { moved: true } : { refused: e.message };
     }
   }

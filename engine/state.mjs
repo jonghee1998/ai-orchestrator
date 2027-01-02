@@ -9,7 +9,7 @@ export const PHASES = ["make", "check", "settle", "ask", "done", "cancelled"];
 /** 자리마다 도는 단계. 그 단계가 아니거나 쉬는 중(held)인 작업은 누가 옛 실행을 다시 돌려도 나아가지 않는다. */
 const TURN = { make: ["make"], publish: ["make"], recheck: ["check"], review: ["check"], settle: ["check", "settle"] };
 export const turn = (s, seat) => TURN[seat].includes(s?.phase) && !s.held;
-export const newState = (now) => ({ v: 1, phase: "make", round: 1, t0: now, waited: 0, cost: 0, ok: {}, log: [] });
+export const newState = (now) => ({ v: 1, phase: "make", round: 1, t0: now, waited: 0, cost: 0, ok: {}, log: [], heard: 0 });
 
 /** 엔진이 쓴 댓글만 믿는다(공개 저장소라 누구나 같은 모양의 댓글을 달 수 있다). */
 export function readState(comments, owner) {
@@ -19,6 +19,18 @@ export function readState(comments, owner) {
   }
   return null;
 }
+
+/**
+ * 사용자가 댓글로 한 말 가운데 아직 안 읽은 것을 s.said에 더한다. → 새로 읽은 말
+ * 댓글을 읽는 곳은 여기뿐이다. 자리마다, 그리고 답을 받을 때 부르니 언제 적으셨든 다음 자리가 안다(바뀐 것으로 치는 것은 seat.mjs의 renew).
+ */
+export function hear(s, comments, owner) {
+  const since = s.heard ?? s.comment ?? 0, fresh = comments.filter((c) => c.id > since && c.user?.login === owner && !/^<!--|^🤖/.test(c.body)), text = fresh.map((c) => c.body.trim()).join("\n\n").slice(0, 6000);
+  s.heard = Math.max(since, ...fresh.map((c) => c.id));
+  if (text) tell(s, text);
+  return text;
+}
+export const tell = (s, text) => { s.said = [s.said, text].filter(Boolean).join("\n\n").slice(-6000); };
 
 export const min = (ms) => Math.round(ms / 6000) / 10;
 /** 일하지 않고 기다리기 시작한 때: 멈춤·한도·잠금(held)이나 물음(ask). 기다린 시간은 아래 셋만 다룬다. */

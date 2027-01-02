@@ -4,7 +4,7 @@ import { WORKFLOW } from "./gh.mjs";
 import { goOn } from "./next.mjs";
 import { route } from "./scope.mjs";
 import { closed, paused } from "./switches.mjs";
-import { LABEL, ask, branchOf, newState, note, mark, pause, readState, resume, saveState } from "./state.mjs";
+import { LABEL, ask, branchOf, hear, newState, note, mark, pause, readState, resume, saveState, tell } from "./state.mjs";
 
 const runName = /^card #(\d+) /;
 export const LOST_MS = 4 * 60_000;   // 깨운 실행이 목록에 보이기까지 기다려 주는 시간
@@ -30,12 +30,20 @@ export function decide({ labels, open, state, active, now }) {
 
 /** 이어서 돌린다. run이 있으면 그 실행의 끊긴 자리만 다시 돌린다(앞 자리가 남긴 것을 그대로 쓴다). */
 export async function wake(gh, n, s, phase, now = Date.now(), run = null) {
+  if (phase === "make" && !await fit(gh, n, s, await gh.get(`/issues/${n}`))) return;
   Object.assign(resume(s, now), { phase, sent: now }); delete s.until;
   await saveState(gh, n, s);
   if (run) await gh.rerun(run);
   else await gh.dispatch({ issue: String(n), phase });
 }
-const owned = (list, owner, since) => list.filter((c) => c.user?.login === owner && Date.parse(c.created_at) > since && !/^<!--|^🤖/.test(c.body)).map((c) => c.body.trim()).join("\n\n").slice(0, 6000);
+/** 이 명세로 만들어도 되나: 고칠 곳이 있거나 먼저 여쭐 것이면 여쭙고 false. 만들러 갈 때마다(wake) 본다: 도중에 고치신 명세도 처음 것과 똑같이 본다. */
+async function fit(gh, n, s, issue) {
+  const { card, problems } = parseCard(issue.title, issue.body);
+  if (problems.length) await ask(gh, n, s, "card", `카드에 고칠 곳이 있어 ${s.sent ? "멈췄어요" : "시작하지 않았어요"}.\n${problems.map((p) => `- ${p}`).join("\n")}`);
+  else if (route(card.answers).askBefore && !s.ok.before) await ask(gh, n, s, "before", `저장된 것의 모양이 바뀌는 일이라 만들기 전에 여쭤요.\n- 되돌리는 법: ${card.why.store}`);
+  else return true;
+  return false;
+}
 
 export async function desk(gh, { owner, now = Date.now(), log = console.log }) {
   if (paused()) return log("전체 멈춤이 켜져 있어 아무것도 하지 않음");
@@ -63,22 +71,21 @@ const stopRuns = (gh, c) => Promise.all((c.active ?? []).map((r) => gh.stop(r.id
 
 export const ACTS = {
   async start(gh, c, { now }) {
-    const { card, problems } = parseCard(c.issue.title, c.issue.body);
-    const s = !c.state || ["done", "cancelled"].includes(c.state.phase) ? { ...newState(now), comment: c.state?.comment } : c.state;   // 다시 연 카드는 처음부터
-    if (problems.length) return ask(gh, c.n, s, "card", `카드에 고칠 곳이 있어 시작하지 않았어요.\n${problems.map((p) => `- ${p}`).join("\n")}`);
-    if (route(card.answers).askBefore && !s.ok.before) return ask(gh, c.n, s, "before", `저장된 것의 모양이 바뀌는 일이라 만들기 전에 여쭤요.\n- 되돌리는 법: ${card.why.store}`);
+    const s = !c.state || ["done", "cancelled"].includes(c.state.phase) ? { ...newState(now), comment: c.state?.comment } : c.state;   // 다시 연 카드는 처음부터. 댓글로 하신 말씀도 처음부터 다시 읽는다
+    if (!await fit(gh, c.n, s, c.issue)) return;   // 잠겨 있어도 고칠 곳은 먼저 알린다
     const why = await closed(gh, process.env, now);
     if (why) {   // 라벨은 그대로 두어, 풀리면 다음에 깨어날 때 저절로 시작한다
       return s.log.at(-1) === why ? undefined : saveState(gh, c.n, note(pause(s, now), why));
     }
     note(s, "일을 시작함");
-    await gh.label(c.n, [LABEL.run], [LABEL.go]);
+    await gh.label(c.n, [LABEL.run], [LABEL.go, LABEL.done]);
     await wake(gh, c.n, s, s.phase, now);   // 직접 멈추셨던 일은 멈춘 그 자리부터: 합친 뒤였으면 다시 만들지 않고 배포부터 본다
   },
   async answer(gh, c, { owner, now }) {
-    const s = c.state, { kind, at, what, then } = s.ask, said = owned(await gh.all(`/issues/${c.n}/comments`), owner, at) || (what && `${what}\n→ 이대로 이어 간다`);   // 라벨을 본 뒤에 다시 읽는다: 라벨보다 먼저 적으신 말씀을 놓치지 않게. AI가 물은 것에 이어 가라고만 하셔도 답이다
+    const s = c.state, { kind, what, then } = s.ask, heard = hear(s, await gh.all(`/issues/${c.n}/comments`), owner), said = heard || what;   // 라벨을 본 뒤에 다시 읽는다: 라벨보다 먼저 적으신 말씀을 놓치지 않게. AI가 물은 것에 이어 가라고만 하셔도 답이다
     resume(s, now);
-    if (said) { s.said = [s.said, said].filter(Boolean).join("\n\n").slice(-6000); s.findings = []; for (const k of ["seen", "merged", "again"]) delete s[k]; }   // 뜻이 달라졌으니 같은 코드라도 다시 본다. 합친 뒤의 답이면 새 main에서 새로 만든다
+    if (said && !heard) tell(s, `${what}\n→ 이대로 이어 간다`);
+    if (said) { s.findings = []; for (const k of ["seen", "merged", "again"]) delete s[k]; }   // 뜻이 달라졌으니 같은 코드라도 다시 본다. 합친 뒤의 답이면 새 main에서 새로 만든다
     if (kind === "before") s.ok.before = true;   // 코드가 아니라 카드에 대한 답
     if (kind === "rise") s.ok.rise = s.answers;   // 여쭌 그 답까지만. 뒤에 또 바뀌면 다시 여쭙는다
     if (kind === "final" && !said) mark(s, "final");   // 보신 그 코드에만

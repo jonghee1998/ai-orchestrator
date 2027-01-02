@@ -45,6 +45,7 @@ export async function publish() {
   const stat = git(["diff", "--shortstat", base]).trim(), lines = { add: Number(/(\d+) insertion/.exec(stat)?.[1] ?? 0), del: Number(/(\d+) deletion/.exec(stat)?.[1] ?? 0) };
   if (!await take(gh, n, s, r && { ...r, left: count ? r.left.map(say) : null }, { phase: "make", name: "만들기", size: lines.add + lines.del })) return;
   Object.assign(s, { done, findings: [], ci: "" }); mark(s, "made");
+  if (await remake(gh, card, s)) return;   // 만드는 사이에 고치셨으면 검수하지 않고 바로 다시 만든다
   if (g.stop) return ask(gh, n, s, "rise", `${g.stop}${done.summary ? `\n- 만든 것: ${done.summary}` : ""}`);
   if (both.length) { unmake(s); return goOn(gh, n, s, { phase: "make", where: "both", why: "그사이 바뀐 main과 겹친 곳을 풀러 감", left: both }); }
   passed(s, "make", "gate", "lost", "both");
@@ -53,7 +54,8 @@ export async function publish() {
   if (g.outside.length) note(s, `카드에 없는 파일 ${g.outside.length}개를 되돌림`);
   const look = toReview(card, s);
   Object.assign(s, { phase: look ? "check" : "settle", lines });
-  const body = prBody(card, done), pr = (await gh.get(`/pulls?state=open&head=${owner}:${branchOf(n)}`))[0];
+  const body = prBody(card, done), pr = (await gh.get(`/pulls?state=open&head=${owner}:${branchOf(n)}`))[0], old = !pr && s.pr ? await gh.get(`/pulls/${s.pr}`) : null;
+  if (old && !old.merged) { const was = s.pr; delete s.pr; return ask(gh, n, s, "stop", `PR #${was}을 누가 손으로 닫아서 멈췄어요. 만든 것은 그대로 있어요.`, LABEL.human, { go: "PR을 새로 열어 이어 가려면" }); }
   s.pr = pr ? (await gh.patch(`/pulls/${pr.number}`, { body }), pr.number) : (await gh.post("/pulls", { title: `${card.title} (#${n})`, head: branchOf(n), base: "main", body })).number;
   note(s, `${s.round}번째로 냄: 파일 ${files.length}개, +${s.lines.add} −${s.lines.del} (PR #${s.pr})`);
   await saveState(gh, n, s);

@@ -13,11 +13,15 @@ if (FILE) {
   const answer = (method, p, b) => {
     const is = (re) => re.exec(p);
     let m;
+    if (/^http/.test(p)) return new Response("{}", { status: 404 });   // 다른 저장소
+    const state = readState(w.comments, "me"), pull = { state: "open", merged: false, mergeable: true, head: { sha: state?.sha }, ...w.pull };   // w.pull: 사람이 PR이나 갈래를 손댄 것
     if (method === "GET") {
+      if ((m = is(/^\/issues\?state=(\w+)&labels=([^&]+)/))) return w.issue.state === m[1] && w.labels.includes(decodeURIComponent(m[2])) ? [{ ...w.issue, labels: w.labels.map((name) => ({ name })) }] : [];
+      if (is(/^\/actions\/workflows\/orch\.yml\/runs/)) return { workflow_runs: [] };
       if (is(/^\/issues\/1$/)) return { ...w.issue, labels: w.labels.map((name) => ({ name })) };
       if (is(/^\/issues\/1\/comments/)) return w.comments;
-      if (is(/^\/pulls\?/)) return w.pr ? [{ number: 5 }] : [];
-      if (is(/^\/pulls\/5/)) return { merged: false, mergeable: true, ...w.pulls?.shift() };
+      if (is(/^\/pulls\?/)) return w.pr && pull.state === "open" ? [{ number: 5 }] : [];
+      if (is(/^\/pulls\/5/)) return { ...pull, ...w.pulls?.shift() };
       if (is(/^\/contents\/vercel\.json/)) return { content: Buffer.from(w.vercel ?? '{"git":{"deploymentEnabled":false}}').toString("base64") };
       if (is(/^\/commits\/\w+\/status/)) return { statuses: w.statuses ?? [] };
       if (is(/^\/actions\/runs\?head_sha=/)) return { workflow_runs: [{ id: 1, name: "ci", path: ".github/workflows/ci.yml", status: "queued" }, ...w.deploys ?? []] };
@@ -34,8 +38,12 @@ if (FILE) {
     if (is(/^\/issues\/1\/comments/)) { w.comments.push({ id: w.comments.length + 1, user: me, body: b.body, created_at: new Date().toISOString() }); return w.comments.at(-1); }
     if (is(/^\/issues\/1\/labels$/)) w.labels = [...new Set([...w.labels, ...b.labels])];
     if ((m = is(/^\/issues\/1\/labels\/(.+)/))) w.labels = w.labels.filter((l) => l !== decodeURIComponent(m[1]));
+    if (is(/^\/issues\/1$/)) w.issue = { ...w.issue, ...b };
+    if (is(/^\/pulls\/5$/) && b.state) w.pull = { ...w.pull, state: b.state };
+    if (is(/\/merge$/) && pull.state === "closed") return new Response('{"message":"Pull Request is not mergeable"}', { status: 405 });
+    if (is(/\/merge$/) && pull.head.sha !== b.sha) return new Response('{"message":"Head branch was modified. Review and try the merge again."}', { status: 409 });
     if (is(/\/merge$/)) return w.refuse && (w.times = (w.times ?? Infinity) - 1) >= 0 ? new Response(JSON.stringify({ message: w.refuse }), { status: 405 }) : { sha: "abc" };
-    if (is(/^\/pulls$/)) { w.pr = true; return { number: 5 }; }
+    if (is(/^\/pulls$/)) { w.pr = true; delete w.pull; return { number: 5 }; }
     return {};
   };
   globalThis.fetch = async (url, { method, body }) => {

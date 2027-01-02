@@ -13,10 +13,12 @@ import { MODELS, allow, closed, models, nameOf, remember } from "../switches.mjs
 import { read, weekly } from "../week.mjs";
 import { decideGate } from "../../scripts/orch/gate.mjs";
 import { failures, runners } from "../tests.mjs";
+import { CARD } from "./fixture.mjs";
 
+const ISSUE = { title: "카드", body: CARD };
 const NOW = Date.parse("2026-12-26T07:00:00Z"), WEEK = "초기화 2026-12-31T15:00:00.000Z";
 function fake() {
-  const gh = { log: [], comments: [], async patch() {}, async label(_, add) { gh.log.push(...add); }, async dispatch(i) { gh.log.push(`run ${i.phase}`); },
+  const gh = { log: [], comments: [], async get() { return ISSUE; }, async patch() {}, async label(_, add) { gh.log.push(...add); }, async dispatch(i) { gh.log.push(`run ${i.phase}`); },
     async post(_, b) { gh.comments.push({ id: gh.comments.length + 1, user: { login: "me" }, body: b.body }); return { id: gh.comments.length }; }, say: (n, b) => gh.post("", { body: `🤖 ${b}` }) };
   return gh;
 }

@@ -39,14 +39,14 @@ export async function make() {
     save("work.patch", diff());
     for (const [f, text] of real) fs.writeFileSync(f, text);
     if (done) save("done.json", done);
-    save("result.json", { base, more, spec: specOf(card), ...x, left });
+    save("result.json", { base, more, spec: specOf(card, s), ...x, left });
     return left;
   };
   if (checksCard(answers, s)) {
     const file = ".orch/card-check.json", c = await talk("review", cardCheckPrompt(card, s), file, { minutes: Math.min(PRECHECK, left("make") / 2), wrap: wrapPrompt(file) }), found = readJson(file);
     if (!found) return save("result.json", { ...c, end: c.end === "more" ? "none" : c.end, why: `카드 점검이 안 끝남(${c.why})`, who: company(c.by) });
     more = (found.missing ?? []).slice(0, MOST.more).map(String);
-    if (found.unclear) return save("result.json", { end: "ask", why: String(found.unclear), more, spec: specOf(card) });
+    if (found.unclear) return save("result.json", { end: "ask", why: String(found.unclear), more, spec: specOf(card, s) });
   }
   let prompt = makePrompt(card, { ...s, answers }, { more, conflict, started }), r, t;
   const work = () => left("make") - MINUTES;   // 마지막 시험에 쓸 것은 남겨 둔다
