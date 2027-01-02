@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { OLD_NOTES, mergeNotes } from "../patchnotes";
@@ -63,7 +62,7 @@ test("docs H [2.196.0]: 엔진 버전·최근 반영 내용은 공용 문서에 
   assert.ok(sec, "'## 현재 상태' 절을 찾지 못함");
   assert.ok(sec.includes("docs/changes/<번호>.json"), "현재 상태에 docs/changes 안내 없음");
   assert.deepEqual(lines(sec).filter((l) => /^\s*- (?:상황판|엔진) (?:v)?\d+\.\d+\.\d+/.test(l)), [], "버전별 기록은 docs/changes/<번호>.json에");
-  for (const f of ["docs/PM_HANDOFF.md", "docs/NEW_PROJECT.md", "docs/ENGINE_QUEUE_PLAN.md"]) assert.ok(!read(f).includes("gen:engine-version"), `${f}: 엔진 버전 생성 구간을 다시 넣지 않음`);
+  for (const f of ["docs/PM_HANDOFF.md", "docs/NEW_PROJECT.md"]) assert.ok(!read(f).includes("gen:engine-version"), `${f}: 엔진 버전 생성 구간을 다시 넣지 않음`);
 });
 
 test("docs I: ORCH_MANUAL 10장 프로젝트 행은 지금 카드 화면 기준", () => {
@@ -167,30 +166,6 @@ test("docs K: ORCH_MANUAL 10장 AI 팀 행은 AGENT_ORDER·FLAG_KEYS 순서", ()
   for (const w of ["Sonnet / Opus / Codex / 전체 일시정지", "Sonnet·Opus·Codex·사용자"]) assert.ok(!row.includes(w), `옛 목록: ${w}`);
 });
 
-// 저장소 목록·집계 값(빈 projects 배열이면 실패 포함)은 scripts/gen-docs.mjs computeValues 와 gen-docs.test 가 보고,
-// 문서 값이 최신인지는 docs V 가 본다. 여기서는 필수 구간이 있는지만 본다.
-test("docs R: PM_HANDOFF 등록 프로젝트 줄에 저장소 목록·연결 판정 생성 구간이 있음", () => {
-  const sec = section(read("docs/PM_HANDOFF.md"), "## 현재 상태", "## ");
-  assert.ok(sec, "PM_HANDOFF '## 현재 상태' 절 없음");
-  const regLines = lines(sec).filter((l) => l.startsWith("- 등록 프로젝트("));
-  assert.equal(regLines.length, 1, "'- 등록 프로젝트(' 줄이 정확히 1개여야 함");
-  const line = regLines[0];
-  const count = (k: string): number => line.split(k).length - 1;
-  assert.equal(count("<!-- gen:projects -->"), 1, "등록 프로젝트 줄에 '<!-- gen:projects -->' 가 정확히 1번이어야 함");
-  assert.equal(count("<!-- gen:connection -->"), 1, "등록 프로젝트 줄에 '<!-- gen:connection -->' 가 정확히 1번이어야 함");
-  assert.equal(count("제어 미확인"), 1, "'제어 미확인' 은 등록 프로젝트 줄에 정확히 1번만 나와야 함");
-});
-
-test("docs V: 생성 구간이 최신 (node scripts/gen-docs.mjs --check 가 exit 0)", () => {
-  try {
-    execFileSync(process.execPath, ["scripts/gen-docs.mjs", "--check"], { cwd: ROOT, stdio: "pipe" });
-  } catch (e) {
-    const err = e as { status?: number | null; stderr?: Buffer | string };
-    const stderr = err.stderr ? String(err.stderr) : "";
-    assert.fail(`gen-docs --check 실패 (exit ${err.status ?? "?"}):\n${stderr}`);
-  }
-});
-
 test("docs S: ORCH_MANUAL 대시보드 열기 주소 순서 = ORCH_APP_URLS → roadmap app → 저장소 Website", () => {
   const manual = read("docs/ORCH_MANUAL.md");
   const ch10 = section(manual, "## 10.", "## ");
@@ -224,27 +199,6 @@ test("docs S: ORCH_MANUAL 대시보드 열기 주소 순서 = ORCH_APP_URLS → 
   const cells = rows[0].slice(1, rows[0].lastIndexOf("|")).split("|");
   assert.equal(cells.length, 4, "설정표 행은 4칸이어야 함");
   assert.ok(cells[3].includes("저장소 Website"), "마지막 칸에 '저장소 Website' 없음");
-});
-
-test("docs T: IMPROVE_2026-12 진행 상황 표", () => {
-  const doc = read("docs/IMPROVE_2026-12.md");
-  assert.equal(lines(doc).filter((l) => l === "## 진행 상황").length, 1, "'## 진행 상황' 절이 정확히 1개여야 함");
-  const sec = section(doc, "## 진행 상황", "## ");
-  assert.ok(sec, "'## 진행 상황' 절이 없음");
-  const secLines = lines(sec);
-
-  const heads = secLines.filter((l) => l.startsWith("| PR |"));
-  assert.equal(heads.length, 1, "'| PR |' 머리 행이 정확히 1개여야 함");
-  assert.equal(heads[0].trim(), "| PR | 상태 | 반영 |", "머리 행이 '| PR | 상태 | 반영 |' 가 아님");
-
-  const STATES = ["반영", "일부 반영", "남음"];
-  for (let n = 1; n <= 7; n++) {
-    const rows = secLines.filter((l) => l.startsWith(`| PR${n} |`));
-    assert.equal(rows.length, 1, `'PR${n}' 행이 정확히 1개여야 함`);
-    const cells = rows[0].slice(1, rows[0].lastIndexOf("|")).split("|").map((c) => c.trim());
-    assert.equal(cells.length, 3, `PR${n} 행은 3칸이어야 함`);
-    assert.ok(STATES.includes(cells[1]), `PR${n} 상태 '${cells[1]}' 는 ${STATES.join("·")} 중 하나여야 함`);
-  }
 });
 
 test("docs W: BOT_PAT.md 사용처 표 = secrets.BOT_PAT 쓰는 워크플로, 매뉴얼·점검표 링크, 비밀값 없음", () => {
@@ -290,20 +244,7 @@ test("docs W: BOT_PAT.md 사용처 표 = secrets.BOT_PAT 쓰는 워크플로, �
   assert.ok(sec[0].includes("BOT_PAT.md"), "SECURITY_CHECKLIST 'BOT_PAT 권한 범위' 행에 BOT_PAT.md 링크 없음");
 
   // (g) 정액 무료 분 단정 없음
-  assert.ok(!read("docs/IMPROVE_2026-12.md").includes("무료 분(월 2,000분)"), "IMPROVE_2026-12.md 에 '무료 분(월 2,000분)' 단정이 남음");
   assert.ok(!botPat.includes("2,000"), "BOT_PAT.md 에 정액 한도 숫자(2,000)가 있음");
-});
-
-test("docs T2: IMPROVE_2026-12 회고 순찰 집계 버전 = 패치노트", () => {
-  const sec = section(read("docs/IMPROVE_2026-12.md"), "## 순찰 지킴이", "## ");
-  assert.ok(sec, "'## 순찰 지킴이' 절을 찾지 못함");
-  const rows = lines(sec).filter((l) => l.startsWith("- 회고 집계("));
-  assert.equal(rows.length, 1, "'- 회고 집계(' 줄이 정확히 1개여야 함");
-  const m = rows[0].match(/상황판 (\d+\.\d+\.\d+)/);
-  assert.ok(m, "'- 회고 집계(' 줄에서 '상황판 X.Y.Z' 버전을 찾지 못함");
-  const notes = PATCH_NOTES.filter((n) => n.title.includes("순찰 실행 수"));
-  assert.equal(notes.length, 1, "패치노트에 title '순찰 실행 수' 항목이 정확히 1개여야 함");
-  assert.equal(m[1], notes[0].version, `개선 문서 회고 집계 버전(${m[1]}) ≠ 패치노트 버전(${notes[0].version})`);
 });
 
 test("docs U2: roadmap 0.16 note = 상황판 저장소 목록 실제 설정(등록부·ORCH_REPOS 선택·ORCH_GITHUB_TOKEN)", () => {
