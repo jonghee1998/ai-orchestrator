@@ -38,16 +38,18 @@ export function meter() {
 
 const plus = (l) => l.reduce((a, b) => ({ cost: a.cost + (b.cost ?? 0), tokens: a.tokens + (b.tokens ?? 0), week: b.week ?? a.week }), { cost: 0, tokens: 0, week: null });
 const runs = [], spentIn = (dir) => path.join(dir, "spent.json");
-/** 이 자리에서 쓴 것 모두를 적어 둔다. */
-export function keep(m, dir = OUT) {
+/** 이 자리에서 쓴 것 모두를, 어느 실행의 것인지와 함께 적어 둔다. */
+export function keep(m, dir = OUT, { GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: time, GITHUB_JOB: job } = process.env) {
   if (!runs.includes(m)) runs.push(m);
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(spentIn(dir), JSON.stringify(plus(runs.map((r) => r.total()))));
+  fs.writeFileSync(spentIn(dir), JSON.stringify({ ...plus(runs.map((r) => r.total())), id: `${run}.${time}.${job}` }));
 }
-/** 앞 자리가 적어 둔 것을 카드에 더한다. → 그때 본 이번 주 사용량 */
+/** 앞 자리가 적어 둔 것을 카드에 더한다. 한 번 더한 것(s.paid)은 다시 안 더한다: 받는 자리가 끊겨 다시 돌면 같은 것을 또 받는다. → 그때 본 이번 주 사용량 */
 export function pay(s, dir = OUT) {
-  const file = spentIn(dir), { week, ...sum } = plus([s, ...(fs.existsSync(file) ? [JSON.parse(fs.readFileSync(file, "utf8"))] : [])]);
-  Object.assign(s, sum);
+  const file = spentIn(dir);
+  if (!fs.existsSync(file)) return null;
+  const spent = JSON.parse(fs.readFileSync(file, "utf8")), { week, ...sum } = plus([s, spent]);
+  if (s.paid !== spent.id) Object.assign(s, sum, { paid: spent.id });
   return week;
 }
 

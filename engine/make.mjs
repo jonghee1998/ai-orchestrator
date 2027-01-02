@@ -9,8 +9,8 @@ import { OUTSIDE, gate, git, lay, readJson } from "./gate.mjs";
 import { MINUTES } from "./tests.mjs";
 import { company } from "./switches.mjs";
 import { ADDED, hideLines, scan } from "./secrets.mjs";
-import { branchOf, did } from "./state.mjs";
-import { n, save, load, answersOf, checksCard, specOf } from "./seat.mjs";
+import { branchOf, did, specOf } from "./state.mjs";
+import { n, save, load, answersOf, checksCard } from "./seat.mjs";
 
 export async function make() {
   const { card, state: s } = await load(github(), "make");

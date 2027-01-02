@@ -3,7 +3,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-import { LABEL, idle, readState } from "./state.mjs";
+import { LABEL, ended, idle, readState } from "./state.mjs";
 
 /**
  * → { run, wait }: "저장소 #번호"들. all(주소) = GitHub 목록을 끝까지 읽은 것.
@@ -15,7 +15,7 @@ export function active(repos, all) {
     const open = new Set(Object.values(LABEL).flatMap((l) => all(`repos/${repo}/issues?state=open&labels=${encodeURIComponent(l)}`)).filter((i) => !i.pull_request).map((i) => i.number));
     for (const n of open) {
       const s = readState(all(`repos/${repo}/issues/${n}/comments?`), repo.split("/")[0]);
-      if (s && !["done", "cancelled"].includes(s.phase)) out[idle(s) ? "wait" : "run"].push(`${repo} #${n}`);
+      if (s && !ended(s)) out[idle(s) ? "wait" : "run"].push(`${repo} #${n}`);
     }
   }
   return out;

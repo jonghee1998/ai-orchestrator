@@ -43,6 +43,8 @@ test("비용: 토큰으로 셈해, 도중에 끊겨도 그때까지 쓴 것이 �
   m.add(week(0.531)); keep(m, dir);
   const s = { cost: 1, tokens: 5 }; assert.deepEqual(pay(s, dir), { pct: 53.1, resetsAt: NOW + 9e8 });   // 4×0.001 + 0.2 + 20×0.01 + 2 + 10×0.001
   assert.equal(s.cost.toFixed(3), "3.414"); assert.equal(s.tokens, 2_012_005);
+  assert.ok(pay(s, dir)); assert.equal(s.tokens, 2_012_005);   // 받는 자리가 끊겨 다시 돌아도 같은 것은 한 번만
+  keep(m, dir, { GITHUB_RUN_ID: "2", GITHUB_RUN_ATTEMPT: "1", GITHUB_JOB: "make" }); pay(s, dir); assert.equal(s.tokens, 4_024_005);   // 같은 만큼 썼어도 다른 실행이면 더한다
 });
 test("값 표가 상황판의 것과 같다(옛 엔진을 지울 때 하나로)", () => {
   for (const [k, [i, o, r, w]] of Object.entries(PRICE)) { const p = OLD[k]; assert.deepEqual([i, w, r, o], [p.in, p.cw, p.cr, p.out]); }

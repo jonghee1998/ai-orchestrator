@@ -9,7 +9,7 @@ import { raise } from "./gate.mjs";
 import { paused } from "./switches.mjs";
 import { hide } from "./secrets.mjs";
 import { halted, wake } from "./desk.mjs";
-import { did, hear, name, note, readState, turn, unmake } from "./state.mjs";
+import { did, hear, note, readState, since, turn, unmake } from "./state.mjs";
 
 export const n = Number(process.env.ISSUE || 0), owner = process.env.GITHUB_REPOSITORY_OWNER;
 export const out = (o, to = process.env.GITHUB_OUTPUT) => { for (const [k, v] of Object.entries(o)) { console.log(`${k}=${v}`); if (to) fs.appendFileSync(to, `${k}=${v}\n`); } };
@@ -26,15 +26,14 @@ export async function load(gh, seat) {
   return { issue, card, comments, state, labels, stopped: !turn(state, seat) || !!halted({ labels, open: issue.state === "open", state }) || paused() };
 }
 export const answersOf = (card, s) => raise(card.answers, { answers: s?.answers });
-/** 바라시는 것의 이름: 명세 글과, 댓글로 하신 말씀. 만드는 자리가 읽은 것을 상태(spec)에 적어 둔다: 만든 것과, 만들기 전에 더한 예(more)가 어느 명세의 것인지 안다. */
-export const specOf = (s) => `${s.card}.${name(s.said)}`;
 /** 지금 명세와 댓글(at = load가 읽은 것)을 마저 읽고, 만든 뒤에 바뀌었으면 다 만들었다는 것을, 명세가 바뀌었으면 더한 예까지 없는 것으로 한다. 합친 뒤에는 안 본다: 그때의 말씀은 여쭌 것의 답으로만 읽는다. → 바뀌었나 */
 export function renew(at, s) {
   if (s.merged) return false;
   hear(s, at, owner);
-  if (!s.spec || s.spec === specOf(s)) return false;
+  const what = since(s);
+  if (!what) return false;
   unmake(s);
-  if (s.spec.split(".")[0] !== s.card) delete s.more;
+  if (what === "card") delete s.more;
   return true;
 }
 /** 만든 뒤에 명세나 말씀이 바뀌었으면 검수하거나 합치는 대신 다시 만들러 보낸다. → 보냈나 */

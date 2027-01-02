@@ -36,6 +36,7 @@ export async function settle() {
   if (need && !findings.length) mark(s, "review");
   if (need) note(s, findings.length ? `검수에서 ${findings.length}개로 돌아옴: ${[...new Set(findings.map((f) => f.kind))].join(", ")} · ${verdict.by}` : `검수 통과 · ${verdict.by}`);
   if (!findings.length && await remake(gh, first, s)) return;   // 다시 만들 것이면 자동 검사를 기다리지 않는다
+  if (need && !findings.length) await saveState(gh, n, s);   // 기다리는 동안 멈추거나 끊겨도 통과한 검수는 남는다
   const ci = await waitCi(gh, s, findings.length ? 0 : end), failed = ci.ok === false;   // 돌려보낼 것이 있으면 자동 검사를 기다리지 않는다
   if (findings.length && ci.open && ci.run) await gh.stop(ci.run).catch(() => null);
   if (!findings.length && ci.moved) return moved(gh, s);

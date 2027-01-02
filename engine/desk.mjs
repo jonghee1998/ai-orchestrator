@@ -4,7 +4,7 @@ import { WORKFLOW } from "./gh.mjs";
 import { goOn } from "./next.mjs";
 import { route } from "./scope.mjs";
 import { closed, paused } from "./switches.mjs";
-import { LABEL, ask, branchOf, hear, newState, note, mark, pause, readState, resume, saveState, tell } from "./state.mjs";
+import { LABEL, ask, branchOf, ended, hear, newState, note, mark, pause, readState, resume, saveState, since, tell } from "./state.mjs";
 
 const runName = /^card #(\d+) /;
 export const LOST_MS = 4 * 60_000;   // 깨운 실행이 목록에 보이기까지 기다려 주는 시간
@@ -71,7 +71,7 @@ const stopRuns = (gh, c) => Promise.all((c.active ?? []).map((r) => gh.stop(r.id
 
 export const ACTS = {
   async start(gh, c, { now }) {
-    const s = !c.state || ["done", "cancelled"].includes(c.state.phase) ? { ...newState(now), ...(c.state && Object.fromEntries(["comment", "heard", "said", "old", "card"].map((k) => [k, c.state[k]]))) } : c.state;   // 다시 연 카드는 처음부터. 하신 말씀만 이어받는다
+    const s = !c.state || ended(c.state) ? { ...newState(now), ...(c.state && Object.fromEntries(["comment", "heard", "said", "old", "card"].map((k) => [k, c.state[k]]))) } : c.state;   // 다시 연 카드는 처음부터. 하신 말씀만 이어받는다
     if (!await fit(gh, c.n, s, c.issue)) return;   // 잠겨 있어도 고칠 곳은 먼저 알린다
     const why = await closed(gh, process.env, now);
     if (why) {   // 라벨은 그대로 두어, 풀리면 다음에 깨어날 때 저절로 시작한다
@@ -84,8 +84,8 @@ export const ACTS = {
   async answer(gh, c, { owner, now }) {
     const s = c.state, { kind, what, then } = s.ask, heard = hear(s, { card: parseCard(c.issue.title, c.issue.body).card, comments: await gh.all(`/issues/${c.n}/comments`) }, owner), said = heard || what;   // 라벨을 본 뒤에 다시 읽는다: 라벨보다 먼저 적으신 말씀을 놓치지 않게. AI가 물은 것에 이어 가라고만 하셔도 답이다
     resume(s, now);
-    if (said && !heard && s.spec?.split(".")[0] === s.card) tell(s, `${what}\n→ 이대로 이어 간다`);   // 물은 AI가 읽은 명세를 그 뒤에 고치셨으면 그것이 답이다
-    if (said) { s.findings = []; for (const k of ["seen", "merged", "again"]) delete s[k]; }   // 뜻이 달라졌으니 같은 코드라도 다시 본다. 합친 뒤의 답이면 새 main에서 새로 만든다
+    if (said && !heard && since(s) !== "card") tell(s, `${what}\n→ 이대로 이어 간다`);   // 물은 AI가 읽은 명세를 그 뒤에 고치셨으면 그것이 답이다
+    if (said) { s.findings = []; for (const k of ["merged", "again"]) delete s[k]; }   // 합친 뒤의 답이면 새 main에서 새로 만든다. 앞서 만든 것이 이 답으로 만든 것이 아님은 다음 자리가 안다(seat.mjs의 renew)
     if (kind === "before") s.ok.before = true;   // 코드가 아니라 카드에 대한 답
     if (kind === "rise") s.ok.rise = s.answers;   // 여쭌 그 답까지만. 뒤에 또 바뀌면 다시 여쭙는다
     if (kind === "final" && !said) mark(s, "final");   // 보신 그 코드에만

@@ -83,7 +83,7 @@ export function world({ body, files, state }) {
       fs.writeFileSync(at("bin", "claude"), `#!${process.execPath}\nconst fs = require("fs"), n = fs.existsSync("${at("ai.n")}") ? +fs.readFileSync("${at("ai.n")}", "utf8") : 0;\nfs.writeFileSync("${at("ai.n")}", String(n + 1));\neval(JSON.parse(fs.readFileSync("${at("ai.json")}", "utf8"))[n] ?? "");\nconsole.log(JSON.stringify({ type: "result", is_error: false, session_id: "s" }));\n`, { mode: 0o755 });
       const r = spawnSync(process.execPath, ["--import", fileURLToPath(import.meta.url), fileURLToPath(new URL("../main.mjs", import.meta.url)), name], {
         cwd, encoding: "utf8", timeout: 60_000,
-        env: { PATH: `${at("bin")}:${process.env.PATH}`, HOME: dir, GIT_CONFIG_GLOBAL: at("gitconfig"), RUNNER_TEMP: at("tmp"), GITHUB_OUTPUT: out, GITHUB_REPOSITORY: "me/r", GITHUB_REPOSITORY_OWNER: "me", ISSUE: "1", BOT_PAT: "x", READ_TOKEN: "x", FAKE_HUB: hub, ...env },
+        env: { PATH: `${at("bin")}:${process.env.PATH}`, HOME: dir, GIT_CONFIG_GLOBAL: at("gitconfig"), RUNNER_TEMP: at("tmp"), GITHUB_OUTPUT: out, GITHUB_REPOSITORY: "me/r", GITHUB_REPOSITORY_OWNER: "me", ISSUE: "1", BOT_PAT: "x", READ_TOKEN: "x", FAKE_HUB: hub, GITHUB_RUN_ID: String(jobs), GITHUB_RUN_ATTEMPT: "1", GITHUB_JOB: name, ...env },
       });
       const outputs = Object.fromEntries((fs.existsSync(out) ? fs.readFileSync(out, "utf8") : "").split("\n").filter(Boolean).map((l) => l.split(/=(.*)/s)));
       return { ok: r.status === 0, text: `${r.stdout}\n${r.stderr}`, out: outputs, calls: fs.existsSync(at("ai.n")) ? Number(fs.readFileSync(at("ai.n"), "utf8")) : 0 };

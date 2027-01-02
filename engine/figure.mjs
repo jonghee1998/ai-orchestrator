@@ -154,7 +154,7 @@ function common() {
   const seats = Object.keys(SEATS);
   return {
     time: { name: "시간 제한", sub: "넘으면 저장하고 이어서", by: APP,
-      rules: [`구현: 한 번에 최대 ${time(JOB.make)}`, `독립 검수: 한 번에 최대 ${time(JOB.review)}`, `관련 테스트: 최대 ${time(MINUTES)}`, `CI 결과 대기: 한 번에 최대 ${time(CI_WAIT)}`, "시간이 넘거나 실행이 끊겨도 실패로 치지 않고, 남긴 데부터 이어서 진행", `각 제한의 마지막 ${time(SAVE)}은 저장에 사용`, `한 번에 하는 동작은 ${seats.map((k) => `${DESKS[k][0]} ${MODES[k].turns}번`).join(", ")}까지. 넘으면 같은 대화를 이어서 진행`, `${patrol()}분마다 멈춘 작업을 찾아 이어서 진행. 시작한 실행이 ${time(LOST_MS / 60_000)} 넘게 안 보이면 다시 실행`, ...Object.values(AGAIN)] },
+      rules: [`구현: 한 번에 최대 ${time(JOB.make)}`, `독립 검수: 한 번에 최대 ${time(JOB.review)}`, `관련 테스트: 최대 ${time(MINUTES)}`, `CI 결과 대기: 한 번에 최대 ${time(CI_WAIT)}`, "시간이 넘거나 실행이 끊겨도 실패로 치지 않고, 남긴 데부터 이어서 진행. 통과한 검수는 다시 하지 않음", `각 제한의 마지막 ${time(SAVE)}은 저장에 사용`, `한 번에 하는 동작은 ${seats.map((k) => `${DESKS[k][0]} ${MODES[k].turns}번`).join(", ")}까지. 넘으면 같은 대화를 이어서 진행`, `${patrol()}분마다 멈춘 작업을 찾아 이어서 진행. 시작한 실행이 ${time(LOST_MS / 60_000)} 넘게 안 보이면 다시 실행`, ...Object.values(AGAIN)] },
     limit: { name: "사용량 한도", sub: "풀리면 이어서 진행", by: APP,
       rules: ["검수 도중 Codex 한도가 차면 Claude가 그 검수를 처음부터 이어받음. 누가 검수했는지 작업 기록에 표시", "Claude 한도는 풀리면 멈춘 단계부터 이어서 진행", "한도를 기다리는 것은 실패로 치지 않음", "주간 사용량이 상황판에서 정한 잠금에 닿으면 새 작업을 시작하지 않음", "잠금 전에 시작한 작업은 끝까지 진행", `이번 주 잠금을 정하지 않으면 ${CAP}%`, "사용량을 읽지 못하면 잠그지 않음"] },
     stall: { name: "진전 없음", sub: "멈추고 질문", by: APP, asks: ["stuck", "big"],

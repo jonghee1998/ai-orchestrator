@@ -11,6 +11,8 @@ export const PHASES = ["make", "check", "settle", "ask", "done", "cancelled"];
 /** 자리마다 도는 단계. 그 단계가 아니거나 쉬는 중(held)인 작업은 누가 옛 실행을 다시 돌려도 나아가지 않는다. */
 const TURN = { make: ["make"], publish: ["make"], recheck: ["check"], review: ["check"], settle: ["check", "settle"] };
 export const turn = (s, seat) => TURN[seat].includes(s?.phase) && !s.held;
+/** 다 끝난 카드인가(합쳐서든 그만두어서든). */
+export const ended = (s) => ["done", "cancelled"].includes(s.phase);
 export const newState = (now) => ({ v: 1, phase: "make", round: 1, t0: now, waited: 0, cost: 0, ok: {}, log: [], heard: 0 });
 
 /** 엔진이 쓴 댓글만 믿는다(공개 저장소라 누구나 같은 모양의 댓글을 달 수 있다). */
@@ -29,16 +31,20 @@ export const name = (text) => createHash("sha256").update(text ?? "").digest("he
  * 말씀과 명세가 다르면 나중 것이 맞다: 말씀(said)은 명세를 이기고, 그 뒤에 명세를 고치시면 앞의 말씀은 지난 말씀(old)이 되어 명세에 진다.
  */
 export function hear(s, { card, comments }, owner) {
-  const since = s.heard ?? s.comment ?? 0, now = name(card.text);
+  const last = s.heard ?? s.comment ?? 0, now = name(card.text);
   if (s.card && s.card !== now && s.said) { s.old = join(s.old, s.said); delete s.said; }
   s.card = now;
-  const fresh = comments.filter((c) => c.id > since && c.user?.login === owner && !/^<!--|^🤖/.test(c.body)), text = fresh.map((c) => c.body.trim()).join("\n\n").slice(0, 6000);
-  s.heard = Math.max(since, ...fresh.map((c) => c.id));
+  const fresh = comments.filter((c) => c.id > last && c.user?.login === owner && !/^<!--|^🤖/.test(c.body)), text = fresh.map((c) => c.body.trim()).join("\n\n").slice(0, 6000);
+  s.heard = Math.max(last, ...fresh.map((c) => c.id));
   if (text) tell(s, text);
   return text;
 }
 const join = (...l) => l.filter(Boolean).join("\n\n").slice(-6000);
 export const tell = (s, text) => { s.said = join(s.said, text); };
+/** 바라시는 것의 이름: 명세 글과, 댓글로 하신 말씀. 만드는 자리가 읽은 것을 상태(spec)에 적어 둔다: 만든 것과, 만들기 전에 더한 예(more)가 어느 명세의 것인지 안다. */
+export const specOf = (s) => `${s.card}.${name(s.said)}`;
+/** 만든 AI가 읽은 뒤에 달라진 것: 명세면 "card", 말씀뿐이면 "said", 그대로면 null. 견주는 곳은 여기뿐이다. */
+export const since = (s) => (!s.spec || s.spec === specOf(s) ? null : s.spec.startsWith(`${s.card}.`) ? "said" : "card");
 
 export const min = (ms) => Math.round(ms / 6000) / 10;
 /** 일하지 않고 기다리기 시작한 때: 멈춤·한도·잠금(held)이나 물음(ask). 기다린 시간은 아래 셋만 다룬다. */

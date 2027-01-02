@@ -158,7 +158,7 @@ test("그사이 main과 겹치면 겹친 채로 남기고, 이어서 풀게 한�
 });
 test("AI가 돈 뒤에는 그때 본 이번 주 사용량을 적는다", () => {
   const w = world({ ...START, state: at({ phase: "settle", sha: "x", code: "x", pr: 5, done: DONE, lines: {} }) }), out = path.join(w.dir, "tmp", "out");
-  fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, "spent.json"), JSON.stringify({ cost: 1.5, tokens: 10, week: { pct: 54, resetsAt: Date.now() + 9e7 } }));
+  fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, "spent.json"), JSON.stringify({ id: "1.1.review", cost: 1.5, tokens: 10, week: { pct: 54, resetsAt: Date.now() + 9e7 } }));
   assert.ok(w.step("settle", { env: { PHASE: "check" } }).ok);
   assert.ok(w.hub.log.includes("PATCH /labels/orch%3Aclaude-week")); assert.equal(w.state.cost, 1.5); assert.equal(w.state.week, undefined);
 });
@@ -377,6 +377,16 @@ test("댓글은 언제 다시든 다음 자리가 읽는다: 만든 뒤면 다�
 test("자동 검사를 기다리는 사이에 다신 댓글도 합치기 전에 읽는다", () => {
   const x = cut().built(); x.w.set({ late: { on: "ci\\.yml/runs", skip: 0, set: { say: [{ id: 950, user: { login: "me" }, body: "이름도 바꿔 주세요" }] } } });
   assert.equal(x.settle(), "make"); assert.ok(!x.merged()); assert.match(SAID(x), /이름도/); assert.equal(x.make(make(GOODS)), 1); x.review(); assert.equal(x.settle(), "done");
+});
+test("검수를 통과한 뒤 자동 검사를 기다리다 멈추거나 끊겨도 검수를 다시 하지 않고, 쓴 돈도 한 번만 센다", () => {
+  for (const halted of [true, false]) {
+    const x = cut().built(), { w } = x; w.leave("spent.json", { id: "7.1.review", cost: 1.5, tokens: 10, week: null });
+    w.set({ slow: true, late: { on: "ci\\.yml/runs", skip: 0, set: { slow: false, labels: ["orch:run", "orch:human"] } } }); x.settle(); assert.ok(!x.merged()); assert.equal(w.state.cost, 1.5);
+    if (halted) { x.desk(); assert.equal(x.desk(["orch:go"]), "check"); w.clear(); assert.equal(x.must(w.step("publish", { env: { PHASE: "check" } })).out.review, "false"); }
+    else w.set({ labels: ["orch:run"] });   // 끊긴 그 자리만 다시 돌면 앞 자리가 남긴 것을 또 받는다
+    assert.equal(x.settle(), "done"); assert.ok(x.merged()); assert.equal(w.state.cost, 1.5);
+    w.leave("spent.json", { id: "7.1.review", cost: 1.5, tokens: 10, week: null }); w.turn({ phase: "settle" }); w.set({ issue: { ...w.hub.issue, state: "open" } }); assert.equal(x.settle(), "done"); assert.equal(w.state.cost, 1.5, "합친 뒤에 끊긴 것도");
+  }
 });
 test("말씀과 명세가 다르면 나중 것이 맞다고 AI에게 말한다. 다시 연 작업도 같다", () => {
   const text = (x) => { const { card } = parseCard("카드", x.w.hub.issue.body); return [makePrompt(card, x.w.state), reviewPrompt(card, x.w.state, [1], { base: "x" })]; };
