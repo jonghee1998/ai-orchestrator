@@ -206,6 +206,14 @@ test("고치러 와서 아무것도 안 바꿨으면 같은 코드를 또 검수
   const y = back({ fails: [], findings: [{ kind: "적은 것", text: "'그대로'인 예를 하나 돌려 적어 주세요" }] }); y.step("make", { ai: [done] }); assert.equal(y.out("result.json").end, "done");   // 적는 것만 모자라 온 것이면 코드는 그대로여도 된다
   const x = back(); x.step("make", { ai: [write("src/add.mjs", `${GOOD}// 2\n`) + done] }); assert.equal(x.out("result.json").end, "done");
 });
+test("AI가 물은 것에 명세를 고쳐 답하시면, 물음대로 이어 가라는 말로 읽지 않는다", () => {
+  const ask = [write(".orch/done.json", JSON.stringify({ ...DONE, stop: "색은 파랑으로 할까요?" }))];
+  for (const early of [false, true]) {   // 물은 뒤에, 그리고 AI가 묻는 동안에 고침
+    const x = cut(), fix = () => x.edit("진하게", "빨강으로"); x.make(ask, early ? fix : () => {}); assert.equal(x.asked(), "stop"); if (!early) fix();
+    assert.equal(x.desk(["orch:go"]), "make"); assert.equal(SAID(x), ""); x.w.clear(); assert.equal(x.make(make(GOODS)), 1); x.review(); assert.equal(x.settle(), "done");
+  }
+  const x = cut(); x.make(ask); x.edit("진하게", "빨강으로"); x.tell(); x.desk(["orch:go"]); assert.equal(SAID(x), "이름도 바꿔 주세요");
+});
 test("AI가 물은 것에 이어 가라고만 하셔도, 다음 AI는 무엇에 대한 답인지 안다", async () => {
   const w = world(START); w.step("make", { ai: [write(".orch/done.json", JSON.stringify({ ...DONE, stop: "색은 파랑으로 할까요?" }))] }); w.step("publish", { env: { PHASE: "make" } });
   assert.deepEqual([w.state.phase, w.state.ask.kind, w.state.ask.what], ["ask", "stop", "색은 파랑으로 할까요?"]);
@@ -352,7 +360,7 @@ function cut(o = {}) {
       const d = fs.mkdtempSync(path.join(w.dir, "hand-")), g = (...a) => execFileSync("git", ["-c", "user.name=h", "-c", "user.email=h@h", ...a], { cwd: d, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
       g("clone", "-q", "-b", "orch/card-1", path.join(w.dir, "origin"), ".");
       if (file) { fs.writeFileSync(path.join(d, file), text); g("commit", "-qam", "손"); } else g("merge", "-q", "--no-ff", "-m", "Merge", "origin/main");
-      g("push", "-q"); w.set({ pull: { head: { sha: g("rev-parse", "HEAD") } } });
+      g("push", "-q");
     },
   });
 }
@@ -367,7 +375,7 @@ test("댓글은 언제 다시든 다음 자리가 읽는다: 만든 뒤면 다�
   x = cut().built(); assert.equal(x.settle(), "done"); x.w.set({ issue: { ...x.w.hub.issue, state: "open" } }); x.tell(); x.w.git("origin", "branch", "-qD", "orch/card-1"); x.desk(["orch:go", "orch:done"]); assert.ok(!x.w.hub.labels.includes("orch:done")); x.w.clear(); x.make(make(put("1", "b + a"))); assert.match(SAID(x), /이름도/, "끝난 것을 다시 여심");
 });
 test("자동 검사를 기다리는 사이에 다신 댓글도 합치기 전에 읽는다", () => {
-  const x = cut().built(); x.w.set({ late: { id: 950, user: { login: "me" }, body: "이름도 바꿔 주세요", created_at: new Date().toISOString() } });
+  const x = cut().built(); x.w.set({ late: { on: "ci\\.yml/runs", skip: 0, set: { say: [{ id: 950, user: { login: "me" }, body: "이름도 바꿔 주세요" }] } } });
   assert.equal(x.settle(), "make"); assert.ok(!x.merged()); assert.match(SAID(x), /이름도/); assert.equal(x.make(make(GOODS)), 1); x.review(); assert.equal(x.settle(), "done");
 });
 test("말씀과 명세가 다르면 나중 것이 맞다고 AI에게 말한다. 다시 연 작업도 같다", () => {

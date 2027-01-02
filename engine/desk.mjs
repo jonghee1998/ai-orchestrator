@@ -84,7 +84,7 @@ export const ACTS = {
   async answer(gh, c, { owner, now }) {
     const s = c.state, { kind, what, then } = s.ask, heard = hear(s, { card: parseCard(c.issue.title, c.issue.body).card, comments: await gh.all(`/issues/${c.n}/comments`) }, owner), said = heard || what;   // 라벨을 본 뒤에 다시 읽는다: 라벨보다 먼저 적으신 말씀을 놓치지 않게. AI가 물은 것에 이어 가라고만 하셔도 답이다
     resume(s, now);
-    if (said && !heard) tell(s, `${what}\n→ 이대로 이어 간다`);
+    if (said && !heard && s.spec?.split(".")[0] === s.card) tell(s, `${what}\n→ 이대로 이어 간다`);   // 물은 AI가 읽은 명세를 그 뒤에 고치셨으면 그것이 답이다
     if (said) { s.findings = []; for (const k of ["seen", "merged", "again"]) delete s[k]; }   // 뜻이 달라졌으니 같은 코드라도 다시 본다. 합친 뒤의 답이면 새 main에서 새로 만든다
     if (kind === "before") s.ok.before = true;   // 코드가 아니라 카드에 대한 답
     if (kind === "rise") s.ok.rise = s.answers;   // 여쭌 그 답까지만. 뒤에 또 바뀌면 다시 여쭙는다

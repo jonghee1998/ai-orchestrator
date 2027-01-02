@@ -8,13 +8,15 @@ import { fileURLToPath } from "node:url";
 import { render, readState } from "../state.mjs";
 
 const FILE = process.env.FAKE_HUB, me = { login: "me" };
+const tip = () => { try { return execFileSync("git", ["rev-parse", "-q", "--verify", "orch/card-1"], { cwd: path.join(path.dirname(FILE), "origin"), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return null; } };   // PR의 끝은 갈래의 끝이다
 if (FILE) {
   const w = JSON.parse(fs.readFileSync(FILE, "utf8"));
   const answer = (method, p, b) => {
     const is = (re) => re.exec(p);
     let m;
     if (/^http/.test(p)) return new Response("{}", { status: 404 });   // 다른 저장소
-    const state = readState(w.comments, "me"), pull = { state: "open", merged: false, mergeable: true, head: { sha: state?.sha }, ...w.pull };   // w.pull: 사람이 PR이나 갈래를 손댄 것
+    if (w.late && new RegExp(w.late.on).test(`${method} ${p}`) && !w.late.skip--) { const { say = [], ...set } = w.late.set; delete w.late; Object.assign(w, set); w.comments.push(...say); }   // 자리가 도는 도중에 끼어든 것: on에 맞는 주소를 (skip번 지나) 읽는 순간
+    const state = readState(w.comments, "me"), pull = { state: "open", merged: false, mergeable: true, head: { sha: tip() ?? state?.sha }, ...w.pull };   // w.pull: 사람이 PR을 손댄 것
     if (method === "GET") {
       if ((m = is(/^\/issues\?state=(\w+)&labels=([^&]+)/))) return w.issue.state === m[1] && w.labels.includes(decodeURIComponent(m[2])) ? [{ ...w.issue, labels: w.labels.map((name) => ({ name })) }] : [];
       if (is(/^\/actions\/workflows\/orch\.yml\/runs/)) return { workflow_runs: [] };
@@ -27,7 +29,6 @@ if (FILE) {
       if (is(/^\/actions\/runs\?head_sha=/)) return { workflow_runs: [{ id: 1, name: "ci", path: ".github/workflows/ci.yml", status: "queued" }, ...w.deploys ?? []] };
       if (is(/^\/actions\/workflows\/3\/runs/)) return { workflow_runs: w.newer ?? [] };
       if (is(/^\/actions\/workflows\/ci\.yml\/runs\?branch=main/)) return { workflow_runs: [] };
-      if (is(/^\/actions\/workflows\/ci\.yml\/runs/) && w.late) { w.comments.push(w.late); delete w.late; }   // 자동 검사를 기다리는 사이에 달린 댓글
       if (is(/^\/actions\/workflows\/ci\.yml\/runs/)) return { workflow_runs: w.norun ? [] : [{ id: 9, status: "completed", ...(w.slow && { status: "in_progress" }), conclusion: w.cut ? "cancelled" : w.ci ? "failure" : "success" }] };
       if (is(/^\/actions\/runs\/9\/jobs/)) return { jobs: w.cut ? [{ id: 0, name: "test", conclusion: "cancelled", completed_at: "2026-01-01T00:00:00Z" }] : Object.keys(w.ci ?? {}).map((name, id) => ({ id, name, conclusion: "failure", completed_at: "2026-01-01T00:00:00Z" })) };
       if ((m = is(/^\/actions\/jobs\/(\d+)\/logs/))) return Object.values(w.ci)[m[1]];
