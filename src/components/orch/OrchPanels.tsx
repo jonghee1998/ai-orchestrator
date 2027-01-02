@@ -96,9 +96,9 @@ function AgentWork({ it, agent }: { it: AgentItem; agent: AgentId }) {
 }
 
 /** AI 팀 탭 맨 위: 지금 어떤 AI가 어떤 일을 맡고 있는지 (엔진과 같은 규칙으로 화면에서 계산). 프로젝트별로 묶고 이름은 저장소 이름 그대로 쓴다. 일이 없는 프로젝트도 '쉬는 중'으로 보이고, 쉬는 AI는 한 줄로 모은다. */
-function ActiveAgentsCard({ repos }: { repos: RepoView[] }) {
+function ActiveAgentsCard({ repos, codexOut }: { repos: RepoView[]; codexOut: boolean }) {
   const rows = activeAgents(repos.flatMap((v) => v.runs), Object.fromEntries(repos.map((v) => [v.repo, v.switches])),
-    repos.flatMap((v) => (v.aiJobs ?? []).map((j) => ({ ...j, repo: v.repo }))));
+    repos.flatMap((v) => (v.aiJobs ?? []).map((j) => ({ ...j, repo: v.repo }))), codexOut ? ["codex"] : []);
   const idle = idleGroups(rows, repos);
   return (
     <Card>
@@ -132,7 +132,8 @@ function ActiveAgentsCard({ repos }: { repos: RepoView[] }) {
 export function OrchAgentsNowPanel() {
   const { state } = useOrch();
   if (state.kind !== "ok") return <section aria-label="지금 일하는 AI" className="space-y-2"><h2 className={SECTION_TITLE}>지금 일하는 AI</h2><Card><StateNote kind={state.kind} /></Card></section>;
-  return <ActiveAgentsCard repos={state.data.repos} />;
+  const codex = withCodexLive(latestUsage(state.data.repos), state.data.codexLive).usage?.codex;
+  return <ActiveAgentsCard repos={state.data.repos} codexOut={!!codex && (codex.limited || codex.needsLogin)} />;
 }
 
 export function OrchRunsPanel({ pmChatUrl }: { pmChatUrl?: string } = {}) {
