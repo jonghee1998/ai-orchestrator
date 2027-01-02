@@ -81,6 +81,7 @@ export function runTests(tests, cwd, minutes = MINUTES) {
   const has = (f) => fs.existsSync(path.join(cwd, f)), pkg = has("package.json") ? JSON.parse(fs.readFileSync(path.join(cwd, "package.json"), "utf8")) : {};
   const mark = passMark(cwd), passed = (t) => fs.existsSync(mark(t));
   const failed = [], open = new Set(tests.filter((t) => !passed(t))), end = Date.now() + minutes * 60_000;
+  console.log(`[시험] 파일 ${tests.length}개 중 지금 코드에서 이미 통과한 것 ${tests.length - open.size}개는 건너뜀`);
   for (const r of runners(pkg)) {
     const mine = [...open].filter((t) => covers(r, t));
     if (!mine.length) continue;
