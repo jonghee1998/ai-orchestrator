@@ -45,7 +45,7 @@ export function route(a) {
     review: judged,             // 다른 AI 하나가 코드를 검수
     photo: !!a.see,
     askBefore: !!a.store,       // 만들기 전에 되돌리는 법을 확인받기
-    cardCheck: !!a.risk,        // 만들기 전에 다른 AI가 카드에 빠진 예가 있나 봄
+    cardCheck: judged,          // 만들기 전에 다른 AI가 카드에 빠진 예가 있나 봄. 같은 카드를 따로 만들어도 같은 데서 걸리는 것은 카드에 있어야 없어진다
     askMerge: !!a.risk,         // 합치기 전에 여쭙기
   };
 }

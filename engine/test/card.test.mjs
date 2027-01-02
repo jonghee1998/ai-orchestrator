@@ -26,7 +26,7 @@ test("빠지거나 넓은 카드는 시작하지 않는다", () => {
 test("네 답이 거치는 것을 정하고, 예가 여럿이면 더한다", () => {
   const r = (o) => route({ see: false, do: false, store: false, risk: false, ...o });
   assert.deepEqual(r({ see: true }), { maxTests: 0, review: false, photo: true, askBefore: false, cardCheck: false, askMerge: false });
-  assert.deepEqual(r({ see: true, do: true }), { maxTests: 6, review: true, photo: true, askBefore: false, cardCheck: false, askMerge: false });
+  assert.deepEqual(r({ see: true, do: true }), { maxTests: 6, review: true, photo: true, askBefore: false, cardCheck: true, askMerge: false });
   assert.equal(r({ do: true, store: true }).maxTests, 7);
   assert.equal(r({ store: true }).askBefore, true);
   assert.deepEqual([r({ risk: true }).cardCheck, r({ risk: true }).askMerge, r({ risk: true }).maxTests], [true, true, 10]);
