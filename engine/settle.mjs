@@ -10,7 +10,7 @@ import { remember } from "./switches.mjs";
 import { compare, publish as publishPhotos } from "./photos.mjs";
 import { wake } from "./desk.mjs";
 import { LABEL, ask, branchOf, did, finalText, mark, min, note, saveState, spent, unmake } from "./state.mjs";
-import { n, load, answersOf, toReview, grew, begun, whole } from "./seat.mjs";
+import { n, load, answersOf, toReview, remake, begun, whole } from "./seat.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -50,7 +50,7 @@ export async function settle() {
   const shot = !did(s, "final") && await compare(gh, ci.run, s.base, a.see ? s.done.places : [], end);
   const last = await load(gh, "settle");   // 여쭙거나 합치기 바로 앞에서 한 번 더
   if (last.stopped) return;
-  if (grew(last.card, s)) { unmake(s); note(s, "만든 뒤에 카드의 답이 바뀌어 다시 만들러 감"); return wake(gh, n, s, "make"); }
+  if (await remake(gh, last.card, s)) return;
   if (shot) {   // 합치기 전 물음은 한 번에: 달라진 사진과 되돌리기 어려운 일
     const photo = shot.changed.length && (shot.base || a.see);
     if (shot.unseen.length) return sendBack(gh, s, { photo: shot.unseen }, { where: "photo", why: "바뀐 화면이 사진에 안 찍혀 찍는 장면을 더하러 감" });   // 사진에 없으면 여쭐 수 없다

@@ -1,15 +1,16 @@
 // 자리마다 함께 쓰는 것: 지금 모습을 읽고, 무엇이 남았는지 보고, 다음 자리에 넘긴다.
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { parseCard } from "./card.mjs";
 import { route } from "./scope.mjs";
 import { mask } from "./codex.mjs";
 import { OUT } from "./meter.mjs";
-import { raise, risen } from "./gate.mjs";
+import { raise } from "./gate.mjs";
 import { paused } from "./switches.mjs";
 import { hide } from "./secrets.mjs";
-import { halted } from "./desk.mjs";
-import { did, readState, turn } from "./state.mjs";
+import { halted, wake } from "./desk.mjs";
+import { did, note, readState, turn, unmake } from "./state.mjs";
 
 export const n = Number(process.env.ISSUE || 0), owner = process.env.GITHUB_REPOSITORY_OWNER;
 export const out = (o, to = process.env.GITHUB_OUTPUT) => { for (const [k, v] of Object.entries(o)) { console.log(`${k}=${v}`); if (to) fs.appendFileSync(to, `${k}=${v}\n`); } };
@@ -25,8 +26,17 @@ export async function load(gh, seat) {
   return { issue, card, state, labels, stopped: !turn(state, seat) || !!halted({ labels, open: issue.state === "open", state }) || paused() };
 }
 export const answersOf = (card, s) => raise(card.answers, { answers: s?.answers });
-/** 만든 뒤에 카드의 답이 예로 바뀌었나: 그 답에 맞춰 만들고 거른 것이 아니다. */
-export const grew = (card, s) => !!s.answers && risen(s.answers, answersOf(card, s)).length > 0;
+/** 명세 글의 이름. 만든 AI가 읽은 것을 상태(spec)에 적어 둔다. */
+export const specOf = (card) => createHash("sha256").update(card.text).digest("hex").slice(0, 12);
+/** 만든 뒤에 명세가 바뀌었나: 지금 코드는 그 글대로 만든 것이 아니다. 이미 합친 것은 다시 만들지 않는다. */
+export const edited = (card, s) => !s.merged && !!s.spec && s.spec !== specOf(card);
+/** 만든 뒤에 명세가 바뀌었으면 검수하거나 합치는 대신 다시 만들러 보낸다. → 보냈나 */
+export async function remake(gh, card, s) {
+  if (!edited(card, s)) return false;
+  unmake(s); note(s, "만든 뒤에 작업 명세가 바뀌어 다시 만들러 감");
+  await wake(gh, n, s, "make");
+  return true;
+}
 
 /** 지금 낸 코드를 검수해야 하나. 정하는 곳은 여기뿐이고, 부를 때마다 상태에서 다시 셈한다. */
 export const toReview = (card, s) => route(answersOf(card, s)).review && !did(s, "review");

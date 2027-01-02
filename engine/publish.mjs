@@ -8,14 +8,14 @@ import { gate, git, lay, raise, readJson, restore } from "./gate.mjs";
 import { remember } from "./switches.mjs";
 import { ADDED, scan } from "./secrets.mjs";
 import { LABEL, ask, branchOf, did, mark, note, saveState, unmake } from "./state.mjs";
-import { n, owner, out, load, answersOf, toReview } from "./seat.mjs";
+import { n, owner, out, load, answersOf, remake, toReview } from "./seat.mjs";
 
 const env = process.env;
 /** 새 컴퓨터에서 다시 걸러 올린다. 만든 AI가 돌던 자리에는 GitHub 쓰기 토큰이 없다. */
 export async function publish() {
   const gh = github(), { card, state: s, stopped } = await load(gh, env.PHASE === "check" ? "recheck" : "publish");   // 내보내는 값(go) 없이 끝나면 뒤 자리는 돌지 않는다
   if (stopped || !s) return;
-  if (env.PHASE === "check") return out({ go: true, review: toReview(card, s) });
+  if (env.PHASE === "check") return await remake(gh, card, s) ? null : out({ go: true, review: toReview(card, s) });
   const r = readJson(path.join(OUT, "result.json")); await remember(gh, pay(s));
   if (r?.more) s.more = r.more;
   const done = readJson(path.join(OUT, "done.json")) ?? {}, patch = path.join(OUT, "work.patch"), before = answersOf(card, s);
@@ -43,7 +43,7 @@ export async function publish() {
   if (r?.left?.length) s.findings = few(count ? r.left : [...r.left, ...(s.findings ?? [])]);
   const stat = git(["diff", "--shortstat", base]).trim(), lines = { add: Number(/(\d+) insertion/.exec(stat)?.[1] ?? 0), del: Number(/(\d+) deletion/.exec(stat)?.[1] ?? 0) };
   if (!await take(gh, n, s, r && { ...r, left: count ? r.left.map(say) : null }, { phase: "make", name: "만들기", size: lines.add + lines.del })) return;
-  Object.assign(s, { done, findings: [], ci: "" }); mark(s, "made");
+  Object.assign(s, { done, spec: r.spec, findings: [], ci: "" }); mark(s, "made");
   if (g.stop) return ask(gh, n, s, "rise", `${g.stop}${done.summary ? `\n- 만든 것: ${done.summary}` : ""}`);
   if (both.length) { unmake(s); return goOn(gh, n, s, { phase: "make", where: "both", why: "그사이 바뀐 main과 겹친 곳을 풀러 감", left: both }); }
   passed(s, "make", "gate", "lost", "both");
