@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { changed, gate, git, lay, raise, restore } from "../gate.mjs";
-import { linked, runTests, tail } from "../tests.mjs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { gate, git, lay, raise, restore } from "../gate.mjs";
+import { changed, linked, runTests, tail } from "../tests.mjs";
 import { say } from "../next.mjs";
 import { parseCard } from "../card.mjs";
 import { cardCheckPrompt, makePrompt, reviewPrompt } from "../prompts.mjs";
@@ -153,6 +155,18 @@ test("npm 부품을 미리 안 깐 자리에서 node 시험을 돌릴 때는 먼
   r.put("package-lock.json", '{"lockfileVersion":3,"requires":true,"packages":{"":{"dependencies":{"b":"file:b"}},"b":{"version":"1.0.0"},"node_modules/b":{"resolved":"b","link":true}}}');
   r.put("tests/test_a.py", "def test_a():\n    pass\n"); runTests(["tests/test_a.py"], r.cwd, 1); assert.equal(had(), false);
   r.put("test/a.test.mjs", 'import "b"; import test from "node:test"; test("a", () => {});'); assert.deepEqual([run().failed, had()], [[], true]);
+});
+test("만드는 AI가 통과시킨 시험은 코드가 그대로면 프로그램 확인이 또 돌리지 않는다(나눠 돌렸어도). 코드나 시험이 바뀌거나, 실패하거나, 시간이 다 됐으면 다시 돌린다", () => {
+  const r = repo(), log = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "ran-")), "n"), ran = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").length : 0);
+  const body = (ok, wait = 0) => `import fs from "node:fs"; import test from "node:test"; import "../src/add.mjs";\ntest("세기", async () => { fs.appendFileSync(${JSON.stringify(log)}, "1"); await new Promise((d) => setTimeout(d, ${wait})); if (!${ok}) throw new Error("안 됨"); });\n`;
+  git(["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: r.cwd });
+  const ai = () => spawnSync("node", [fileURLToPath(new URL("../tests.mjs", import.meta.url))], { cwd: r.cwd, encoding: "utf8" }), check = () => go(r, card(["src/add.mjs"], { do: true })).problems;
+  r.put("src/add.mjs", "export const add = (a, b) => Number(a) + b;\n"); r.put("test/add.test.mjs", body(true)); r.put(".orch/mine.mjs", "add.mjs 확인 1");
+  assert.equal(ai().status, 0); r.put(".orch/done.json", "{}"); assert.deepEqual([check(), ran()], [[], 1]);
+  r.put("test/b.test.mjs", body(true)); runTests(["test/add.test.mjs"], r.cwd); runTests(["test/b.test.mjs"], r.cwd); assert.deepEqual([runTests(["test/add.test.mjs", "test/b.test.mjs"], r.cwd), ran()], [{ failed: [], open: [] }, 3]); fs.rmSync(path.join(r.cwd, "test/b.test.mjs")); fs.writeFileSync(log, "1");
+  r.put("src/other.mjs", "export const x = 2;\n"); runTests(["test/add.test.mjs"], r.cwd); assert.equal(ran(), 2);   // 시험이 안 부르는 파일이어도 코드가 바뀌면 다시
+  r.put("test/add.test.mjs", body(false)); for (const n of [3, 4]) { assert.match(runTests(["test/add.test.mjs"], r.cwd).failed[0], /세기/); assert.equal(ran(), n); }
+  r.put("test/add.test.mjs", body(true, 9000)); for (const n of [5, 6]) { assert.deepEqual(runTests(["test/add.test.mjs"], r.cwd, 0.05).open, ["test/add.test.mjs"]); assert.equal(ran(), n); }
 });
 test("npm test가 돌리는 테스트만 돌린다", () => {
   const r = repo(); r.put("test/db/add.test.mjs", 'import "../../src/add.mjs"; throw new Error("DB 없음");\n');

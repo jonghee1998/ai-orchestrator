@@ -6,7 +6,7 @@ import { inCard } from "./card.mjs";
 import { MADE, refresh } from "./explain.mjs";
 import { notOnlyLook } from "./look.mjs";
 import { BEYOND, ENGINE_FILE, EXAMPLES, FIGURE_FILE, MEMO_FILE, PROTECTED, QUESTIONS, STORE_FILE, TEST_FILE, asks, needed, route } from "./scope.mjs";
-import { linked, runTests } from "./tests.mjs";
+import { changed, linked, runTests } from "./tests.mjs";
 
 export const git = (args, { cwd, input, ok = false } = {}) => {
   try { return execFileSync("git", args, { cwd, input, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["pipe", "pipe", "pipe"] }); }
@@ -16,12 +16,6 @@ export const git = (args, { cwd, input, ok = false } = {}) => {
 export const BOT = ["-c", "user.name=orch-bot", "-c", "user.email=orch-bot@users.noreply.github.com"];
 const show = (ref, f, cwd) => git(["show", `${ref}:${f}`], { cwd, ok: true });
 export const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
-
-/** 바뀐 파일(작업 폴더 전체를 담은 뒤 base와 견줌). */
-export function changed(base, cwd) {
-  git(["add", "-A"], { cwd });
-  return git(["diff", "--cached", "--name-only", "--no-renames", "-z", base], { cwd }).split("\0").filter((f) => f && !ENGINE_FILE.test(f));
-}
 
 /** 카드 밖 파일. 구조 그림과, 까닭을 적은 것(메모 빼고)과, 테스트를 써도 되는 일의 테스트 파일은 안이다. */
 export function outside(files, card, done, answers) {

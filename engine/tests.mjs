@@ -4,13 +4,28 @@
 //   node tests.mjs 파일...    그 시험만
 // 어떻게 돌리는지(동시에 돌릴지 포함)는 그 저장소의 `npm test`에서 읽는다. 거기 없는 시험(DB가 있어야 하는 것 등)은 자동 검사의 몫이다.
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { CODE_FILE, PYTHON_FILE, RUN_FILE } from "./scope.mjs";
+import { CODE_FILE, ENGINE_FILE, PYTHON_FILE, RUN_FILE } from "./scope.mjs";
 
 export const MINUTES = 8;
 const ONE_THREAD = { OMP_NUM_THREADS: "1", OPENBLAS_NUM_THREADS: "1", MKL_NUM_THREADS: "1" };   // 갈래끼리 CPU를 다투지 않게
+
+const git = (cwd, ...a) => execFileSync("git", a, { cwd, encoding: "utf8", maxBuffer: 1 << 28 });
+/** 바뀐 파일(작업 폴더 전체를 담은 뒤 base와 견줌). */
+export function changed(base, cwd) {
+  git(cwd, "add", "-A");
+  return git(cwd, "diff", "--cached", "--name-only", "--no-renames", "-z", base).split("\0").filter((f) => f && !ENGINE_FILE.test(f));
+}
+/** 지금 코드에서 그 시험 파일을 통과했다는 표시의 자리. 코드가 한 글자라도 바뀌면 다른 자리다. */
+function passMark(cwd) {
+  git(cwd, "add", "-A");
+  const name = (...x) => createHash("sha256").update(JSON.stringify(x)).digest("hex");
+  const code = name(git(cwd, "ls-files", "-s", "-z").split("\0").filter((l) => !ENGINE_FILE.test(l.split("\t")[1]))), dir = path.resolve(cwd, git(cwd, "rev-parse", "--git-path", "orch-passed").trim());
+  return (test) => path.join(dir, name(code, test));
+}
 
 /** `npm test`를 풀어 시험 도구마다 { tool, flags, globs 또는 dirs }. */
 export function runners(pkg) {
@@ -61,12 +76,13 @@ export function failures(text) {
   return [...names];
 }
 
-/** → { failed: [실패한 시험마다 글 하나. 첫 글에 기록이 붙는다], open: [끝까지 못 본 시험 파일] }. 동시에 돌려 실패한 것을 혼자 다시 돌려 통과시키지 않는다. */
+/** → { failed: [실패한 시험마다 글 하나. 첫 글에 기록이 붙는다], open: [끝까지 못 본 시험 파일] }. 동시에 돌려 실패한 것을 혼자 다시 돌려 통과시키지 않는다. 지금 코드에서 이미 통과한 시험 파일은 누가 돌렸든 또 돌리지 않는다. */
 export function runTests(tests, cwd, minutes = MINUTES) {
   const has = (f) => fs.existsSync(path.join(cwd, f)), pkg = has("package.json") ? JSON.parse(fs.readFileSync(path.join(cwd, "package.json"), "utf8")) : {};
-  const failed = [], open = new Set(tests), end = Date.now() + minutes * 60_000;
+  const mark = passMark(cwd), passed = (t) => fs.existsSync(mark(t));
+  const failed = [], open = new Set(tests.filter((t) => !passed(t))), end = Date.now() + minutes * 60_000;
   for (const r of runners(pkg)) {
-    const mine = tests.filter((t) => covers(r, t));
+    const mine = [...open].filter((t) => covers(r, t));
     if (!mine.length) continue;
     const [cmd, args] = r.tool === "node" ? ["node", [...r.flags, "--test", ...mine]] : ["python3", ["-m", "pytest", "-q", ...r.flags, ...mine]];
     const env = { ...process.env, ...ONE_THREAD, CI: "1", READ_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN: "", NODE_TEST_CONTEXT: undefined };
@@ -78,15 +94,14 @@ export function runTests(tests, cwd, minutes = MINUTES) {
     if (x.status !== 0) {
       const text = `${x.stdout}\n${x.stderr}`, [first = "이어진 테스트가 실패해요", ...rest] = failures(text).map((f) => `테스트 실패: ${f}`);
       failed.push(`${first}\n${tail(text)}`, ...rest);
-    }
+    } else for (const t of mine) fs.mkdirSync(path.dirname(mark(t)), { recursive: true }), fs.writeFileSync(mark(t), "");
   }
   return { failed, open: [...open] };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  const cwd = process.cwd(), git = (...a) => execFileSync("git", a, { cwd, encoding: "utf8" }).split(/[\0\n]/).filter(Boolean);
-  const asked = process.argv.slice(2), base = git("merge-base", "HEAD", "origin/main")[0];
-  const picked = asked.length ? asked : linked([...new Set([...git("diff", "--name-only", "-z", base), ...git("ls-files", "-z", "-o", "--exclude-standard")])], cwd);
+  const cwd = process.cwd(), asked = process.argv.slice(2);
+  const picked = asked.length ? asked : linked(changed(git(cwd, "merge-base", "HEAD", "origin/main").trim(), cwd), cwd);
   const t0 = Date.now(), { failed, open } = runTests(picked, cwd);
   console.log(failed.length ? failed.join("\n\n") : `실패 없음(${picked.length - open.length}개 파일, ${Math.round((Date.now() - t0) / 1000)}초)`);
   if (open.length) console.log(`아직 안 끝남(자동 검사가 끝까지 봄): ${open.join(", ")}`);
