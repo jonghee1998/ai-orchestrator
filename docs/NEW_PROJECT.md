@@ -55,7 +55,7 @@
 6. **Secrets**: `BOT_PAT`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_AUTH_KEY`([매뉴얼 5장](ORCH_MANUAL.md#5-처음-한-번-설정-저장소마다)). 그다음 Actions → `orch` → Run workflow에서 `phase`에 `login`을 적어 Codex에 로그인합니다. Vercel로 배포하는 프로젝트만 `VERCEL_DEPLOY_HOOK`과 `deploy.yml`을 둡니다.
 7. **스위치**: Settings → Secrets and variables → Actions → Variables에 기존 프로젝트와 같은 값으로 넣습니다([매뉴얼 4장](ORCH_MANUAL.md#4-끄고-켜기-onoff)). 상황판 스위치는 모든 저장소를 한 번에 바꾸므로 여기서는 쓰지 않습니다.
 8. **외부 PR 승인**: Settings → Actions → General에서 외부 기여자의 워크플로는 승인 뒤에만 돌게 둡니다(공개 저장소 필수).
-9. **main 보호**: Settings → Rules(또는 Branches)에서 삭제와 강제 push를 막고, 필수 검사에 `ci.yml`의 잡 이름을 넣습니다. 점검은 [보안 점검표](SECURITY_CHECKLIST.md)에 있습니다.
+9. **main 보호**: Settings → Rules에서 삭제와 강제 push를 막고, 필수 검사에 `ci.yml`의 잡 이름을 넣습니다. 빠지면 매일 건강검진이 [설정]으로 알립니다. 점검은 [보안 점검표](SECURITY_CHECKLIST.md)에 있습니다.
 10. **등록부**: 허브 `docs/projects.json`에 저장소, 공개 여부, 화면 여부, 필수 검사를 더합니다. 상황판 카드, 20분마다 깨우기, 매일 건강검진이 이 목록을 읽습니다.
 11. **화면 주소**(화면이 있으면 첫 배포 뒤): 저장소 About → Website에 운영 주소를 넣습니다. 상황판 카드의 '앱 열기'가 이 값을 읽습니다.
 

@@ -235,6 +235,14 @@ test("저장소 파일에서 고칠 것은 🟡 줄마다 하나, 부르지는 �
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test("사람이 GitHub에 직접 넣는 설정이 빠지면 🔴로 알리고, 다 넣으면 조용하다", async () => {
+  const rule = (type, ...names) => ({ type, ...(names.length && { parameters: { required_status_checks: names.map((context) => ({ context })) } }) }), want = { requiredChecks: ["test", "pii"] };
+  const see = async (rules, ci, proj = want) => (await checkRepo(fakeGh({ [PATROL_KEY]: patrol72(new Date(NOW - 600_000).toISOString()), "/repos/o/q/rules/branches/main": rules, "/repos/o/q/contents/.github/workflows/ci.yml": ci }), "o/q", NOW, { proj })).items.filter((i) => i.text.startsWith("[설정]"));
+  const all = [rule("deletion"), rule("non_fast_forward"), rule("required_status_checks", "pii", "test")];
+  assert.deepEqual(await see(all, { sha: "a" }), []); assert.deepEqual(await see([], null, {}), []);   // 등록부에 필수 검사를 안 적은 저장소는 안 봄
+  const none = await see([], null); assert.deepEqual(none.map((i) => i.level), ["red", "red", "red"]); assert.match(none.map((i) => i.text).join("\n"), /ci\.yml[^]*강제 push[^]*test, pii[^]*o\/q\/settings\/rules/);
+  const part = await see([...all.slice(0, 2), rule("required_status_checks", "test")], { sha: "a" }); assert.equal(part.length, 1); assert.match(part[0].text, /안 넣음: pii/);
+});
 test("already-fixed failures (2.54.0): a later success of the same workflow (startup_failure: anywhere; others: same branch) takes them out of the 🟡 count", async () => {
   const at = (h) => new Date(NOW - h * 3600_000).toISOString();
   const run = (id, wf, branch, conclusion, h) => ({ id, name: wf === 11 ? "orchestrator" : "ci", workflow_id: wf, head_branch: branch, path: "x.yml", event: "pull_request", conclusion, created_at: at(h) });

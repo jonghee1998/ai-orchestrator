@@ -8,6 +8,7 @@
 //   - 2.219.0: Codex 로그인이 풀림(사용량 기록이 본 것) → 빨강, 그 기록을 못 읽으면 노랑. ORCH_CODEX를 끈 동안은 안 봄
 //   - 지난 24시간 실행 실패(failure·startup_failure·timed_out) 3건 이상 → 노랑
 //     단 PR이 그 실패 뒤에 모두 닫힌(합쳐진 것 포함) 갈래의 실패는 '아직 실패'로 세지 않고 3건 이상이면 참고 줄(ℹ️)로만 — 열린 PR·확인 못 한 것은 그대로 실패
+//   - 사람이 GitHub에 직접 넣는 설정이 빠짐(main 보호, 필수 검사, ci.yml) → 빨강
 //   - 허브: 순찰 지킴이(keeper.yml)가 돌거나 기다리는 중이 아니면 빨강(일시정지 중이면 노랑)
 // 결과는 허브의 [health] Issue 하나(라벨 orch:health)에 쓰고, 빨강이 새로 생기거나 빨강인 채 하루가 지나면
 // 그 Issue에 주인 멘션 댓글을 단다(GITHUB_TOKEN이라 알림이 감). 초록이 되면 그렇게 적고 Issue를 닫는다.
@@ -48,7 +49,7 @@ export { isoTime };
 export { kstDay };   // 2.159.0: 한국 날짜는 lib/time.mjs 한 곳(health.test가 여기서 가져감)
 
 /** 한 저장소의 읽은 값 → { level, items[] }. 숫자만 보고 정한다. */
-export function judgeRepo({ repo, patrol = null, patrolRecent = null, patrolPause = null, paused = false, asking = [], fails = [], fixed = 0, ended = [], keeper = null, files = [], mainCi = null, error = null }) {
+export function judgeRepo({ repo, patrol = null, patrolRecent = null, patrolPause = null, paused = false, asking = [], fails = [], fixed = 0, ended = [], keeper = null, files = [], settings = [], mainCi = null, error = null }) {
   const items = [];
   const add = (level, text, key) => items.push({ level, text, ...(key ? { key } : {}) });
   if (error) add("yellow", `읽기 실패(${error}) — 다음 점검 때 다시 봄`);
@@ -71,9 +72,24 @@ export function judgeRepo({ repo, patrol = null, patrolRecent = null, patrolPaus
   if (mainCi) add(mainCi.hours >= RED_AFTER_H ? "red" : "yellow", `main 자동 검사가 [실패한 채](${mainCi.url}) ${mainCi.hours}시간${mainCi.over ? " 넘게" : ""} — ${mainCi.title}`, `mainci:${repo}:${mainCi.id}`);
   if (keeper === "off") add("red", "순찰 지킴이(keeper.yml)가 꺼져 있음 — 다음 매시 실행이나 허브 순찰이 다시 띄움");
   if (keeper === "paused") add("yellow", "일시정지 중이라 순찰 지킴이가 쉼");
+  for (const t of settings) add("red", `[설정] ${t}: [여기서 넣기](https://github.com/${repo}/settings/rules)`, `setting:${repo}:${t}`);
   for (const t of files) add("yellow", t);   // 저장소 파일에서 고칠 것(repo-files.mjs). 급하지 않아 부르지는 않음
   const level = items.reduce((l, i) => (RANK[i.level] > RANK[l] ? i.level : l), "green");
   return { repo, level, items, ...(error ? { error } : {}) };
+}
+
+/**
+ * 사람이 GitHub에 직접 넣는 설정 가운데 빠진 것. 넣지 않아도 작업은 돌아서, 말해 주지 않으면 아무도 모른다.
+ * rules: GET /rules/branches/main, ci: ci.yml이 있나, want: 등록부의 requiredChecks.
+ */
+export function settingProblems({ rules, ci, want = [] }) {
+  const has = (type) => rules.some((r) => r.type === type), checks = rules.flatMap((r) => r.parameters?.required_status_checks ?? []).map((c) => c.context);
+  const lack = want.filter((c) => !checks.includes(c));
+  return [
+    ...(ci ? [] : ["자동 검사 파일 ci.yml이 main에 없음"]),
+    ...(has("deletion") && has("non_fast_forward") ? [] : ["main의 삭제나 강제 push를 안 막음"]),
+    ...(lack.length ? [`합치기 전 필수 검사에 안 넣음: ${lack.join(", ")}`] : []),
+  ];
 }
 
 export function overall(results) {
@@ -342,6 +358,10 @@ export async function checkRepo(gh, repo, nowMs, { hub = false, paused = false, 
     // 읽은 실행이 모두 실패면 마지막 성공을 따로 묻는다: 알림 이름이 '몇 개를 읽었나'에 따라 바뀌면 같은 실패로 3시간마다 다시 부른다.
     const ok = bad?.id === null ? await gh.get(`/repos/${repo}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1`) : null;
     out.mainCi = bad && ok ? { ...bad, id: ok.workflow_runs?.[0]?.id ?? "none" } : bad;
+  } catch (e) { fail(e); }
+  if (proj.requiredChecks) try {
+    const [rules, ci] = await Promise.all([gh.get(`/repos/${repo}/rules/branches/main`), gh.get(`/repos/${repo}/contents/.github/workflows/ci.yml`, { allow404: true })]);
+    out.settings = settingProblems({ rules, ci: !!ci, want: proj.requiredChecks });
   } catch (e) { fail(e); }
   if (hub) {
     // 2.146.7: in_progress·queued를 따로 묻는다. 하나라도 돌거나 기다리면 'on'. 'on'이 아닌데 못 읽은 것이 있으면 판정하지 않는다.
