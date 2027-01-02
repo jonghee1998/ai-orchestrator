@@ -42,9 +42,10 @@ export function parseCard(title, body) {
   }
   const spots = items(s["바꿀 곳"]);
   const places = spots.filter((l) => /^보일 곳/.test(l)).map((l) => l.replace(/^보일 곳\s*[:：]?\s*/, ""));
-  const paths = [...new Set(spots.filter((l) => !/^보일 곳/.test(l)).flatMap((l) => [...l.matchAll(/`([^`]+)`/g)].map((m) => m[1].replace(/^\.\//, ""))))];
+  const paths = [...new Set(spots.filter((l) => !/^보일 곳/.test(l)).flatMap((l) => [...l.matchAll(/`([^`]+)`/g)].map((m) => m[1].replace(/^\.\//, ""))).filter((p) => /\/|\.[\w-]+$/.test(p)))];   // '/'나 확장자가 있는 것만 자리이고, 설명에 적은 함수나 칸 이름은 아니다
   if (s["바꿀 곳"] && !paths.length) problems.push("'바꿀 곳'에 파일이나 폴더를 `이렇게` 적어 주세요");
-  if (paths.some((p) => /^[/~]|\.\.|[*?]/.test(p) || isFolder(p) && /^[\w-]+\/?$/.test(p))) problems.push("'바꿀 곳'은 저장소 안의 파일이나 두 칸 아래 폴더로 좁혀 주세요");
+  const wide = paths.filter((p) => /^[/~]|\.\.|[*?]|^[\w-]+\/$/.test(p));
+  if (wide.length) problems.push(`'바꿀 곳'은 저장소 안의 파일이나 두 칸 아래 폴더로 좁혀 주세요: ${wide.join(", ")}`);
   if (route(answers).askBefore && !/되돌/.test(why.store)) problems.push("저장된 것이 바뀌면 되돌리는 법을 '네 답'의 까닭에 적어 주세요");
   return { card: { title: String(title ?? "").replace(/^\[[^\]]*\]\s*/, ""), what: (s["무엇을"] ?? []).join("\n").trim(), examples, answers, why, paths, places, keep: items(s["그대로 둘 것"]), text: HEADS.map((h) => `### ${h}\n${(s[h] ?? []).join("\n").trim()}`).join("\n") }, problems };
 }

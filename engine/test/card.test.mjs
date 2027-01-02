@@ -17,12 +17,16 @@ test("다섯 칸을 읽는다", () => {
 test("빠지거나 넓은 카드는 시작하지 않는다", () => {
   const bad = (from, to) => parseCard("t", CARD.replace(from, to)).problems.join("\n");
   assert.match(bad("- 하는 일: 아니오\n", ""), /하는 일/);
-  assert.match(bad("`app/globals.css`", "`src`"), /좁혀/);
+  assert.match(bad("`app/globals.css`", "`src/`"), /좁혀.*src\//); assert.match(bad("`app/globals.css`", "`src`"), /파일이나 폴더를/);
   assert.match(bad("`app/globals.css`", "`../x.css`"), /좁혀/);
   assert.match(bad("`app/globals.css`", "화면 파일"), /바꿀 곳/);
   assert.match(bad("- 연한 회색(#c3c9d3) → 보조 글자색(--sub)", "- 진하게"), /예가 한 줄/);
   assert.match(bad("- 저장된 것: 아니오", "- 저장된 것: 예, 칸 하나 더함"), /되돌리는 법/);
   assert.match(parseCard("t", "").problems.join(), /무엇을/);
+});
+test("'바꿀 곳'의 설명에 적은 함수나 명령은 자리로 보지 않는다", () => {   // 퀀트 #900이 `window_rows` 때문에 세 번 돌아왔다
+  const { card, problems } = parseCard("t", CARD.replace("`app/globals.css`", "`app/globals.css`: `window_rows`의 `on=True`, `REC_*`, `npm run check -- --all`, `lib/orch`"));
+  assert.deepEqual([problems, card.paths], [[], ["app/globals.css", "lib/orch"]]);
 });
 test("'무엇을'이 너무 길면 나누라고 하고, 상한까지는 그대로 시작한다", () => {
   const long = (n, mark = (i) => "-") => parseCard("t", CARD.replace("### 무엇을\n", `### 무엇을\n${Array.from({ length: n }, (_, i) => `${mark(i)} 사실 ${i}`).join("\n")}\n`)).problems;
