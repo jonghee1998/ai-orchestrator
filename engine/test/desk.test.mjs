@@ -177,7 +177,7 @@ test("직접 멈춘 일은 멈춤을 떼고 orch:go까지 붙여야 다시 한�
   issues[0].labels = issues[0].labels.filter((l) => l.name !== "orch:human");
   await turn(); assert.equal(runs(), 0);
   issues[0].labels.push({ name: "orch:go" });
-  await turn(); assert.equal(runs(), 1);
+  await turn(); assert.equal(runs(), 1); assert.equal(gh.log.at(-1), "run 1 settle");   // 멈춘 자리부터. 처음부터 다시 만들지 않는다
 });
 test("상태가 없는데 일하는 중으로 적힌 Issue는 카드인지부터 본다", async () => {
   const gh = fake([{ number: 1, state: "open", title: "옛 계획", body: "카드가 아님", labels: [{ name: "orch:run" }] }]);

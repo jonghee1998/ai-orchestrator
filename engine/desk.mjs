@@ -71,9 +71,9 @@ export const ACTS = {
     if (why) {   // 라벨은 그대로 두어, 풀리면 다음에 깨어날 때 저절로 시작한다
       return s.log.at(-1) === why ? undefined : saveState(gh, c.n, note(pause(s, now), why));
     }
-    note(s, "만들기 시작");
+    note(s, "일을 시작함");
     await gh.label(c.n, [LABEL.run], [LABEL.go]);
-    await wake(gh, c.n, s, "make", now);
+    await wake(gh, c.n, s, s.phase, now);   // 직접 멈추셨던 일은 멈춘 그 자리부터: 합친 뒤였으면 다시 만들지 않고 배포부터 본다
   },
   async answer(gh, c, { owner, now }) {
     const s = c.state, { kind, at, what, then } = s.ask, said = owned(await gh.all(`/issues/${c.n}/comments`), owner, at) || (what && `${what}\n→ 이대로 이어 간다`);   // 라벨을 본 뒤에 다시 읽는다: 라벨보다 먼저 적으신 말씀을 놓치지 않게. AI가 물은 것에 이어 가라고만 하셔도 답이다
