@@ -316,9 +316,10 @@ test("남은 것이 있어 다시 만들 때도, 예가 된 답은 남아 있다
 test("만든 뒤에 명세를 고치시면, 어디서 이어 가든 옛 명세로 만든 것을 검수하거나 합치지 않고 다시 만든다", async () => {
   const edit = (x, from, to) => { const { issue } = x.w.hub, body = issue.body.replace(from, to); assert.notEqual(body, issue.body); x.w.set({ issue: { ...issue, body } }); };
   const again = (x, body) => { edit(x, ...body); return x; }, built = (o = {}) => { const x = course(); x.w.set({ issue: { ...x.w.hub.issue, body: WORK } }); x.make(make(GOODS)); x.w.turn(o); return x; };
-  const sure = (x, why) => {   // 다시 만들 때 AI를 부르고, 새 코드라 검수도 다시 한다
+  const sure = (x, why) => {   // 다시 만들 때 AI를 부르고, 새 코드라 검수도 다시 한다. 되돌리기 어려운 일이면 새 명세의 점검부터 한다
+    const risk = x.w.hub.issue.body.includes("예, 돈"), ai = [...(risk ? [write(".orch/card-check.json", JSON.stringify({ unclear: null, missing: [] }))] : []), ...make(GOODS)];
     assert.deepEqual([x.w.state.phase, x.merged()], ["make", false], why);
-    assert.equal(x.make(make(GOODS)), 1, why); assert.equal(x.out.review, "true", why); x.review(); assert.notEqual(x.settle(), "make", why);
+    assert.equal(x.make(ai), ai.length, why); assert.equal(x.out.review, "true", why); x.review(); assert.notEqual(x.settle(), "make", why);
   };
   let x = again(built(), ["진하게", "다른 색으로"]); assert.equal(x.must(x.w.step("publish", { env: { PHASE: "check" } })).out.go, undefined); sure(x, "검수 앞에서 멈췄다 이어 감");
   x = built(); x.review(); x.w.turn({ phase: "settle" }); again(x, ["진하게", "다른 색으로"]); x.settle(); sure(x, "검수를 지나 합치기 앞에서 멈췄다 이어 감");
@@ -327,6 +328,16 @@ test("만든 뒤에 명세를 고치시면, 어디서 이어 가든 옛 명세�
   x = await course().agreed(); x.moveMain(); x.w.turn({ phase: "make" }); again(x, ["진하게", "다른 색으로"]); sure(x, "새 main에 맞추러 가는 사이에 고침");
   x = built(); x.review(); x.settle(); assert.equal(x.w.state.phase, "done"); const log = x.w.hub.log.length; x.w.turn({ phase: "settle" }); again(x, ["진하게", "다른 색으로"]); assert.equal(x.settle(), "done"); assert.ok(!x.w.hub.log.slice(log).some((l) => /\/merge$| make$/.test(l)), "이미 합친 것을 다시 만들거나 합침");
   x = built({ spec: undefined }); x.review(); again(x, ["진하게", "다른 색으로"]); assert.equal(x.settle(), "done");   // 명세를 안 적어 둔 옛 상태는 전처럼
+});
+test("만들기 전 점검이 더한 예는 그 명세의 것이다: 명세를 고치시면 버리고 새 명세로 다시 점검한다", () => {
+  const check = (t) => write(".orch/card-check.json", JSON.stringify({ unclear: null, missing: [t] })), limit = `console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: ${Math.round(Date.now() / 1000) + 3600} } })); process.exit(1);`;
+  for (const end of [done, limit]) for (const edit of [true, false]) {   // 다 만든 뒤에, 그리고 만들다 끊긴 뒤에
+    const x = course(), seen = path.join(x.w.dir, "said.txt"), say = `fs.appendFileSync(${JSON.stringify(seen)}, fs.readFileSync(0, "utf8"));`; x.w.turn({ more: undefined });
+    assert.equal(x.make([check("옛 예"), GOODS + end]), 2); assert.deepEqual(x.w.state.more, ["옛 예"]);
+    x.w.turn({ phase: "make", until: undefined, held: undefined, seen: undefined }); if (edit) x.w.set({ issue: { ...x.w.hub.issue, body: RISK.replace("진하게", "다른 색으로") } });
+    assert.equal(x.must(x.w.step("prep")).out.precheck, String(edit)); assert.equal(x.make(edit ? [say + check("새 예"), say + GOODS + done] : [say + GOODS + done]), edit ? 2 : 1);
+    assert.equal(fs.readFileSync(seen, "utf8").includes("옛 예"), !edit); assert.deepEqual(x.w.state.more, [edit ? "새 예" : "옛 예"]);
+  }
 });
 test("앞서 만든 갈래를 못 읽었으면 없는 것으로 보고 새로 만들지 않는다", () => {
   const w = world({ ...START, state: at({ sha: "x", code: "x" }) }), real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();

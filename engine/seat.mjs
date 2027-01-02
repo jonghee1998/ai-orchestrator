@@ -23,17 +23,22 @@ export async function load(gh, seat) {
   const state = readState(await gh.all(`/issues/${n}/comments`), owner);
   const { card } = parseCard(issue.title, issue.body);
   const labels = issue.labels.map((l) => l.name);
+  if (state) renew(card, state);
   return { issue, card, state, labels, stopped: !turn(state, seat) || !!halted({ labels, open: issue.state === "open", state }) || paused() };
 }
 export const answersOf = (card, s) => raise(card.answers, { answers: s?.answers });
-/** 명세 글의 이름. 만든 AI가 읽은 것을 상태(spec)에 적어 둔다. */
+/** 명세 글의 이름. 만드는 자리가 읽은 것을 상태(spec)에 적어 둔다: 만든 것과, 만들기 전에 더한 예(more)가 어느 명세의 것인지 안다. */
 export const specOf = (card) => createHash("sha256").update(card.text).digest("hex").slice(0, 12);
-/** 만든 뒤에 명세가 바뀌었나: 지금 코드는 그 글대로 만든 것이 아니다. 이미 합친 것은 다시 만들지 않는다. */
-export const edited = (card, s) => !s.merged && !!s.spec && s.spec !== specOf(card);
+/** 그 뒤에 명세가 바뀌었으면 옛 명세로 한 것(다 만들었다는 것, 더한 예)을 없는 것으로 한다. 이미 합친 것은 다시 만들지 않는다. → 바뀌었나 */
+export function renew(card, s) {
+  const edited = !s.merged && !!s.spec && s.spec !== specOf(card);
+  if (edited) { unmake(s); delete s.more; }
+  return edited;
+}
 /** 만든 뒤에 명세가 바뀌었으면 검수하거나 합치는 대신 다시 만들러 보낸다. → 보냈나 */
 export async function remake(gh, card, s) {
-  if (!edited(card, s)) return false;
-  unmake(s); note(s, "만든 뒤에 작업 명세가 바뀌어 다시 만들러 감");
+  if (!renew(card, s)) return false;
+  note(s, "만든 뒤에 작업 명세가 바뀌어 다시 만들러 감");
   await wake(gh, n, s, "make");
   return true;
 }

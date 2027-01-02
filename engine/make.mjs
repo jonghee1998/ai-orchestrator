@@ -10,7 +10,7 @@ import { MINUTES } from "./tests.mjs";
 import { company } from "./switches.mjs";
 import { ADDED, hideLines, scan } from "./secrets.mjs";
 import { branchOf, did } from "./state.mjs";
-import { n, save, load, answersOf, checksCard, edited, specOf } from "./seat.mjs";
+import { n, save, load, answersOf, checksCard, specOf } from "./seat.mjs";
 
 export async function make() {
   const { card, state: s } = await load(github(), "make");
@@ -18,7 +18,7 @@ export async function make() {
   const started = git(["ls-remote", "--heads", "origin", `refs/heads/${branchOf(n)}`]).trim() !== "";   // 갈래가 없는 것과 못 읽은 것은 다르다: 못 읽었으면 여기서 멈춰 다시 한다(없는 줄 알고 새로 만들면 앞서 만든 것을 덮는다)
   if (started) git(["fetch", "-q", "origin", `+refs/heads/${branchOf(n)}:refs/remotes/${branch}`]);
   const conflict = started && lay(branch).length > 0;
-  if (did(s, "made") && !edited(card, s) && started && !conflict && git(["rev-parse", branch]).trim() === s.sha) {   // 더 만들 것이 없다: 지금 main에 얹기만 한다. 갈래가 적어 둔 것과 다르면 올린 뒤 적기 전에 끊긴 것이라 AI가 다시 본다
+  if (did(s, "made") && started && !conflict && git(["rev-parse", branch]).trim() === s.sha) {   // 더 만들 것이 없다: 지금 main에 얹기만 한다. 갈래가 적어 둔 것과 다르면 올린 뒤 적기 전에 끊긴 것이라 AI가 다시 본다
     save("work.patch", git(["diff", "--cached", "--binary", base]));
     save("done.json", s.done); return save("result.json", { end: "done", base, reused: true, spec: s.spec, left: [], answers: s.answers });
   }
@@ -46,7 +46,7 @@ export async function make() {
     const file = ".orch/card-check.json", c = await talk("review", cardCheckPrompt(card, s), file, { minutes: Math.min(PRECHECK, left("make") / 2), wrap: wrapPrompt(file) }), found = readJson(file);
     if (!found) return save("result.json", { ...c, end: c.end === "more" ? "none" : c.end, why: `카드 점검이 안 끝남(${c.why})`, who: company(c.by) });
     more = (found.missing ?? []).slice(0, MOST.more).map(String);
-    if (found.unclear) return save("result.json", { end: "ask", why: String(found.unclear), more });
+    if (found.unclear) return save("result.json", { end: "ask", why: String(found.unclear), more, spec: specOf(card) });
   }
   let prompt = makePrompt(card, { ...s, answers }, { more, conflict, started }), r, t;
   const work = () => left("make") - MINUTES;   // 마지막 시험에 쓸 것은 남겨 둔다

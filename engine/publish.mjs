@@ -18,6 +18,7 @@ export async function publish() {
   if (env.PHASE === "check") return await remake(gh, card, s) ? null : out({ go: true, review: toReview(card, s) });
   const r = readJson(path.join(OUT, "result.json")); await remember(gh, pay(s));
   if (r?.more) s.more = r.more;
+  if (r?.spec) s.spec = r.spec;   // 도중에 끊겨도: 더한 예가 남는다
   const done = readJson(path.join(OUT, "done.json")) ?? {}, patch = path.join(OUT, "work.patch"), before = answersOf(card, s);
   const base = git(["rev-parse", "HEAD"]).trim(), commit = () => git(["-c", "user.name=orch-bot", "-c", "user.email=orch-bot@users.noreply.github.com", "commit", "-q", "-m", `${card.title} (#${n})`]);
   let both = [];
@@ -43,7 +44,7 @@ export async function publish() {
   if (r?.left?.length) s.findings = few(count ? r.left : [...r.left, ...(s.findings ?? [])]);
   const stat = git(["diff", "--shortstat", base]).trim(), lines = { add: Number(/(\d+) insertion/.exec(stat)?.[1] ?? 0), del: Number(/(\d+) deletion/.exec(stat)?.[1] ?? 0) };
   if (!await take(gh, n, s, r && { ...r, left: count ? r.left.map(say) : null }, { phase: "make", name: "만들기", size: lines.add + lines.del })) return;
-  Object.assign(s, { done, spec: r.spec, findings: [], ci: "" }); mark(s, "made");
+  Object.assign(s, { done, findings: [], ci: "" }); mark(s, "made");
   if (g.stop) return ask(gh, n, s, "rise", `${g.stop}${done.summary ? `\n- 만든 것: ${done.summary}` : ""}`);
   if (both.length) { unmake(s); return goOn(gh, n, s, { phase: "make", where: "both", why: "그사이 바뀐 main과 겹친 곳을 풀러 감", left: both }); }
   passed(s, "make", "gate", "lost", "both");
