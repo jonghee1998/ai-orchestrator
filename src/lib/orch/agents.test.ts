@@ -38,6 +38,9 @@ test("status → agent assignment", () => {
   assert.deepEqual(row(rows, "opus").items, []);
   const off = activeAgents([mk("implementing", 1), mk("reviewing", 3)], { "o/a": sw({ codex: false, sonnet: false }) });
   assert.deepEqual(row(off, "opus").items.map((i) => i.number), [1, 3], "Codex나 Sonnet을 끄면 Opus가 한다");
+  const out = activeAgents([mk("implementing", 1), mk("reviewing", 3)], { "o/a": sw() }, [], ["codex"]);
+  assert.deepEqual(["sonnet", "opus", "codex"].map((a) => row(out, a as never).items.map((i) => i.number)), [[1], [3], []], "Codex가 켜져 있어도 한도나 로그인 탓에 못 쓰면 Opus가 검수한다");
+  assert.equal(row(out, "codex").off, false, "못 쓰는 것과 끈 것은 다르다");
 });
 
 test("multiple repos mix per their own switches; item fields", () => {
