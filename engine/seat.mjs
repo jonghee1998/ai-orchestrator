@@ -1,5 +1,4 @@
 // 자리마다 함께 쓰는 것: 지금 모습을 읽고, 무엇이 남았는지 보고, 다음 자리에 넘긴다.
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { parseCard } from "./card.mjs";
@@ -10,7 +9,7 @@ import { raise } from "./gate.mjs";
 import { paused } from "./switches.mjs";
 import { hide } from "./secrets.mjs";
 import { halted, wake } from "./desk.mjs";
-import { did, hear, note, readState, turn, unmake } from "./state.mjs";
+import { did, hear, name, note, readState, turn, unmake } from "./state.mjs";
 
 export const n = Number(process.env.ISSUE || 0), owner = process.env.GITHUB_REPOSITORY_OWNER;
 export const out = (o, to = process.env.GITHUB_OUTPUT) => { for (const [k, v] of Object.entries(o)) { console.log(`${k}=${v}`); if (to) fs.appendFileSync(to, `${k}=${v}\n`); } };
@@ -23,23 +22,24 @@ export async function load(gh, seat) {
   const comments = await gh.all(`/issues/${n}/comments`), state = readState(comments, owner);
   const { card } = parseCard(issue.title, issue.body);
   const labels = issue.labels.map((l) => l.name);
-  if (state && !state.merged) { hear(state, comments, owner); renew(card, state); }   // 합친 뒤의 말씀은 여쭌 것의 답으로만 읽는다
-  return { issue, card, state, labels, stopped: !turn(state, seat) || !!halted({ labels, open: issue.state === "open", state }) || paused() };
+  if (state) renew({ card, comments }, state);
+  return { issue, card, comments, state, labels, stopped: !turn(state, seat) || !!halted({ labels, open: issue.state === "open", state }) || paused() };
 }
 export const answersOf = (card, s) => raise(card.answers, { answers: s?.answers });
-const name = (text) => createHash("sha256").update(text ?? "").digest("hex").slice(0, 12);
 /** 바라시는 것의 이름: 명세 글과, 댓글로 하신 말씀. 만드는 자리가 읽은 것을 상태(spec)에 적어 둔다: 만든 것과, 만들기 전에 더한 예(more)가 어느 명세의 것인지 안다. */
-export const specOf = (card, s) => `${name(card.text)}.${name(s.said)}`;
-/** 그 뒤에 명세나 말씀이 바뀌었으면 다 만들었다는 것을, 명세가 바뀌었으면 더한 예까지 없는 것으로 한다. 이미 합친 것은 다시 만들지 않는다. → 바뀌었나 */
-export function renew(card, s) {
-  if (s.merged || !s.spec || s.spec === specOf(card, s)) return false;
+export const specOf = (s) => `${s.card}.${name(s.said)}`;
+/** 지금 명세와 댓글(at = load가 읽은 것)을 마저 읽고, 만든 뒤에 바뀌었으면 다 만들었다는 것을, 명세가 바뀌었으면 더한 예까지 없는 것으로 한다. 합친 뒤에는 안 본다: 그때의 말씀은 여쭌 것의 답으로만 읽는다. → 바뀌었나 */
+export function renew(at, s) {
+  if (s.merged) return false;
+  hear(s, at, owner);
+  if (!s.spec || s.spec === specOf(s)) return false;
   unmake(s);
-  if (s.spec.split(".")[0] !== name(card.text)) delete s.more;
+  if (s.spec.split(".")[0] !== s.card) delete s.more;
   return true;
 }
 /** 만든 뒤에 명세나 말씀이 바뀌었으면 검수하거나 합치는 대신 다시 만들러 보낸다. → 보냈나 */
-export async function remake(gh, card, s) {
-  if (!renew(card, s)) return false;
+export async function remake(gh, at, s) {
+  if (!renew(at, s)) return false;
   note(s, "만든 뒤에 명세나 말씀이 바뀌어 다시 만들러 감");
   await wake(gh, n, s, "make");
   return true;

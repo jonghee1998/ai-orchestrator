@@ -13,9 +13,9 @@ import { n, owner, out, load, answersOf, remake, toReview } from "./seat.mjs";
 const env = process.env;
 /** 새 컴퓨터에서 다시 걸러 올린다. 만든 AI가 돌던 자리에는 GitHub 쓰기 토큰이 없다. */
 export async function publish() {
-  const gh = github(), { card, state: s, stopped } = await load(gh, env.PHASE === "check" ? "recheck" : "publish");   // 내보내는 값(go) 없이 끝나면 뒤 자리는 돌지 않는다
+  const gh = github(), at = await load(gh, env.PHASE === "check" ? "recheck" : "publish"), { card, state: s, stopped } = at;   // 내보내는 값(go) 없이 끝나면 뒤 자리는 돌지 않는다
   if (stopped || !s) return;
-  if (env.PHASE === "check") return await remake(gh, card, s) ? null : out({ go: true, review: toReview(card, s) });
+  if (env.PHASE === "check") return await remake(gh, at, s) ? null : out({ go: true, review: toReview(card, s) });
   const r = readJson(path.join(OUT, "result.json")); await remember(gh, pay(s));
   if (r?.more) s.more = r.more;
   if (r?.spec) s.spec = r.spec;   // 도중에 끊겨도: 더한 예가 남는다
@@ -45,7 +45,7 @@ export async function publish() {
   const stat = git(["diff", "--shortstat", base]).trim(), lines = { add: Number(/(\d+) insertion/.exec(stat)?.[1] ?? 0), del: Number(/(\d+) deletion/.exec(stat)?.[1] ?? 0) };
   if (!await take(gh, n, s, r && { ...r, left: count ? r.left.map(say) : null }, { phase: "make", name: "만들기", size: lines.add + lines.del })) return;
   Object.assign(s, { done, findings: [], ci: "" }); mark(s, "made");
-  if (await remake(gh, card, s)) return;   // 만드는 사이에 고치셨으면 검수하지 않고 바로 다시 만든다
+  if (await remake(gh, at, s)) return;   // 만드는 사이에 고치셨으면 검수하지 않고 바로 다시 만든다
   if (g.stop) return ask(gh, n, s, "rise", `${g.stop}${done.summary ? `\n- 만든 것: ${done.summary}` : ""}`);
   if (both.length) { unmake(s); return goOn(gh, n, s, { phase: "make", where: "both", why: "그사이 바뀐 main과 겹친 곳을 풀러 감", left: both }); }
   passed(s, "make", "gate", "lost", "both");

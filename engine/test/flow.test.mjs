@@ -209,7 +209,7 @@ test("고치러 와서 아무것도 안 바꿨으면 같은 코드를 또 검수
 test("AI가 물은 것에 이어 가라고만 하셔도, 다음 AI는 무엇에 대한 답인지 안다", async () => {
   const w = world(START); w.step("make", { ai: [write(".orch/done.json", JSON.stringify({ ...DONE, stop: "색은 파랑으로 할까요?" }))] }); w.step("publish", { env: { PHASE: "make" } });
   assert.deepEqual([w.state.phase, w.state.ask.kind, w.state.ask.what], ["ask", "stop", "색은 파랑으로 할까요?"]);
-  const s = w.state; await ACTS.answer({ label() {}, patch() {}, dispatch() {}, get: async () => w.hub.issue, all: async () => [] }, { n: 1, state: s }, { owner: "me", now: Date.now() });
+  const s = w.state; await ACTS.answer({ label() {}, patch() {}, dispatch() {}, get: async () => w.hub.issue, all: async () => [] }, { n: 1, issue: w.hub.issue, state: s }, { owner: "me", now: Date.now() });
   assert.match(s.said, /파랑으로 할까요\?\n→ 이대로/); assert.deepEqual([s.phase, s.ask], ["make", undefined]);
 });
 /**
@@ -229,7 +229,7 @@ function course() {
     moveMain: (text = "새 일") => w.set({ main: w.commit({ "app/globals.css": `/* ${text} */` }) }),
     async answer(said) {
       const s = w.state, now = Date.now() + 1000;
-      await ACTS.answer({ label() {}, patch() {}, dispatch() {}, get: async () => w.hub.issue, all: async () => (said ? [{ id: 900, user: { login: "me" }, body: said, created_at: new Date(now).toISOString() }] : []) }, { n: 1, state: s }, { owner: "me", now });
+      await ACTS.answer({ label() {}, patch() {}, dispatch() {}, get: async () => w.hub.issue, all: async () => (said ? [{ id: 900, user: { login: "me" }, body: said, created_at: new Date(now).toISOString() }] : []) }, { n: 1, issue: w.hub.issue, state: s }, { owner: "me", now });
       w.set({ comments: [{ id: 1, user: { login: "me" }, body: render(s) }], labels: ["orch:run"] }); return s.phase;
     },
     merged: () => w.hub.log.some((l) => l.endsWith("/merge")) && w.state.merged,
@@ -365,6 +365,20 @@ test("댓글은 언제 다시든 다음 자리가 읽는다: 만든 뒤면 다�
   x = cut(); x.make([GOODS + LIMIT]); x.tell(); x.w.turn({ until: 1 }); assert.equal(x.desk(), "make"); x.make(make(GOODS)); assert.match(SAID(x), /이름도/, "한도를 기다리는 사이");
   x = cut().built(); x.w.turn({ phase: "settle", seen: { ...x.w.state.seen, review: x.w.state.code } }); x.desk(["orch:run", "orch:human"]); x.tell(); assert.equal(x.desk(["orch:go"]), "settle"); x.w.clear(); assert.equal(x.settle(), "make", "멈춘 사이"); assert.ok(!x.merged());
   x = cut().built(); assert.equal(x.settle(), "done"); x.w.set({ issue: { ...x.w.hub.issue, state: "open" } }); x.tell(); x.w.git("origin", "branch", "-qD", "orch/card-1"); x.desk(["orch:go", "orch:done"]); assert.ok(!x.w.hub.labels.includes("orch:done")); x.w.clear(); x.make(make(put("1", "b + a"))); assert.match(SAID(x), /이름도/, "끝난 것을 다시 여심");
+});
+test("자동 검사를 기다리는 사이에 다신 댓글도 합치기 전에 읽는다", () => {
+  const x = cut().built(); x.w.set({ late: { id: 950, user: { login: "me" }, body: "이름도 바꿔 주세요", created_at: new Date().toISOString() } });
+  assert.equal(x.settle(), "make"); assert.ok(!x.merged()); assert.match(SAID(x), /이름도/); assert.equal(x.make(make(GOODS)), 1); x.review(); assert.equal(x.settle(), "done");
+});
+test("말씀과 명세가 다르면 나중 것이 맞다고 AI에게 말한다. 다시 연 작업도 같다", () => {
+  const text = (x) => { const { card } = parseCard("카드", x.w.hub.issue.body); return [makePrompt(card, x.w.state), reviewPrompt(card, x.w.state, [1], { base: "x" })]; };
+  const NEW = /사용자의 답 \(카드와 다르면 이 답이 맞다\)\n[^#]*이름도/, OLD = /카드와 다르면 카드가 맞다\)\n[^#]*이름도/;
+  const both = (x, yes, no) => { for (const t of text(x)) { assert.match(t, yes); assert.doesNotMatch(t, no); } };
+  const x = cut(); x.make(make(GOODS), () => x.tell()); both(x, NEW, OLD); x.make(make(GOODS)); both(x, NEW, OLD);
+  x.edit("진하게", "다른 색으로"); x.review(); assert.equal(x.settle(), "make"); both(x, OLD, NEW);
+  x.make(make(GOODS)); both(x, OLD, NEW); x.review(); assert.equal(x.settle(), "done");
+  x.w.git("origin", "branch", "-qD", "orch/card-1"); x.w.set({ issue: { ...x.w.hub.issue, state: "open" } }); x.tell("글꼴도요"); x.desk(["orch:go", "orch:done"]); x.w.clear(); x.make(make(put("1", "b + a")));
+  both(x, OLD, NEW); for (const t of text(x)) assert.match(t, /이 답이 맞다\)\n글꼴도요/);
 });
 test("도중에 고치신 명세도 처음 것과 똑같이 본다: 모양이 틀렸거나 먼저 여쭐 것이면 만들지 않고 여쭌다", () => {
   const broken = (x) => x.edit(/### 네 답[^]*?### 바꿀 곳/, "### 바꿀 곳"), store = (x) => x.edit("- 저장된 것: 아니오", "- 저장된 것: 예, 칸을 더함. 되돌리는 법: 칸을 지움");

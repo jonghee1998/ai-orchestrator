@@ -35,7 +35,7 @@ export async function settle() {
   s.notes = [...(s.notes ?? []), ...(verdict.notes ?? [])].filter(Boolean).map((x) => String(x).slice(0, 300)).slice(-12);
   if (need && !findings.length) mark(s, "review");
   if (need) note(s, findings.length ? `검수에서 ${findings.length}개로 돌아옴: ${[...new Set(findings.map((f) => f.kind))].join(", ")} · ${verdict.by}` : `검수 통과 · ${verdict.by}`);
-  if (!findings.length && await remake(gh, card, s)) return;   // 다시 만들 것이면 자동 검사를 기다리지 않는다
+  if (!findings.length && await remake(gh, first, s)) return;   // 다시 만들 것이면 자동 검사를 기다리지 않는다
   const ci = await waitCi(gh, s, findings.length ? 0 : end), failed = ci.ok === false;   // 돌려보낼 것이 있으면 자동 검사를 기다리지 않는다
   if (findings.length && ci.open && ci.run) await gh.stop(ci.run).catch(() => null);
   if (!findings.length && ci.moved) return moved(gh, s);
@@ -51,7 +51,7 @@ export async function settle() {
   const shot = !did(s, "final") && await compare(gh, ci.run, s.base, a.see ? s.done.places : [], end);
   const last = await load(gh, "settle");   // 여쭙거나 합치기 바로 앞에서 한 번 더
   if (last.stopped) return;
-  if (await remake(gh, last.card, s)) return;
+  if (await remake(gh, last, s)) return;
   if (shot) {   // 합치기 전 물음은 한 번에: 달라진 사진과 되돌리기 어려운 일
     const photo = shot.changed.length && (shot.base || a.see);
     if (shot.unseen.length) return sendBack(gh, s, { photo: shot.unseen }, { where: "photo", why: "바뀐 화면이 사진에 안 찍혀 찍는 장면을 더하러 감" });   // 사진에 없으면 여쭐 수 없다

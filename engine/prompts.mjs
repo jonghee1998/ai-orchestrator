@@ -7,9 +7,10 @@ const ASKS = QUESTIONS.map((q) => `${q.key}=${q.name}(${q.ask})`).join(", ");
 const TESTS = `node ${fileURLToPath(new URL("tests.mjs", import.meta.url))}`;
 const list = (l) => l.map((x) => `- ${x}`).join("\n");
 /** 일의 재료. 만들기, 명세 검토, 검수가 모두 이것 하나를 받는다: 한쪽만 아는 답이나 예가 생기지 않게. */
-const material = (card, { more = [], said = "" }) => [
+const material = (card, { more = [], said, old }) => [
   `## 기준\n${SHEET}\n\n## 할 일 카드: ${card.title}\n${card.text}`,
   more.length && `## 다른 AI가 더한 예 (이것도 되어야 한다)\n${list(more)}`,
+  old && `## 사용자가 앞서 한 말 (그 뒤에 카드를 고쳤으니, 카드와 다르면 카드가 맞다)\n${old}`,
   said && `## 사용자의 답 (카드와 다르면 이 답이 맞다)\n${said}`,
 ].filter(Boolean).join("\n\n");
 

@@ -1,4 +1,6 @@
 // 카드의 상태. Issue의 엔진 댓글 하나에 사람이 읽는 줄과 함께 둔다. 카드 글은 고치지 않는다.
+import { createHash } from "node:crypto";
+
 const MARK = "<!-- orch-card ";
 const RE = /<!-- orch-card (\{.*\}) -->/;
 
@@ -20,17 +22,23 @@ export function readState(comments, owner) {
   return null;
 }
 
+export const name = (text) => createHash("sha256").update(text ?? "").digest("hex").slice(0, 12);
 /**
  * 사용자가 댓글로 한 말 가운데 아직 안 읽은 것을 s.said에 더한다. → 새로 읽은 말
  * 댓글을 읽는 곳은 여기뿐이다. 자리마다, 그리고 답을 받을 때 부르니 언제 적으셨든 다음 자리가 안다(바뀐 것으로 치는 것은 seat.mjs의 renew).
+ * 말씀과 명세가 다르면 나중 것이 맞다: 말씀(said)은 명세를 이기고, 그 뒤에 명세를 고치시면 앞의 말씀은 지난 말씀(old)이 되어 명세에 진다.
  */
-export function hear(s, comments, owner) {
-  const since = s.heard ?? s.comment ?? 0, fresh = comments.filter((c) => c.id > since && c.user?.login === owner && !/^<!--|^🤖/.test(c.body)), text = fresh.map((c) => c.body.trim()).join("\n\n").slice(0, 6000);
+export function hear(s, { card, comments }, owner) {
+  const since = s.heard ?? s.comment ?? 0, now = name(card.text);
+  if (s.card && s.card !== now && s.said) { s.old = join(s.old, s.said); delete s.said; }
+  s.card = now;
+  const fresh = comments.filter((c) => c.id > since && c.user?.login === owner && !/^<!--|^🤖/.test(c.body)), text = fresh.map((c) => c.body.trim()).join("\n\n").slice(0, 6000);
   s.heard = Math.max(since, ...fresh.map((c) => c.id));
   if (text) tell(s, text);
   return text;
 }
-export const tell = (s, text) => { s.said = [s.said, text].filter(Boolean).join("\n\n").slice(-6000); };
+const join = (...l) => l.filter(Boolean).join("\n\n").slice(-6000);
+export const tell = (s, text) => { s.said = join(s.said, text); };
 
 export const min = (ms) => Math.round(ms / 6000) / 10;
 /** 일하지 않고 기다리기 시작한 때: 멈춤·한도·잠금(held)이나 물음(ask). 기다린 시간은 아래 셋만 다룬다. */
