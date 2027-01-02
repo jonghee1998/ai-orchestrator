@@ -15,7 +15,7 @@ const WORK = CARD.replace("- 보이는 것: 예, 테두리 색\n- 하는 일: �
 const ADD = "// 1\n// 2\n// 3\nexport const add = (a, b) => a - b;\n", GOOD = ADD.replace("a - b", "a + b");
 const TESTS = 'import test from "node:test"; import assert from "node:assert"; import { add } from "../src/add.mjs";\nfor (const n of [1, 2, 3, 4]) test(`더하기 ${n}`, () => assert.equal(add(n, 1), n + 1));\n';
 const files = { "package.json": '{"type":"module","scripts":{"test":"node --test \\"test/*.test.mjs\\""}}', "src/add.mjs": ADD, "test/add.test.mjs": TESTS, "app/globals.css": "a { color: red }\n", ".github/workflows/ci.yml": "a\n" };
-const DONE = { stop: null, answers: {}, examples: ["바뀜", "없을 때", "다른 곳"].map((kind) => ({ kind, example: "e", input: "1", result: "2" })), extra: [], summary: "고침" };
+const DONE = { stop: null, answers: {}, examples: ["바뀜", "없을 때", "다른 곳"].map((kind) => ({ kind, example: "e", input: "1", result: "2", hard: "3 → 4" })), extra: [], summary: "고침" };
 const write = (f, t) => `fs.writeFileSync(${JSON.stringify(f)}, ${JSON.stringify(t)});`, done = write(".orch/done.json", JSON.stringify(DONE));
 const at = (o) => ({ ...newState(Date.now()), ...o }), START = { body: WORK, files, state: at() };
 const FOUND = { code: "x", findings: [{ reason: 1, where: "a:1", what: "안 됨" }], notes: [], unseen: [] };

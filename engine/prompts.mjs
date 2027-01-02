@@ -1,7 +1,7 @@
 // AI에게 주는 글. 기준 한 장(scope.mjs)과 카드가 전부이고, 여기서는 맡은 일과 낼 모양만 말한다.
 import { fileURLToPath } from "node:url";
 import { few, past, say } from "./next.mjs";
-import { BEYOND, CHECKS, EXAMPLES, MOST, QUESTIONS, SHEET, mark, needed, route } from "./scope.mjs";
+import { BEYOND, CHECKS, EXAMPLES, FILL, MOST, QUESTIONS, SHEET, mark, needed, route } from "./scope.mjs";
 
 const ASKS = QUESTIONS.map((q) => `${q.key}=${q.name}(${q.ask})`).join(", ");
 const TESTS = `node ${fileURLToPath(new URL("tests.mjs", import.meta.url))}`;
@@ -34,7 +34,7 @@ ${list(Object.entries(EXAMPLES).map(([k, e]) => `${k}: ${e.what}`))}
 {"stop": null 또는 "기준 2의 여쭐 것 하나",
  "answers": {${QUESTIONS.map((q) => `"${q.key}": ${!!answers[q.key]}`).join(", ")}}  // 만들어 보니 '예'가 맞으면 true로. ${ASKS},
  "places": [{"screen": "바뀌어 보이는 화면", "shot": "자동 검사가 그 화면을 찍는 사진 파일 이름 하나(예: home-webkit-390.png)"}],  // 보이는 것이 안 바뀌면 []
- "examples": [{"kind": "${Object.keys(EXAMPLES).join("|")}", "example": "조건", "input": "넣은 값", "result": "실제로 나온 결과", "how": "돌린 명령이나 근거 자리"}],
+ "examples": [{"kind": "${Object.keys(EXAMPLES).join("|")}", "example": "조건", ${Object.entries(FILL).map(([k, what]) => `"${k}": "${what}"`).join(", ")}, "how": "돌린 명령이나 근거 자리"}],
  "extra": [{"path": "'바꿀 곳' 밖에서 바꾼 파일", "why": "까닭"}],
  "summary": "무엇이 어떻게 바뀌었는지 쉬운 말 한두 문장"}`,
   ].filter(Boolean).join("\n\n");
@@ -56,7 +56,7 @@ ${material(card, s)}
 바뀐 것: \`git diff ${from}...HEAD\`. 확인은 \`.orch/check.mjs\` 같은 짧은 프로그램으로 한다. 이어진 테스트는 만든 자리에서 통과했고 전체는 자동 검사가 지금 돌리니, 있는 테스트는 돌리지 않는다.
 읽을 곳은 한꺼번에 모아 읽는다. 하나를 찾아도 멈추지 말고 끝까지 본 뒤 한 번에 모두 적는다.
 만든 AI가 적은 결과(주장일 뿐 근거가 아니다. 여기 빠진 조건부터 본다):
-${list((done?.examples ?? []).map((e) => `${e.kind}: ${e.example} — ${e.input} → ${e.result}`))}
+${list((done?.examples ?? []).map((e) => `${e.kind}: ${e.example} — ${e.input} → ${e.result}${e.hard ? ` / ${e.hard}` : ""}`))}
 ${sent.length ? `\n앞서 돌려보낸 것이 고쳐졌는지부터 본다(최근 것부터). 안 됐거나 되돌아간 것은 다시 적는다. 사용자의 답으로 정해진 것은 넘긴다:\n${list(sent)}\n` : ""}${unseen?.length ? `\n앞서 보다가 시간이 다 됐다. 남은 이것만 본다:\n${list(unseen)}\n` : ""}
 ## 낼 것
 \`.orch/verdict.json\`을 쓴다. findings에는 돌려 봤거나 코드 줄로 확실한 것만, 어떤 값에서 무엇이 나오고 무엇이어야 하는지 적는다.

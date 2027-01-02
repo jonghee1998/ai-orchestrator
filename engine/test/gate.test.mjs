@@ -29,7 +29,7 @@ function repo() {
   return { cwd, put, base: git(["rev-parse", "HEAD"], { cwd }).trim() };
 }
 const card = (paths, answers) => ({ paths, answers: { ...NO, ...answers }, examples: [{ kind: "바뀜" }] });
-const ex = (kind) => ({ kind, example: "e", input: "1", result: "2" });
+const ex = (kind) => ({ kind, example: "e", input: "1", result: "2", hard: "3 → 4" });
 const DONE = { examples: [ex("바뀜"), ex("다른 곳"), ex("없을 때")] };
 const go = (r, c, done = DONE, o) => { const g = gate({ card: c, answers: c.answers, done, base: r.base, cwd: r.cwd, ...o }); return { ...g, problems: g.problems.map(say) }; };
 
@@ -64,7 +64,7 @@ test("카드 밖 파일·메모·보호된 곳은 걸러 되돌린다. 까닭을
 test("돌려 본 결과가 없으면 돌려준다", () => {
   const r = repo(); r.put("src/add.mjs", "export const add = (a, b) => b + a;\n"); const c = card(["src/add.mjs"], { do: true });
   assert.match(go(r, c, null).problems.join(), /done\.json/);
-  assert.match(go(r, c, { examples: [{ ...ex("바뀜"), result: " " }] }).problems.join(), /결과가 빈 것/);
+  for (const k of ["input", "result", "hard"]) assert.match(go(r, c, { examples: [{ ...ex("바뀜"), [k]: " " }] }).problems.join(), /빈 것이 1개/, k);
   assert.match(go(r, c, { examples: [ex("바뀜"), ex("다른 곳")] }).problems.join(), /없을 때/);
   assert.deepEqual(go(r, card(["src/add.mjs"], {}), { examples: [ex("바뀜"), ex("다른 곳")] }).problems, []);
 });

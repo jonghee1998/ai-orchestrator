@@ -29,7 +29,7 @@ export function match(what, engine, told) {
 
 /** 그림에 값을 쓰지 않는 엔진 값과 그 까닭. 엔진에 대문자 이름의 값이 새로 생기면 위에서 가져다 설명하거나 여기에 까닭을 적어야 한다. */
 const QUIET = {
-  "단계 설명에 말로 적음": ["SHEET", "ACTS", "LOOK", "OUTSIDE", "TEST_FILE", "MEMO_FILE", "PYTHON_FILE", "SCREEN_FILE", "LOOK_FILE", "CODE_FILE", "RUN_FILE", "STORE_FILE", "FIGURE_FILE", "COMMAND_MS", "RUN", "SWITCH", "SHUT", "SAID", "ENDS", "KEY", "BEYOND", "GO"],
+  "단계 설명에 말로 적음": ["SHEET", "ACTS", "LOOK", "OUTSIDE", "TEST_FILE", "MEMO_FILE", "PYTHON_FILE", "SCREEN_FILE", "LOOK_FILE", "CODE_FILE", "RUN_FILE", "STORE_FILE", "FIGURE_FILE", "COMMAND_MS", "RUN", "SWITCH", "SHUT", "SAID", "ENDS", "KEY", "BEYOND", "GO", "FILL"],
   "보안: 무엇을 어떤 모양으로 거르는지 알리면 피해 가기 쉬움": ["PROTECTED", "SKIP", "HASH", "ADDED", "PASS", "READ", "AUTH"],
   "프로그램끼리 쓰는 이름과 모양이라 볼 것이 없음": ["LABEL", "PHASES", "TURN", "MARK", "RE", "WORKFLOW", "BRANCH", "HUB", "API", "OUT", "HOME", "LOCKED", "BIN", "STARTED", "OK", "ENGINE_FILE", "TESTS", "KINDS", "ONE_THREAD", "PNG_MAGIC", "CHANNELS", "SOURCE", "MADE", "NUMBER", "NAMED", "UNNAMED"],
   "잘못 읽은 값을 거르는 상한이라 평소에는 닿지 않음": ["WEEK", "AHEAD", "MAX", "MAX_PIXELS", "UNSEEN", "ROOM", "LAST"],
@@ -121,7 +121,7 @@ function steps() {
       stuck: ["명세가 실제와 달라 결과가 달라지거나, 두 가지로 해석되거나, 명세에 없는 일까지 해야 하면 멈추고 질문. 계속하라고만 답해도 그 답을 AI가 받음", "필요한 프로그램을 설치하지 못하면 AI를 부르지 않고 다시 준비"] },
     gate: { who: "app", name: "사전 검사 · PR 생성", sub: "실패하면 같은 AI가 바로 수정", by: APP, asks: ["rise"], jobs: ["publish"],
       rules: [`관련된 테스트(바뀐 테스트와, 바뀐 코드를 부르거나 읽는 테스트)만 최대 ${time(MINUTES)} 실행. 못 끝낸 테스트는 CI가 확인`, "문제가 줄어드는 동안만 같은 AI가 반복 수정",
-        "완료 조건과 목표에 적힌 조건마다 실제로 넣은 값과 나온 결과를 적음. 완료 조건이 빠지면 돌려보냄", `${must({}).map((k) => SHOWN[k]).join(", ")} 1개도 확인. ${TYPES.do.name} 변경이면 ${must({ do: true }).filter((k) => !must({}).includes(k)).map((k) => SHOWN[k]).join(", ")} 1개도 확인`, "바뀐 파일이 없거나 새 테스트가 한도를 넘으면 돌려보냄", "한도 숫자, 예약, 저장하는 표, 화면이 바뀌었는데 그 프로젝트의 구조 그림에 설명이 없으면 돌려보냄. 그림의 숫자는 코드에서 다시 읽어 맞춤",
+        "완료 조건과 목표에 적힌 조건마다 실제로 넣은 값과 나온 결과, 그 조건이 깨질 만한 다른 값 하나와 그 결과를 적음. 하나라도 비거나 완료 조건이 빠지면 돌려보냄", `${must({}).map((k) => SHOWN[k]).join(", ")} 1개도 확인. ${TYPES.do.name} 변경이면 ${must({ do: true }).filter((k) => !must({}).includes(k)).map((k) => SHOWN[k]).join(", ")} 1개도 확인`, "바뀐 파일이 없거나 새 테스트가 한도를 넘으면 돌려보냄", "한도 숫자, 예약, 저장하는 표, 화면이 바뀌었는데 그 프로젝트의 구조 그림에 설명이 없으면 돌려보냄. 그림의 숫자는 코드에서 다시 읽어 맞춤",
         "명세에 없는 파일 변경은 되돌림. 꼭 필요한 파일은 이유를 적으면 허용하고 완료 보고에 표시", "비밀값이나 개인정보가 있으면 올리지 않음", `찾는 것: ${[...new Set(RULES.map(([name]) => name))].join(", ")}`,
         "화면 작업인데 동작도 바뀌었으면 독립 검수 추가", "변경 유형은 추가만 가능. 구현 AI가 뺄 수는 없음", "PR을 올리기 전에 최신 main에 맞춰 새 컴퓨터에서 한 번 더 검사"],
       stuck: ["저장이나 위험에 해당하는 변경이 새로 나오면 멈추고 질문", "비밀값이 보이면 같은 AI가 바로 고침. 남으면 그 줄만 가리고 이어서 구현", "마지막 검사에서도 비밀값이 나오면 멈추고 질문"] },

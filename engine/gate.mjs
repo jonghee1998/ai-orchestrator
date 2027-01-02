@@ -5,7 +5,7 @@ import path from "node:path";
 import { inCard } from "./card.mjs";
 import { MADE, refresh } from "./explain.mjs";
 import { notOnlyLook } from "./look.mjs";
-import { BEYOND, ENGINE_FILE, EXAMPLES, FIGURE_FILE, MEMO_FILE, PROTECTED, QUESTIONS, STORE_FILE, TEST_FILE, needed, route } from "./scope.mjs";
+import { BEYOND, ENGINE_FILE, EXAMPLES, FIGURE_FILE, FILL, MEMO_FILE, PROTECTED, QUESTIONS, STORE_FILE, TEST_FILE, needed, route } from "./scope.mjs";
 import { linked, runTests } from "./tests.mjs";
 
 export const git = (args, { cwd, input, ok = false } = {}) => {
@@ -38,8 +38,8 @@ export const risen = (from, to) => QUESTIONS.map((q) => q.key).filter((k) => to[
 function formProblems(card, answers, done) {
   if (!done) return ["`.orch/done.json`이 없거나 JSON이 아니에요"];
   const ex = Array.isArray(done.examples) ? done.examples : [], out = [];
-  const full = ex.filter((e) => e?.example && String(e.input ?? "").trim() && String(e.result ?? "").trim());
-  if (full.length < ex.length) out.push("예 가운데 넣은 값이나 나온 결과가 빈 것이 있어요. 실제로 돌려 적어 주세요");
+  const full = ex.filter((e) => e?.example && Object.keys(FILL).every((k) => String(e[k] ?? "").trim()));
+  if (full.length < ex.length) out.push(`예마다 ${Object.keys(FILL).join(", ")}를 모두 실제로 돌려 적어 주세요. 빈 것이 ${ex.length - full.length}개 있어요`);
   const want = card.examples.length;   // 수만 본다. 카드에는 그냥 적힌 예도 '문제 0개 → 그대로 0개'나 '값이 없으면'의 일이면 만드는 AI는 그렇게 이름 붙인다(돌려보낸 18번 가운데 9번이 그것이었다: 퀀트 #861, 867, 868, 888)
   if (full.length < want) out.push(`카드의 예 ${want}개를 모두 돌려 적어 주세요. 지금 ${full.length}개예요`);
   for (const k of needed(answers)) if (!full.some((e) => e.kind === k)) out.push(`'${k}' 예(${EXAMPLES[k].what})를 하나 돌려 적어 주세요`);
