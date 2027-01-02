@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { WAIT_MIN, buildOf, deploy, includes, report } from "./deploy-verify.mjs";
+import { WAIT_MIN, buildOf, call, deploy, includes, report } from "./deploy-verify.mjs";
 
 const A = "a".repeat(40), B = "b".repeat(40), OLD = "0".repeat(40), url = "https://board.example";
 /** 시계를 손으로 돌리는 배포 한 번. builds: 확인할 때마다 실제 주소가 돌려주는 빌드(마지막 것이 되풀이됨. Error면 못 읽음). after: A 뒤의 커밋들. */
@@ -42,6 +42,19 @@ test("배포를 부르지 못하면 기다리지 않고 실패", async () => {
   assert.equal(r.ok, false);
   assert.match(r.line, /배포를 부르지 못함\(aaaaaaa\): 응답 429/);
   assert.equal(r.reads, 0);
+});
+
+test("call: 실패 글에 부른 주소가 새지 않는다(Deploy Hook 주소는 비밀, 실패 글은 공개 Issue에 적힘)", async () => {
+  const secret = "prj_SECRET/hookSECRET", real = globalThis.fetch;
+  const failed = async (to) => { const r = await run([A], { ask: () => call(to, { method: "POST" }) }); assert.equal(r.ok, false); assert.ok(!r.line.includes("SECRET"), r.line); return r.line; };
+  assert.match(await failed(`api.vercel.com/${secret}`), /연결 실패$/);      // 진짜 fetch: 모양이 틀린 주소는 오류 글에 주소를 통째로 싣는다
+  await assert.rejects(real(`api.vercel.com/${secret}`), (e) => `${e.message} ${e.cause?.message} ${e.cause?.input}`.includes("SECRET"));
+  try {
+    globalThis.fetch = async () => { throw new DOMException(`${secret} timed out`, "TimeoutError"); };
+    assert.match(await failed(`https://x.invalid/${secret}`), /시간 초과$/);
+    globalThis.fetch = async () => new Response(`${secret} not found`, { status: 404 });
+    assert.match(await failed(`https://x.invalid/${secret}`), /응답 404$/);
+  } finally { globalThis.fetch = real; }
 });
 
 test("buildOf: 실제 주소 HTML의 빌드 커밋", () => {

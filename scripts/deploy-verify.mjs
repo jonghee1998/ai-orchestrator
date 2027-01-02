@@ -18,6 +18,17 @@ export function includes(expect, seen, cwd = process.cwd()) {
   try { git("fetch", "-q", "origin", "main"); git("merge-base", "--is-ancestor", expect, seen); return true; } catch { return false; }
 }
 
+/** 주소를 부르고 글을 받는다. 실패는 정해 둔 글로만 던진다: 이 글이 공개 Issue에 적히는데, 원래 오류 글에는 비밀인 Deploy Hook 주소가 들어 있을 수 있다. */
+export async function call(to, init) {
+  let status;
+  try {
+    const r = await fetch(to, { ...init, signal: AbortSignal.timeout(REQUEST_MS) });
+    if (r.ok) return await r.text();
+    status = r.status;
+  } catch (e) { throw new Error(e.name === "TimeoutError" ? "시간 초과" : "연결 실패"); }
+  throw new Error(`응답 ${status}`);
+}
+
 /** 배포를 부르고 실제 주소가 바뀔 때까지 기다린다. ask: 배포 부르기, build: 지금 빌드 커밋 읽기(못 읽으면 던지거나 null). → { ok, line } */
 export async function deploy({ url, expect, ask, build, has = includes, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const want = expect.slice(0, 7), until = now() + WAIT_MIN * 60_000;
@@ -38,15 +49,10 @@ export async function report(gh, { ok, line }) {
 }
 
 async function main({ VERCEL_DEPLOY_HOOK: hook, ORCH_PROD_URL: url, GITHUB_SHA: expect, GITHUB_TOKEN, GITHUB_REPOSITORY, GITHUB_STEP_SUMMARY }) {
-  const get = async (to, init) => {
-    const r = await fetch(to, { ...init, signal: AbortSignal.timeout(REQUEST_MS) });
-    if (!r.ok) throw new Error(`응답 ${r.status}`);
-    return r.text();
-  };
   const result = await deploy({
     url, expect,
-    ask: async () => { if (!hook) throw new Error("VERCEL_DEPLOY_HOOK 시크릿이 없음 (docs/ORCH_MANUAL.md '운영 배포')"); await get(hook, { method: "POST" }); },
-    build: async () => buildOf(await get(`${url.replace(/\/$/, "")}/?orch-verify=${Date.now()}`, { headers: { "cache-control": "no-cache" } })),
+    ask: async () => { if (!hook) throw new Error("VERCEL_DEPLOY_HOOK 시크릿이 없음 (docs/ORCH_MANUAL.md '운영 배포')"); await call(hook, { method: "POST" }); },
+    build: async () => buildOf(await call(`${url.replace(/\/$/, "")}/?orch-verify=${Date.now()}`, { headers: { "cache-control": "no-cache" } })),
   });
   console.log(result.line);
   if (GITHUB_STEP_SUMMARY) appendFileSync(GITHUB_STEP_SUMMARY, `${result.line}\n`);
