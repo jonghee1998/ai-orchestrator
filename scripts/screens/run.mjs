@@ -694,7 +694,7 @@ try {
         if (names !== "착수 조건 확인|구현진행 중|사전 검사 · PR 생성|자동 검사 (CI)|병합 승인|병합|배포 · 완료 보고") problems.push(`[projects] #11 판의 단계 이름이 엔진 그림과 다름 (${names})`);
         if ((await flat(sheet.getByTestId("orch-kinds"))) !== "화면") problems.push("[projects] #11 판의 유형 칩이 '화면' 이 아님");
         const info = await flat(sheet);
-        for (const want of ["상황판 시험 작업", "수정 0번", "만들기 시작"]) if (!info.includes(want)) problems.push(`[projects] #11 판에 '${want}' 이 없음 (${info.slice(0, 200)})`);
+        for (const want of ["상황판 시험 작업", "수정 0번", "일을 시작함"]) if (!info.includes(want)) problems.push(`[projects] #11 판에 '${want}' 이 없음 (${info.slice(0, 200)})`);
         await checkSheet("#11");
         await snap("projects-work-390.png");
         // Esc 로 닫히고, 눌렀던 칸으로 초점이 돌아온다

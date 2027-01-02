@@ -30,6 +30,7 @@ function world(body = CARD, labels = []) {
       let m;
       if ((m = /^\/issues\?state=(\w+)&labels=([^&]+)/.exec(p))) return issue.state === m[1] && issue.labels.some((l) => l.name === decodeURIComponent(m[2])) ? [issue] : [];
       if (/^\/issues\/7\/comments/.test(p)) return comments;
+      if (p === "/issues/7") return issue;
       if ((m = /\/labels\/(.+)$/.exec(p))) return { description: memo(week)[decodeURIComponent(m[1])] };
       if (p.includes("/contents/")) return { content: Buffer.from('{"projects":[]}').toString("base64") };
       if (p.includes("/runs?")) return { workflow_runs: [] };
